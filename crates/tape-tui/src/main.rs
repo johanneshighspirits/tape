@@ -45,6 +45,38 @@ struct Cli {
     /// Extra latency compensation in milliseconds (positive moves overdubs earlier).
     #[arg(long, value_name = "MS", allow_hyphen_values = true)]
     latency_adjust: Option<f32>,
+
+    /// Development: exit with code 75 when the binary is rebuilt (while stopped),
+    /// so scripts/dev.sh can restart the new build.
+    #[arg(long, hide = true)]
+    dev_reload: bool,
+}
+
+/// Exit code that tells scripts/dev.sh to start the rebuilt binary.
+const RELOAD_EXIT_CODE: i32 = 75;
+
+/// Watches the running executable for a rebuild.
+struct ReloadWatch {
+    path: std::path::PathBuf,
+    built: Option<std::time::SystemTime>,
+    last_check: std::time::Instant,
+}
+
+impl ReloadWatch {
+    fn new() -> Option<Self> {
+        let path = std::env::current_exe().ok()?;
+        let built = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Some(Self { path, built, last_check: std::time::Instant::now() })
+    }
+
+    fn rebuilt(&mut self) -> bool {
+        if self.last_check.elapsed() < Duration::from_millis(500) {
+            return false;
+        }
+        self.last_check = std::time::Instant::now();
+        let now = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        now.is_some() && now != self.built
+    }
 }
 
 fn choice(name: &Option<String>) -> DeviceChoice {
@@ -110,15 +142,36 @@ fn run() -> Result<(), String> {
     cfg.save();
 
     let mut terminal = ratatui::init();
-    let result = ui_loop(&mut terminal, engine);
+    let reload = if cli.dev_reload { ReloadWatch::new() } else { None };
+    let result = ui_loop(&mut terminal, engine, reload);
     ratatui::restore();
-    result
+    match result {
+        Ok(true) => {
+            println!("tape: rebuilt, restarting…");
+            std::process::exit(RELOAD_EXIT_CODE);
+        }
+        Ok(false) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
-fn ui_loop(terminal: &mut ratatui::DefaultTerminal, mut engine: Engine) -> Result<(), String> {
+/// Runs until the user quits (Ok(false)) or a dev rebuild is detected (Ok(true)).
+fn ui_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    mut engine: Engine,
+    mut reload: Option<ReloadWatch>,
+) -> Result<bool, String> {
     let mut app = App::new();
     let frame_time = Duration::from_millis(33);
+    let mut reloading = false;
     while !app.quit {
+        // Never restart mid-take: wait until the transport is stopped.
+        if engine.snapshot().transport == tape_core::TransportState::Stopped
+            && reload.as_mut().is_some_and(|r| r.rebuilt())
+        {
+            reloading = true;
+            break;
+        }
         for notice in engine.poll() {
             app.notify(notice);
         }
@@ -149,7 +202,7 @@ fn ui_loop(terminal: &mut ratatui::DefaultTerminal, mut engine: Engine) -> Resul
     }
     // Dropping the engine stops audio, finishes any take and saves the song.
     drop(engine);
-    Ok(())
+    Ok(reloading)
 }
 
 fn main() {

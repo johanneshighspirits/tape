@@ -300,7 +300,8 @@ impl Engine {
     pub fn meters(&self) -> Meters {
         Meters {
             input: std::array::from_fn(|t| Shared::take_peak(&self.shared.input_peak[t])),
-            master: Shared::take_peak(&self.shared.master_peak),
+            track: std::array::from_fn(|t| Shared::take_peak(&self.shared.track_peak[t])),
+            master: [Shared::take_peak(&self.shared.master_peak[0]), Shared::take_peak(&self.shared.master_peak[1])],
         }
     }
 

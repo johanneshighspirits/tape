@@ -23,7 +23,8 @@ pub struct App {
     pub status: Option<(Notice, Instant)>,
     /// Displayed meter levels (linear), with fall-back.
     pub input_level: f32,
-    pub master_level: f32,
+    pub track_levels: [f32; NUM_TRACKS],
+    pub master_levels: [f32; 2],
     pub input_clip_until: Option<Instant>,
     pub master_clip_until: Option<Instant>,
     pub quit: bool,
@@ -38,7 +39,8 @@ impl App {
             help: false,
             status: None,
             input_level: 0.0,
-            master_level: 0.0,
+            track_levels: [0.0; NUM_TRACKS],
+            master_levels: [0.0; 2],
             input_clip_until: None,
             master_clip_until: None,
             quit: false,
@@ -68,11 +70,16 @@ impl App {
         let now = Instant::now();
         let input = snap.armed_track().map(|t| meters.input[t]).unwrap_or(0.0);
         self.input_level = input.max(self.input_level * FALL);
-        self.master_level = meters.master.max(self.master_level * FALL);
+        for (shown, new) in self.track_levels.iter_mut().zip(meters.track) {
+            *shown = new.max(*shown * FALL);
+        }
+        for (shown, new) in self.master_levels.iter_mut().zip(meters.master) {
+            *shown = new.max(*shown * FALL);
+        }
         if input >= 0.999 {
             self.input_clip_until = Some(now + Duration::from_secs(2));
         }
-        if meters.master >= 0.999 {
+        if meters.master.iter().any(|&m| m >= 0.999) {
             self.master_clip_until = Some(now + Duration::from_secs(2));
         }
     }
@@ -138,7 +145,7 @@ impl App {
             KeyCode::Char('p') => cmds.push(Command::Play),
             KeyCode::Char('r') => {
                 if snap.armed_track().is_none() {
-                    self.info("Arm a track first: select it and press a");
+                    self.notify(Notice::Warn("Arm a track first: select it with 1–8 and press a".into()));
                 } else {
                     cmds.push(Command::Record);
                 }
@@ -175,7 +182,7 @@ impl App {
                             if ts.armed {
                                 cmds.push(Command::SetArm { track, armed: false });
                             } else {
-                                // v1: one READY track at a time.
+                                // v1: one armed track at a time.
                                 for (other, o) in snap.tracks.iter().enumerate() {
                                     if o.armed {
                                         cmds.push(Command::SetArm { track: other as u8, armed: false });

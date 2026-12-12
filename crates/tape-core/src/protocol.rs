@@ -153,5 +153,8 @@ impl Snapshot {
 pub struct Meters {
     /// Input level for each armed track (0 for tracks that are not armed).
     pub input: [f32; NUM_TRACKS],
-    pub master: f32,
+    /// Each channel's level after its fader (before pan), as a console meter shows it.
+    pub track: [f32; NUM_TRACKS],
+    /// Master bus, left and right.
+    pub master: [f32; 2],
 }

@@ -25,9 +25,10 @@ Status: draft. Open decisions are listed at the end.
 
 ### Tracks and recording
 - 8 mono tracks.
-- Each track has a **SAFE / READY** switch, as on a tape machine. A READY track
-  records when the transport is in record. Status lamps: READY blinks, REC is solid.
-- One track can be READY at a time in v1, while the other tracks play back.
+- Each track has an **arm** switch (safe / armed), as on a tape machine. An armed
+  track records when the transport is in record. Its record lamp is off (`○`) when
+  safe, blinks red (`●`) when armed, and is steady red while recording.
+- One track can be armed at a time in v1, while the other tracks play back.
   (The engine must not hard-code this; the limit lives in the UI.)
 - **Input routing:** choose which interface input feeds the armed track.
 - **Monitoring modes** (from tape machines' input/sync/repro):
@@ -91,35 +92,62 @@ Status: draft. Open decisions are listed at the end.
 
 ## Terminal UI
 
-A single screen, no scrolling, in three zones: **counter at the top, mixer in the
-middle, transport at the bottom.** Rough layout:
+A single screen, no scrolling: a title line (TAPE and the song name), an info line
+(sample rate, device, buffer, latency, monitor mode), then three zones:
+**counter at the top, mixer in the middle, transport at the bottom.** Layout at
+80×40:
 
 ```
- TAPE  my-song            48 kHz · MOTU 8pre · buf 128 · rt 7.9 ms · MON auto
- ┌──────────────────────────────────────────────────────────────────────────┐
- │                  ███ ███   ███ ███   ███ ███ ███                          │
- │                  █ █ █ █ █   █ █ █ █ █ █ █ █ █      big counter           │
- │                  ███ ███   ███ ███   ███ ███ ███    MM:SS:mmm             │
- └──────────────────────────────────────────────────────────────────────────┘
+ TAPE   my-song
+ 48.0 kHz · 24-bit · MOTU 8pre · buf 128 · rt 7.9 ms · MON auto
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                       ███ ███   ███ ███   ███ ███ ███                        │
+│                       █ █ █ █ ▀ █ █ █ █ ▀ █ █ █ █ █ █                        │
+│                       █ █ █ █   █ █ █ █   █ █ █ █ █ █                        │
+│                       █ █ █ █ ▀ █ █ █ █ ▀ █ █ █ █ █ █                        │
+│                       ███ ███   ███ ███   ███ ███ ███                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
-        1      2      3      4      5      6      7      8      MASTER
-  IN    1      2      3      4      5      6      7      8
-  ARM   SAFE   SAFE   REC    SAFE   SAFE   SAFE   SAFE   SAFE
-  VOL   +0.0   -3.0   +0.0   -12    ...                         +0.0
-        ▮▮▮▮▯  ▮▮▮▯▯  ...                                       ▮▮▮▮▯
-  PAN   C      L30    R20    C      ...
-        M S    M S    M S    M S    ...
+         1       2       3       4       5       6       7       8     MASTER
+  IN    in 1    in 2    in 3    in 4    in 5    in 6    in 7    in 8
+  ARM    ○       ○       ●       ○       ○       ○       ○       ○
+  +6     │   ▇   │   ╎   │   ╎   │   ╎   │   ╎   │   ╎   │   ▃   │   █  │   ▁╎
+         │   █   │   ▇   │   ╎   │   ╎   │   ╎   │   ╎   │   █   │   █  │   █▄
+   0    [0]  █  ╶┼╴  █  [0]  ▆  [0]  ╎  [0]  ╎  [0]  ╎  [0]  █  [0]  █ [0]  ██
+         │   █   │   █   │   █   │   ▂   │   ╎   │   ╎   │   █   │   █  │   ██
+ -10     │   █ [-10] █   │   █   │   █   │   ╎   │   ▁   │   █   │   █  │   ██
+         │   █   │   █   │   █   │   █   │   ╎   │   █   │   █   │   █  │   ██
+  -∞     │   █   │   █   │   █   │   █   │   ╎   │   █   │   █   │   █  │   ██
+  PAN ───┃─── ───┃─── ┃──┼─── ───┼─┃─ ───┃─── ───┃─── ───┃─── ───┃───
+         C       C      L100    R50      C       C       C       C
+        M  S    M  S    M  S    M  S    M  S    M  S    M  S    M  S
 
-  IN 3 ▕██████████████        ▏ -9 dB          LOC 1 00:00:000  2 01:12:400
+  IN  in 3 → 3  ▕████████████··················▏  -18.0 dB
+  LOC 1 --:--:---   2 --:--:---   3 --:--:---   4 --:--:---
 
-   [◀◀ REW]  [▶ PLAY]  [■ STOP]  [▶▶ FF]  [● REC]  [0 RTZ]      ← lit = latched
-   status messages                                              ? = keys
+   ◀◀ REW    ▶ PLAY    ■ STOP    ▶▶ FF    ● REC    0 RTZ      ← lit = latched
+  status messages / key hints                                  ? = keys
 ```
 
-- Large digits for the counter (drawn with block characters).
+- Large digits for the counter (drawn with block characters). In terminals shorter
+  than 28 rows the counter becomes a single letter-spaced line so the faders keep room.
+- **Channel strips like a console, drawn as a caricature:** a short vertical fader
+  with a level meter beside it. The handle *is* the value (`[0]`, `[+1]`, `[-12]`,
+  `[OFF]`), so every 1 dB step shows even when the handle stays on the same row.
+  The fader has a console-style taper (most travel around unity, +6 dB at the top,
+  off at the bottom), a 0 dB tick `╶┼╴` and a dB scale on the left. Fader height
+  grows with the terminal from 3 to 9 rows.
+- **Selection** is shown only by the inverted track number (and the selected
+  fader handle); there is no column background.
+- **Meters:** each channel shows its level after the fader (before pan), from
+  −48 dBFS to 0 dBFS, green / yellow above −12 / red above −3, with smooth tops
+  (eighth blocks). The master shows left and right. Muted channels read empty.
+- **Pan** is shown as a marker on a short line (`───┃───`, center tick `┼`) with
+  the value below it (C, L30, R100).
 - Keys use only letters, digits, arrows, Space and Enter, so they work the same on
   Swedish and US keyboards.
-- Lamps rather than text where possible: REC red, READY blinking, latched
+- Lamps rather than text where possible: record lamps (blinking red when armed,
+  steady while recording), latched
   transport key lit.
 - Key map shown on demand (`?`), not permanently.
 - Redraws at a modest rate (about 30 fps), independently of the audio thread.

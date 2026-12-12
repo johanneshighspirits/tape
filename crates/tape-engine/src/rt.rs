@@ -290,9 +290,19 @@ impl Rt {
                 };
             }
             self.mixer.process(&self.deck.tracks, self.deck.master_db, &sources, out_l, &mut out_r[..n]);
+
+            // Channel meters: post-fader, pre-pan.
+            let levels = tape_core::mixer::fader_levels(&self.deck.tracks);
+            for (t, src) in sources.iter().enumerate() {
+                if levels[t] > 0.0 {
+                    let peak = src.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                    Shared::bump_peak(&self.shared.track_peak[t], peak * levels[t]);
+                }
+            }
         }
-        let peak = out_l.iter().chain(out_r.iter()).fold(0.0f32, |m, s| m.max(s.abs()));
-        Shared::bump_peak(&self.shared.master_peak, peak);
+        let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        Shared::bump_peak(&self.shared.master_peak[0], peak(out_l));
+        Shared::bump_peak(&self.shared.master_peak[1], peak(&out_r[..n]));
 
         // 6. Move the tape.
         if state.is_winding() {

@@ -34,7 +34,7 @@ Press `?` in the app for all keys. The essentials:
 | b / f | rewind / fast forward (latching) |
 | 0 | return to zero |
 | 1–8, ← → | select track (→ past 8 selects master) |
-| a | arm track (SAFE ↔ READY) |
+| a | arm track for recording (red lamp blinks) |
 | ↑ ↓ | level; z / x / c pan; m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |

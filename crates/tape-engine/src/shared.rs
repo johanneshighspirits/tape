@@ -14,7 +14,8 @@ pub struct Shared {
 
     /// Peak meters (f32 bits; non-negative floats order like their bit patterns).
     pub input_peak: [AtomicU32; NUM_TRACKS],
-    pub master_peak: AtomicU32,
+    pub track_peak: [AtomicU32; NUM_TRACKS],
+    pub master_peak: [AtomicU32; 2],
 
     /// Problems worth showing to the user.
     pub play_underruns: AtomicU32,
@@ -32,7 +33,8 @@ impl Shared {
             req_pos: [const { AtomicU64::new(0) }; NUM_TRACKS],
             ready_gen: [const { AtomicU32::new(u32::MAX) }; NUM_TRACKS],
             input_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
-            master_peak: AtomicU32::new(0),
+            track_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
+            master_peak: [const { AtomicU32::new(0) }; 2],
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
             missing_files: AtomicU32::new(0),

@@ -43,6 +43,16 @@ pub fn channel_gains(tracks: &[TrackState; NUM_TRACKS]) -> [(f32, f32); NUM_TRAC
     out
 }
 
+/// Each channel's fader gain including mute and solo (before pan): the level a
+/// channel meter shows relative to its source.
+pub fn fader_levels(tracks: &[TrackState; NUM_TRACKS]) -> [f32; NUM_TRACKS] {
+    let any_solo = tracks.iter().any(|t| t.solo);
+    std::array::from_fn(|i| {
+        let t = &tracks[i];
+        if !t.mute && (!any_solo || t.solo) { db_to_gain(t.volume_db) } else { 0.0 }
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Mixer {
     current: [(f32, f32); NUM_TRACKS],
