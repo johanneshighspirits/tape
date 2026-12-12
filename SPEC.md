@@ -68,6 +68,11 @@ Status: draft. Open decisions are listed at the end.
 - Wind speed for rewind and fast forward: fixed, for example 10× (configurable later).
 - Return to zero.
 - Locate points: store and recall four memory positions (like an auto-locator).
+- **L and R markers** mark where the song starts and ends; every export covers
+  L to R. `<` sets L at the current position and `>` sets R; pressing it again at
+  the same position clears it. Without markers L is the start of the tape and R
+  is where the last audio ends. L must be before R. `l <` and `l >` go to them.
+  Both are saved in the song and shown in the counter box (dimmed when automatic).
 - Wind (rewind / fast forward) accelerates like a tape transport: it starts slow
   and speeds up to about 30× while held latched. No audio while winding.
 - When play starts after a jump, the transport waits a moment until the tracks are
@@ -80,8 +85,19 @@ Status: draft. Open decisions are listed at the end.
   HH:MM:SS:FF, counts video frames and is only needed for syncing to picture.)
 - An optional 000–999 counter mode is a later idea.
 
-### Mixdown
-- Bounce the master bus to a stereo WAV file (24-bit, project sample rate).
+### Export
+`e` then a letter exports the song from L to R, faster than real time:
+- `w` **mix**: the master bus, with the current faders, pans, mutes and solos, to
+  a stereo 24-bit WAV at the song's rate: `mixdown/mixdown-NNN.wav`.
+- `m` **mix + MP3**: the same WAV plus `mixdown/mixdown-NNN.mp3`: 320 kbps
+  constant bit rate, joint stereo, LAME at its best quality setting, the song
+  name as its title. Songs above 48 kHz are resampled to 48 kHz for the MP3.
+- `t` **tracks for a DAW**: one mono 24-bit WAV per track in
+  `tracks/tracks-NNN/`, named by number and name (`02 El.Bass.wav`,
+  `03 Track 3.wav`). Unprocessed (no fader, pan, mute or solo), all starting at
+  L and the same length, with silence where nothing is recorded, so they line up
+  when dropped into a DAW at the same point. Tracks with no audio between L and R
+  are left out. Samples are written exactly as recorded.
 
 ### Projects
 - One folder per song: track audio files plus a small JSON session file
@@ -91,7 +107,7 @@ Status: draft. Open decisions are listed at the end.
   another path. Change it later with `--songs-dir`.
 - `tape` with no argument opens the **song picker**: every song in the songs
   folder, most recently changed first, with its length, when it changed, its size
-  on disk (the whole folder, takes and mixdowns included) and how much of that is
+  on disk (the whole folder, takes and exports included) and how much of that is
   unused takes. A total line sums all songs. Keys: ↑↓ choose, Enter open, `n` new
   song, `p` purge, `r` refresh, `q` quit. Leaving a song with `q` returns to the
   picker; Ctrl-C leaves Tape.
@@ -105,7 +121,7 @@ Status: draft. Open decisions are listed at the end.
   a drive without a usable Trash, are deleted for good (the question says so).
   Recorded-over takes are also taken off the song, so undoing the take on top
   afterwards leaves silence there instead of bringing the old take back.
-  Takes waiting for crash recovery and mixdowns are never purged.
+  Takes waiting for crash recovery and exports are never purged.
 
 ### Audio devices
 - Works with the built-in input and output. On Macs these are two separate devices;

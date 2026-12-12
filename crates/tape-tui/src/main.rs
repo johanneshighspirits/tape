@@ -259,8 +259,10 @@ fn ui_loop(
         let meters = engine.meters();
         app.update_meters(&snap, &meters);
         let progress = engine.mixdown_progress();
+        let (start, end) = engine.song_marks();
+        app.song = app::SongView { length: ui::song_length(&snap, engine.song_length()), start, end };
         terminal
-            .draw(|f| ui::draw(f, &app, &snap, engine.info(), ui::song_length(&snap, engine.song_length()), progress))
+            .draw(|f| ui::draw(f, &app, &snap, engine.info(), progress))
             .map_err(|e| e.to_string())?;
 
         if event::poll(frame_time).map_err(|e| e.to_string())? {

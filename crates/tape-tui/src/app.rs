@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tape_core::{Command, Meters, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
+use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
 /// Column index of the master strip.
@@ -17,6 +17,28 @@ pub const NAME_MAX: usize = 7;
 pub enum Prefix {
     Locate,
     Store,
+    Export,
+}
+
+/// The song's extent as the engine knows it, refreshed every frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SongView {
+    /// Where the last audio ends (growing while a take runs past it).
+    pub length: u64,
+    /// L and R markers as set; None means automatic.
+    pub start: Option<u64>,
+    pub end: Option<u64>,
+}
+
+impl SongView {
+    /// L: the marker, or the start of the tape.
+    pub fn l(&self) -> u64 {
+        self.start.unwrap_or(0)
+    }
+    /// R: the marker, or where the last audio ends.
+    pub fn r(&self) -> u64 {
+        self.end.unwrap_or(self.length)
+    }
 }
 
 pub struct App {
@@ -41,6 +63,7 @@ pub struct App {
     pub naming: Option<String>,
     /// A finished rename for the engine: (track, name).
     pub renamed: Option<(usize, String)>,
+    pub song: SongView,
     started: Instant,
 }
 
@@ -62,6 +85,7 @@ impl App {
             names: Default::default(),
             naming: None,
             renamed: None,
+            song: SongView::default(),
             started: Instant::now(),
         }
     }
@@ -141,6 +165,24 @@ impl App {
             return cmds;
         }
         if let Some(prefix) = self.prefix.take() {
+            if prefix == Prefix::Export {
+                let kind = match key.code {
+                    KeyCode::Char('w') => ExportKind::Mix,
+                    KeyCode::Char('m') => ExportKind::MixAndMp3,
+                    KeyCode::Char('t') => ExportKind::Tracks,
+                    _ => return cmds,
+                };
+                cmds.push(Command::Export(kind));
+                self.info("Exporting…");
+                return cmds;
+            }
+            if prefix == Prefix::Locate {
+                match key.code {
+                    KeyCode::Char('<') => cmds.push(Command::Locate(self.song.l())),
+                    KeyCode::Char('>') => cmds.push(Command::Locate(self.song.r())),
+                    _ => {}
+                }
+            }
             if let KeyCode::Char(c @ '1'..='4') = key.code {
                 let slot = c as u8 - b'1';
                 match prefix {
@@ -155,6 +197,7 @@ impl App {
                         cmds.push(Command::StoreLocate(slot));
                         self.info(format!("Stored locate point {}", slot + 1));
                     }
+                    Prefix::Export => unreachable!("handled above"),
                 }
             }
             return cmds;
@@ -245,9 +288,15 @@ impl App {
             }
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
-            KeyCode::Char('e') => {
-                cmds.push(Command::Mixdown);
-                self.info("Mixing down…");
+            KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
+            // L and R: set at the current position, or clear when already there.
+            KeyCode::Char('<') => {
+                let here = snap.position;
+                cmds.push(Command::SetSongStart(if self.song.start == Some(here) { None } else { Some(here) }));
+            }
+            KeyCode::Char('>') => {
+                let here = snap.position;
+                cmds.push(Command::SetSongEnd(if self.song.end == Some(here) { None } else { Some(here) }));
             }
             KeyCode::Char('?') | KeyCode::Char('h') => self.help = true,
             KeyCode::Char('q') => self.quit = true,

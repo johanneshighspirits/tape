@@ -58,6 +58,12 @@ pub struct Session {
     pub monitor: MonitorMode,
     #[serde(default)]
     pub locates: [Option<u64>; NUM_LOCATES],
+    /// L marker: where the song starts. None means the start of the tape.
+    #[serde(default)]
+    pub song_start: Option<u64>,
+    /// R marker: where the song ends. None means where the last audio ends.
+    #[serde(default)]
+    pub song_end: Option<u64>,
 }
 
 /// A piece of a file to copy into a playback buffer.
@@ -92,6 +98,8 @@ impl Session {
             master_db: 0.0,
             monitor: MonitorMode::Auto,
             locates: [None; NUM_LOCATES],
+            song_start: None,
+            song_end: None,
         }
     }
 
@@ -170,6 +178,17 @@ impl Session {
         }
         dropped.sort_by_key(|s| s.take);
         dropped
+    }
+
+    /// The song from L to R, the part every export covers: L or the start of
+    /// the tape, to R or where the last audio ends. Empty if R is not after L.
+    pub fn song_range(&self) -> std::ops::Range<u64> {
+        self.song_start.unwrap_or(0)..self.song_end.unwrap_or_else(|| self.end_frame())
+    }
+
+    /// True when `track` has recorded audio somewhere in `range`.
+    pub fn has_audio_in(&self, track: usize, range: &std::ops::Range<u64>) -> bool {
+        self.tracks[track].segments.iter().any(|s| s.start < range.end && s.end() > range.start)
     }
 
     /// End of the last recorded audio on any track.
@@ -307,6 +326,21 @@ mod tests {
         }
         let old: Session = serde_json::from_value(json).unwrap();
         assert!(old.tracks.iter().all(|t| t.name.is_empty()));
+    }
+
+    #[test]
+    fn song_range_defaults_to_the_recorded_audio() {
+        let mut s = Session::new(48_000);
+        assert!(s.song_range().is_empty());
+        s.add_segment(2, seg(1, 1000, 5000)); // 1000..6000
+        assert_eq!(s.song_range(), 0..6000);
+        s.song_start = Some(500);
+        assert_eq!(s.song_range(), 500..6000);
+        s.song_end = Some(8000);
+        assert_eq!(s.song_range(), 500..8000);
+        assert!(s.has_audio_in(2, &(5999..9000)));
+        assert!(!s.has_audio_in(2, &(6000..9000)));
+        assert!(!s.has_audio_in(1, &(0..9000)));
     }
 
     #[test]

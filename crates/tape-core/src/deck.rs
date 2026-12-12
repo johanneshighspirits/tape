@@ -108,7 +108,11 @@ impl Deck {
             }
             Command::SetMasterVolume(db) => self.master_db = clamp_db(db),
             Command::SetMonitor(mode) => self.monitor = mode,
-            Command::UndoLastTake | Command::Mixdown | Command::Refresh(_) => return false,
+            Command::UndoLastTake
+            | Command::Export(_)
+            | Command::SetSongStart(_)
+            | Command::SetSongEnd(_)
+            | Command::Refresh(_) => return false,
         }
         true
     }

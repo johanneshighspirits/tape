@@ -59,7 +59,7 @@ fn main() {
     println!("winding: {:?} pos={:.1}s", s.transport, s.position as f64 / 48_000.0);
     e.send(Command::Stop);
     e.send(Command::StoreLocate(0));
-    e.send(Command::Mixdown);
+    e.send(Command::Export(tape_core::ExportKind::MixAndMp3));
     wait(&mut e, 1.5);
     e.send(Command::UndoLastTake);
     wait(&mut e, 0.3);

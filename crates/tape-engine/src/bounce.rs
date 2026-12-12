@@ -1,23 +1,35 @@
-//! Mixdown: render the master bus to a stereo WAV, faster than real time.
+//! Exports, faster than real time, of the song from L to R:
 //!
-//! Uses the same mixer as the audio thread with the current fader settings, and
-//! reads tracks straight from disk on its own thread.
+//! - a mixdown of the master bus to a stereo WAV, optionally also a 320 kbps MP3,
+//!   using the same mixer as the audio thread with the current fader settings;
+//! - the tracks for a DAW: one mono WAV per track, unprocessed, all the same
+//!   length, with silence where nothing is recorded.
+//!
+//! Tracks are read straight from disk on the export's own thread.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
-use tape_core::{Mixer, NUM_TRACKS, Session, Snapshot};
+use tape_core::{ExportKind, Mixer, NUM_TRACKS, Session, Snapshot};
 
 use crate::disk::TrackReader;
 
+const CHUNK: usize = 4096;
+
 pub struct BounceJob {
-    pub path: PathBuf,
+    pub kind: ExportKind,
+    /// What is written, relative to the song folder, for the notice when done:
+    /// a file, or a folder of track files.
+    pub target: String,
     /// 0..=1000.
     pub progress: Arc<AtomicU32>,
     pub cancel: Arc<AtomicBool>,
-    pub handle: Option<JoinHandle<Result<(), String>>>,
+    pub handle: Option<JoinHandle<Result<String, String>>>,
 }
 
 impl BounceJob {
@@ -25,77 +37,313 @@ impl BounceJob {
         self.handle.as_ref().is_none_or(|h| h.is_finished())
     }
 
-    pub fn join(&mut self) -> Result<(), String> {
+    /// The export's result: a description of what was written, or an error.
+    pub fn join(&mut self) -> Result<String, String> {
         match self.handle.take() {
-            Some(h) => h.join().unwrap_or_else(|_| Err("mixdown crashed".into())),
-            None => Ok(()),
+            Some(h) => h.join().unwrap_or_else(|_| Err("export crashed".into())),
+            None => Ok(String::new()),
         }
     }
 }
 
-/// Next free `mixdown-NNN.wav` in `dir`.
-pub fn next_mixdown_path(dir: &std::path::Path) -> PathBuf {
+/// Next free `mixdown-NNN` in `dir` (checks both .wav and .mp3).
+pub fn next_mixdown_base(dir: &Path) -> PathBuf {
     (1..)
-        .map(|i| dir.join(format!("mixdown-{i:03}.wav")))
-        .find(|p| !p.exists())
+        .map(|i| dir.join(format!("mixdown-{i:03}")))
+        .find(|p| !p.with_extension("wav").exists() && !p.with_extension("mp3").exists())
         .expect("unbounded range")
 }
 
-pub fn start(session: Arc<Session>, snap: Snapshot, audio_dir: PathBuf, path: PathBuf) -> BounceJob {
-    let progress = Arc::new(AtomicU32::new(0));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (p, c, out) = (progress.clone(), cancel.clone(), path.clone());
-    let handle = std::thread::Builder::new()
-        .name("tape-mixdown".into())
-        .spawn(move || render(&session, &snap, &audio_dir, &out, &p, &c))
-        .expect("spawn mixdown thread");
-    BounceJob { path, progress, cancel, handle: Some(handle) }
+/// Next free `tracks-NNN` folder in `dir`.
+pub fn next_tracks_dir(dir: &Path) -> PathBuf {
+    (1..).map(|i| dir.join(format!("tracks-{i:03}"))).find(|p| !p.exists()).expect("unbounded range")
 }
 
-fn render(
-    session: &Session,
-    snap: &Snapshot,
-    audio_dir: &std::path::Path,
-    path: &std::path::Path,
+/// File name for a track in a DAW export: "01 El.Bass.wav", "02 Track 2.wav".
+pub fn track_file_name(track: usize, name: &str) -> String {
+    let clean: String = name
+        .trim()
+        .chars()
+        .map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c })
+        .collect();
+    let label = if clean.is_empty() { format!("Track {}", track + 1) } else { clean };
+    format!("{:02} {label}.wav", track + 1)
+}
+
+pub struct ExportSpec {
+    pub kind: ExportKind,
+    pub session: Arc<Session>,
+    pub snap: Snapshot,
+    pub audio_dir: PathBuf,
+    pub range: Range<u64>,
+    /// Mixdown: path without extension. Tracks: the folder to create.
+    pub out: PathBuf,
+    /// Song name, used as the MP3 title.
+    pub title: String,
+}
+
+pub fn start(spec: ExportSpec, target: String) -> BounceJob {
+    let progress = Arc::new(AtomicU32::new(0));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (p, c) = (progress.clone(), cancel.clone());
+    let kind = spec.kind;
+    let handle = std::thread::Builder::new()
+        .name("tape-export".into())
+        .spawn(move || match spec.kind {
+            ExportKind::Mix | ExportKind::MixAndMp3 => render_mix(&spec, &p, &c),
+            ExportKind::Tracks => render_tracks(&spec, &p, &c),
+        })
+        .expect("spawn export thread");
+    BounceJob { kind, target, progress, cancel, handle: Some(handle) }
+}
+
+fn wav_spec(channels: u16, sample_rate: u32) -> hound::WavSpec {
+    hound::WavSpec { channels, sample_rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int }
+}
+
+use crate::disk::f32_to_24 as to_24;
+
+/// Walk the range in chunks, reporting progress; stops early when cancelled.
+fn for_each_chunk(
+    range: &Range<u64>,
     progress: &AtomicU32,
     cancel: &AtomicBool,
+    mut f: impl FnMut(u64, usize) -> Result<(), String>,
 ) -> Result<(), String> {
-    const CHUNK: usize = 4096;
-    let total = session.end_frame();
-    let spec = hound::WavSpec {
-        channels: 2,
-        sample_rate: session.sample_rate,
-        bits_per_sample: 24,
-        sample_format: hound::SampleFormat::Int,
+    let total = range.end - range.start;
+    let mut pos = range.start;
+    while pos < range.end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("export cancelled".into());
+        }
+        let n = ((range.end - pos) as usize).min(CHUNK);
+        f(pos, n)?;
+        pos += n as u64;
+        progress.store(((pos - range.start) * 1000 / total.max(1)) as u32, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
+    let wav_path = spec.out.with_extension("wav");
+    let mp3_path = spec.out.with_extension("mp3");
+    let mut wav = hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?;
+    let mut mp3 = match spec.kind {
+        ExportKind::MixAndMp3 => Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?),
+        _ => None,
     };
-    let mut writer = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let mut reader = TrackReader::new(audio_dir);
+    let mut reader = TrackReader::new(&spec.audio_dir);
     let mut mixer = Mixer::new();
     let mut tracks = vec![vec![0.0f32; CHUNK]; NUM_TRACKS];
     let (mut l, mut r) = (vec![0.0f32; CHUNK], vec![0.0f32; CHUNK]);
 
-    let mut pos = 0u64;
-    while pos < total {
-        if cancel.load(Ordering::Relaxed) {
-            drop(writer);
-            let _ = std::fs::remove_file(path);
-            return Err("mixdown cancelled".into());
-        }
-        let n = ((total - pos) as usize).min(CHUNK);
+    let result = for_each_chunk(&spec.range, progress, cancel, |pos, n| {
         for (t, buf) in tracks.iter_mut().enumerate() {
-            reader.read(session, t, pos, &mut buf[..n]);
+            reader.read(&spec.session, t, pos, &mut buf[..n]);
         }
         let sources: [&[f32]; NUM_TRACKS] = std::array::from_fn(|t| &tracks[t][..n]);
-        mixer.process(&snap.tracks, snap.master_db, &sources, &mut l[..n], &mut r[..n]);
+        mixer.process(&spec.snap.tracks, spec.snap.master_db, &sources, &mut l[..n], &mut r[..n]);
         for i in 0..n {
-            for s in [l[i], r[i]] {
-                writer
-                    .write_sample((s.clamp(-1.0, 1.0) * 8_388_607.0) as i32)
-                    .map_err(|e| e.to_string())?;
+            wav.write_sample(to_24(l[i])).map_err(|e| e.to_string())?;
+            wav.write_sample(to_24(r[i])).map_err(|e| e.to_string())?;
+        }
+        if let Some(mp3) = &mut mp3 {
+            for x in l[..n].iter_mut().chain(r[..n].iter_mut()) {
+                *x = x.clamp(-1.0, 1.0);
+            }
+            mp3.write(&l[..n], &r[..n])?;
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        drop(wav);
+        drop(mp3);
+        let _ = std::fs::remove_file(&wav_path);
+        let _ = std::fs::remove_file(&mp3_path);
+        return Err(e);
+    }
+    wav.finalize().map_err(|e| e.to_string())?;
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match mp3 {
+        Some(mp3) => {
+            mp3.finish()?;
+            Ok(format!("mixdown/{} and {}", name(&wav_path), name(&mp3_path)))
+        }
+        None => Ok(format!("mixdown/{}", name(&wav_path))),
+    }
+}
+
+fn render_tracks(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
+    // Only tracks with something recorded between L and R.
+    let used: Vec<usize> = (0..NUM_TRACKS).filter(|&t| spec.session.has_audio_in(t, &spec.range)).collect();
+    if used.is_empty() {
+        return Err("no track has audio between L and R".into());
+    }
+    std::fs::create_dir_all(&spec.out).map_err(|e| e.to_string())?;
+    let mut writers = Vec::new();
+    for &t in &used {
+        let path = spec.out.join(track_file_name(t, &spec.session.tracks[t].name));
+        let w = hound::WavWriter::create(&path, wav_spec(1, spec.session.sample_rate)).map_err(|e| e.to_string())?;
+        writers.push((t, w));
+    }
+    let mut reader = TrackReader::new(&spec.audio_dir);
+    let mut buf = vec![0.0f32; CHUNK];
+    let result = for_each_chunk(&spec.range, progress, cancel, |pos, n| {
+        for (t, w) in writers.iter_mut() {
+            reader.read(&spec.session, *t, pos, &mut buf[..n]);
+            for &s in &buf[..n] {
+                w.write_sample(to_24(s)).map_err(|e| e.to_string())?;
             }
         }
-        pos += n as u64;
-        progress.store((pos * 1000 / total.max(1)) as u32, Ordering::Relaxed);
+        Ok(())
+    });
+    if let Err(e) = result {
+        drop(writers);
+        let _ = std::fs::remove_dir_all(&spec.out);
+        return Err(e);
     }
-    writer.finalize().map_err(|e| e.to_string())
+    for (_, w) in writers {
+        w.finalize().map_err(|e| e.to_string())?;
+    }
+    let folder = spec.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let count = if used.len() == 1 { "1 track".to_string() } else { format!("{} tracks", used.len()) };
+    Ok(format!("{count} in tracks/{folder}/"))
+}
+
+/// A stereo MP3 file: 320 kbps constant bit rate, LAME's best quality.
+struct Mp3Writer {
+    encoder: mp3lame_encoder::Encoder,
+    file: BufWriter<File>,
+    buf: Vec<u8>,
+}
+
+impl Mp3Writer {
+    fn create(path: &Path, sample_rate: u32, title: &str) -> Result<Self, String> {
+        use mp3lame_encoder::{Bitrate, Builder, Id3Tag, Mode, Quality};
+        let fail = |what: &str| format!("MP3 encoder: {what}");
+        let mut b = Builder::new().ok_or_else(|| fail("could not start"))?;
+        b.set_num_channels(2).map_err(|e| fail(&e.to_string()))?;
+        b.set_sample_rate(sample_rate).map_err(|e| fail(&e.to_string()))?;
+        // MP3 tops out at 48 kHz: higher rates are resampled by LAME.
+        if sample_rate > 48_000 {
+            b.set_output_sample_rate(std::num::NonZeroU32::new(48_000)).map_err(|e| fail(&e.to_string()))?;
+        }
+        b.set_brate(Bitrate::Kbps320).map_err(|e| fail(&e.to_string()))?;
+        b.set_mode(Mode::JointStereo).map_err(|e| fail(&e.to_string()))?;
+        b.set_quality(Quality::Best).map_err(|e| fail(&e.to_string()))?;
+        b.set_to_write_vbr_tag(false).map_err(|e| fail(&e.to_string()))?;
+        let tag = Id3Tag { title: title.as_bytes(), artist: &[], album: &[], album_art: &[], year: &[], comment: b"Tape" };
+        b.set_id3_tag(tag).map_err(|e| fail(&format!("{e:?}")))?;
+        let encoder = b.build().map_err(|e| fail(&e.to_string()))?;
+        let file = File::create(path).map_err(|e| e.to_string())?;
+        Ok(Self { encoder, file: BufWriter::new(file), buf: Vec::new() })
+    }
+
+    fn write(&mut self, left: &[f32], right: &[f32]) -> Result<(), String> {
+        self.buf.clear();
+        self.buf.reserve(mp3lame_encoder::max_required_buffer_size(left.len()));
+        self.encoder
+            .encode_to_vec(mp3lame_encoder::DualPcm { left, right }, &mut self.buf)
+            .map_err(|e| format!("MP3 encoder: {e}"))?;
+        self.file.write_all(&self.buf).map_err(|e| e.to_string())
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        self.buf.clear();
+        self.buf.reserve(7200);
+        self.encoder
+            .flush_to_vec::<mp3lame_encoder::FlushGap>(&mut self.buf)
+            .map_err(|e| format!("MP3 encoder: {e}"))?;
+        self.file.write_all(&self.buf).map_err(|e| e.to_string())?;
+        self.file.flush().map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_files_sort_and_are_safe() {
+        assert_eq!(track_file_name(1, "El.Bass"), "02 El.Bass.wav");
+        assert_eq!(track_file_name(7, ""), "08 Track 8.wav");
+        assert_eq!(track_file_name(0, "a/b:c"), "01 a-b-c.wav");
+    }
+
+    #[test]
+    fn exports_cover_l_to_r() {
+        use tape_core::{Deck, Segment};
+        let dir = std::env::temp_dir().join(format!("tape-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let audio = dir.join("audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        // A one-second take of constant 0.5 on track 2, placed at 1 s.
+        let mut w = hound::WavWriter::create(audio.join("take-0001-t2.wav"), wav_spec(1, 48_000)).unwrap();
+        for _ in 0..48_000 {
+            w.write_sample(to_24(0.5)).unwrap();
+        }
+        w.finalize().unwrap();
+        let mut session = Session::new(48_000);
+        session.tracks[1].name = "El.Bass".into();
+        session.add_segment(1, Segment { take: 1, file: "take-0001-t2.wav".into(), start: 48_000, offset: 0, length: 48_000 });
+        session.song_start = Some(24_000);
+        session.song_end = Some(120_000);
+        let session = Arc::new(session);
+        let spec = |kind, out: PathBuf| ExportSpec {
+            kind,
+            session: session.clone(),
+            snap: Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]),
+            audio_dir: audio.clone(),
+            range: session.song_range(),
+            out,
+            title: "t".into(),
+        };
+        let (p, c) = (AtomicU32::new(0), AtomicBool::new(false));
+
+        let msg = render_tracks(&spec(ExportKind::Tracks, dir.join("tracks/tracks-001")), &p, &c).unwrap();
+        assert_eq!(msg, "1 track in tracks/tracks-001/");
+        let mut r = hound::WavReader::open(dir.join("tracks/tracks-001/02 El.Bass.wav")).unwrap();
+        assert_eq!(r.duration(), 96_000, "L to R");
+        let samples: Vec<i32> = r.samples::<i32>().map(Result::unwrap).collect();
+        assert_eq!(samples[23_999], 0, "silence before the take");
+        assert_eq!(samples[24_000], to_24(0.5), "the take, unprocessed");
+        assert_eq!(samples[72_000], 0, "silence after it");
+        assert!(!dir.join("tracks/tracks-001/01 Track 1.wav").exists(), "empty tracks are left out");
+        assert_eq!(p.load(Ordering::Relaxed), 1000);
+
+        std::fs::create_dir_all(dir.join("mixdown")).unwrap();
+        let msg = render_mix(&spec(ExportKind::MixAndMp3, dir.join("mixdown/mixdown-001")), &p, &c).unwrap();
+        assert_eq!(msg, "mixdown/mixdown-001.wav and mixdown-001.mp3");
+        let r = hound::WavReader::open(dir.join("mixdown/mixdown-001.wav")).unwrap();
+        assert_eq!((r.spec().channels, r.duration()), (2, 96_000));
+        assert!(std::fs::metadata(dir.join("mixdown/mixdown-001.mp3")).unwrap().len() > 50_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mp3_writer_makes_a_playable_file() {
+        let path = std::env::temp_dir().join(format!("tape-mp3-{}.mp3", std::process::id()));
+        let mut w = Mp3Writer::create(&path, 48_000, "Test").unwrap();
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
+        for chunk in tone.chunks(CHUNK) {
+            w.write(chunk, chunk).unwrap();
+        }
+        w.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"ID3"), "ID3 tag first");
+        // One second at 320 kbps is about 40 kB.
+        assert!((35_000..50_000).contains(&bytes.len()), "{} bytes", bytes.len());
+        // Core Audio must read it as a 48 kHz stereo MP3 of about a second.
+        let info = std::process::Command::new("/usr/bin/afinfo").arg(&path).output().unwrap();
+        let info = String::from_utf8_lossy(&info.stdout);
+        assert!(info.contains("2 ch,  48000 Hz, .mp3"), "{info}");
+        assert!(info.contains("bit rate: 320000"), "{info}");
+        let secs: f64 = info
+            .lines()
+            .find_map(|l| l.strip_prefix("estimated duration: "))
+            .and_then(|l| l.trim_end_matches(" sec").parse().ok())
+            .unwrap();
+        assert!(secs >= 1.0, "the end of the mix must not be cut off: {secs} s");
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -42,7 +42,7 @@ pub fn song_length(snap: &Snapshot, recorded: u64) -> u64 {
     if snap.tracks.iter().any(|t| t.recording) { recorded.max(snap.position) } else { recorded }
 }
 
-pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, length: u64, mixdown: Option<f32>) {
+pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export: Option<f32>) {
     // In short terminals the counter shrinks to one line so the faders keep room.
     let compact = f.area().height < FULL_LAYOUT_ROWS;
     let counter_rows = if compact { 3 } else { font::HEIGHT as u16 + 2 };
@@ -57,9 +57,9 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, length
 
     draw_title(f, title, info);
     draw_info(f, header, snap, info);
-    draw_counter(f, counter, app, snap, length);
+    draw_counter(f, counter, app, snap);
     draw_mixer(f, mixer, app, snap);
-    draw_transport(f, transport, app, snap, mixdown);
+    draw_transport(f, transport, app, snap, export);
     if app.help {
         draw_help(f, app);
     }
@@ -96,17 +96,33 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
     f.render_widget(Paragraph::new(line), area);
 }
 
-fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, length: u64) {
+fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(FAINT));
-    // Song length in the bottom border: where the last audio ends.
-    block = block.title_bottom(
-        Line::from(vec![
-            Span::styled(" LENGTH ", Style::new().fg(DIM)),
-            Span::styled(format_counter(length, snap.sample_rate), Style::new().fg(ACCENT_DIM)),
-            Span::raw(" "),
-        ])
-        .alignment(Alignment::Right),
-    );
+    // In the bottom border: the L and R markers (what exports cover) and the
+    // song length (where the last audio ends). Markers that are not set show
+    // their automatic value, dimmed.
+    let song = &app.song;
+    let time = |frames: u64| format_counter(frames, snap.sample_rate);
+    let mark = |set: bool| if set { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().fg(FAINT) };
+    block = block
+        .title_bottom(
+            Line::from(vec![
+                Span::styled(" L ", Style::new().fg(DIM)),
+                Span::styled(time(song.l()), mark(song.start.is_some())),
+                Span::styled("  R ", Style::new().fg(DIM)),
+                Span::styled(time(song.r()), mark(song.end.is_some())),
+                Span::raw(" "),
+            ])
+            .alignment(Alignment::Left),
+        )
+        .title_bottom(
+            Line::from(vec![
+                Span::styled(" LENGTH ", Style::new().fg(DIM)),
+                Span::styled(time(song.length), Style::new().fg(ACCENT_DIM)),
+                Span::raw(" "),
+            ])
+            .alignment(Alignment::Right),
+        );
     if snap.tracks.iter().any(|t| t.recording) {
         block = block.title_top(
             Line::from(Span::styled(" ● REC ", Style::new().fg(Color::White).bg(RED).add_modifier(Modifier::BOLD)))
@@ -513,7 +529,7 @@ fn button(text: &str, lit: Option<Style>, width: usize) -> Span<'static> {
     Span::styled(format!("{text:^width$}"), style)
 }
 
-fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, mixdown: Option<f32>) {
+fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export: Option<f32>) {
     use TransportState::*;
     let s = snap.transport;
     let lit = |c: Color| {
@@ -575,12 +591,13 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, mixdown
         )
     } else if let Some(p) = app.prefix {
         let text = match p {
-            Prefix::Locate => "LOCATE: press 1–4 to go to a locate point",
+            Prefix::Locate => "LOCATE: 1–4 go to a locate point · < go to L · > go to R",
             Prefix::Store => "STORE: press 1–4 to store the current position",
+            Prefix::Export => "EXPORT L–R: w mix (WAV) · m mix (WAV + MP3) · t tracks for a DAW · esc cancel",
         };
         Span::styled(format!("  {text}"), Style::new().fg(ACCENT))
-    } else if let Some(progress) = mixdown {
-        Span::styled(format!("  MIXDOWN {:>3.0}%", progress * 100.0), Style::new().fg(ACCENT))
+    } else if let Some(progress) = export {
+        Span::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(ACCENT))
     } else {
         match app.status_text() {
             Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new().fg(Color::Gray)),
@@ -610,6 +627,8 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("0", "return to zero"),
         ("l 1–4", "go to locate point"),
         ("L 1–4", "store locate point"),
+        ("<  >", "set L / R (song start / end) here; again clears"),
+        ("l <  l >", "go to L / R"),
         ("", ""),
         ("TRACKS & MIXER", ""),
         ("1–8  ← →", "select track (→ past 8 selects master)"),
@@ -623,7 +642,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take (the file is kept)"),
-        ("e", "mix down to mixdown/mixdown-NNN.wav"),
+        ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
@@ -682,7 +701,8 @@ mod tests {
         app.track_levels = [0.9, 0.5, 0.25, 0.1, 0.0, 0.05, 0.7, 1.0];
         app.master_levels = [0.6, 0.4];
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|f| draw(f, &app, &snap, &info, 48_000 * 222 + 4_800, None)).unwrap();
+        app.song = crate::app::SongView { length: 48_000 * 222 + 4_800, start: Some(48_000 * 2), end: None };
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
         (0..height)
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
@@ -698,7 +718,8 @@ mod tests {
         println!("{short}");
         assert!(short.contains("0 0 : 0 0 : 0 0 0"), "compact counter in short terminals");
         assert!(tall.contains("TAPE") && tall.contains("my-song"));
-        assert!(tall.contains("LENGTH 03:42:100"), "song length in the counter box");
+        assert!(tall.contains("╰ L 00:02:000  R 03:42:100 ─"), "markers bottom left in the counter box");
+        assert!(tall.contains("─ LENGTH 03:42:100 ╯"), "length bottom right");
         assert!(tall.contains("Drums  El.Bass    —"), "track names under the numbers");
         assert!(tall.contains("MASTER") && tall.contains("REW"));
         // Small terminals must not panic.
@@ -749,6 +770,44 @@ mod tests {
         press(&mut app, KeyCode::Char('z'));
         press(&mut app, KeyCode::Esc);
         assert!(app.naming.is_none());
+    }
+
+    #[test]
+    fn markers_and_export_keys() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::{Command, ExportKind};
+        let mut deck = Deck::new(48_000);
+        deck.position = 1000;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.song = crate::app::SongView { length: 9000, start: None, end: None };
+        let press = |app: &mut App, c: char| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &snap, &info);
+        assert_eq!(press(&mut app, '<'), vec![Command::SetSongStart(Some(1000))]);
+        app.song.start = Some(1000);
+        assert_eq!(press(&mut app, '<'), vec![Command::SetSongStart(None)], "pressing again here clears L");
+        assert_eq!(press(&mut app, '>'), vec![Command::SetSongEnd(Some(1000))]);
+        // Going to R when it is automatic: the end of the audio.
+        press(&mut app, 'l');
+        assert_eq!(press(&mut app, '>'), vec![Command::Locate(9000)]);
+        press(&mut app, 'l');
+        assert_eq!(press(&mut app, '<'), vec![Command::Locate(1000)]);
+        press(&mut app, 'e');
+        assert_eq!(press(&mut app, 'm'), vec![Command::Export(ExportKind::MixAndMp3)]);
+        press(&mut app, 'e');
+        assert_eq!(press(&mut app, 't'), vec![Command::Export(ExportKind::Tracks)]);
+        press(&mut app, 'e');
+        assert!(press(&mut app, 'x').is_empty(), "any other key cancels");
+        assert!(app.prefix.is_none());
     }
 
     #[test]

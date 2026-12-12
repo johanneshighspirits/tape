@@ -62,6 +62,18 @@ impl MonitorMode {
     }
 }
 
+/// What an export writes. Every export covers the song from L to R.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportKind {
+    /// The master bus as a stereo 24-bit WAV.
+    Mix,
+    /// The master bus as a stereo WAV plus a 320 kbps MP3.
+    MixAndMp3,
+    /// One mono 24-bit WAV per track, unprocessed (no fader, pan or mute), all
+    /// the same length with silence where nothing is recorded. For a DAW.
+    Tracks,
+}
+
 /// A command from a front end. Track indexes are 0-based.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Command {
@@ -90,7 +102,11 @@ pub enum Command {
 
     // Project.
     UndoLastTake,
-    Mixdown,
+    Export(ExportKind),
+    /// Set or clear (None) the L marker: where the song starts.
+    SetSongStart(Option<u64>),
+    /// Set or clear (None) the R marker: where the song ends.
+    SetSongEnd(Option<u64>),
 
     /// Engine-internal: a track's recorded material changed, re-read it.
     #[doc(hidden)]

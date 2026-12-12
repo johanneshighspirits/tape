@@ -169,6 +169,12 @@ pub struct TakeDone {
 }
 
 /// Written next to a take while it is being recorded, so a crash can be recovered.
+/// A sample as 24-bit PCM: the exact inverse of how takes are read (÷ 2²³), so
+/// audio passes through Tape unchanged. Rounds, and clips at full scale.
+pub fn f32_to_24(s: f32) -> i32 {
+    (s * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32
+}
+
 pub fn sidecar_path(audio_dir: &Path, file: &str) -> PathBuf {
     audio_dir.join(format!("{file}.json"))
 }
@@ -232,7 +238,7 @@ pub fn writer_thread(
             Ok(RecMsg::Samples { track, len, data }) => {
                 if let Some(t) = open[track as usize].as_mut() {
                     for &s in &data[..len as usize] {
-                        let v = (s.clamp(-1.0, 1.0) * 8_388_607.0) as i32;
+                        let v = f32_to_24(s);
                         if t.writer.write_sample(v).is_err() {
                             break;
                         }
@@ -261,5 +267,19 @@ pub fn writer_thread(
     // Shutting down mid-take: keep what was recorded.
     for t in open.into_iter().flatten() {
         finish(t, &done);
+    }
+}
+
+#[cfg(test)]
+mod pcm_tests {
+    use super::f32_to_24;
+
+    #[test]
+    fn pcm_round_trips_exactly() {
+        for v in [-8_388_608, -1, 0, 1, 4_194_303, 8_388_607] {
+            assert_eq!(f32_to_24(v as f32 / 8_388_608.0), v);
+        }
+        assert_eq!(f32_to_24(1.5), 8_388_607);
+        assert_eq!(f32_to_24(-1.5), -8_388_608);
     }
 }

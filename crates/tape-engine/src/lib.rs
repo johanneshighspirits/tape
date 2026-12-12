@@ -301,12 +301,19 @@ impl Engine {
         self.project.session.end_frame()
     }
 
-    /// Send a command. Project commands (undo, mixdown) run here; the rest go to
-    /// the audio thread.
+    /// The L and R markers as set (None: automatic).
+    pub fn song_marks(&self) -> (Option<u64>, Option<u64>) {
+        (self.project.session.song_start, self.project.session.song_end)
+    }
+
+    /// Send a command. Project commands (undo, export, markers) run here; the
+    /// rest go to the audio thread.
     pub fn send(&mut self, cmd: Command) {
         match cmd {
             Command::UndoLastTake => self.undo_last_take(),
-            Command::Mixdown => self.start_mixdown(),
+            Command::Export(kind) => self.start_export(kind),
+            Command::SetSongStart(at) => self.set_song_start(at),
+            Command::SetSongEnd(at) => self.set_song_end(at),
             other => {
                 if self.commands.push(other).is_err() {
                     self.notices.push_back(Notice::Warn("Engine busy, command dropped".into()));
@@ -329,7 +336,7 @@ impl Engine {
         }
     }
 
-    /// Mixdown progress (0..1) while one is running.
+    /// Export progress (0..1) while one is running.
     pub fn mixdown_progress(&self) -> Option<f32> {
         self.bounce.as_ref().map(|b| b.progress.load(Ordering::Relaxed) as f32 / 1000.0)
     }
@@ -345,10 +352,9 @@ impl Engine {
 
         if self.bounce.as_ref().is_some_and(|b| b.is_done()) {
             let mut job = self.bounce.take().expect("checked");
-            let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match job.join() {
-                Ok(()) => self.notices.push_back(Notice::Info(format!("Mixdown saved: mixdown/{name}"))),
-                Err(e) => self.notices.push_back(Notice::Warn(format!("Mixdown failed: {e}"))),
+                Ok(what) => self.notices.push_back(Notice::Info(format!("Exported {what}"))),
+                Err(e) => self.notices.push_back(Notice::Warn(format!("Export failed: {e}"))),
             }
         }
 
@@ -430,19 +436,93 @@ impl Engine {
         }
     }
 
-    fn start_mixdown(&mut self) {
+    fn counter(&self, frames: u64) -> String {
+        format_counter(frames, self.project.session.sample_rate)
+    }
+
+    fn save_marks(&mut self, note: String) {
+        match self.project.save() {
+            Ok(()) => self.notices.push_back(Notice::Info(note)),
+            Err(e) => self.notices.push_back(Notice::Warn(format!("Could not save the song: {e}"))),
+        }
+    }
+
+    fn set_song_start(&mut self, at: Option<u64>) {
+        let session = &self.project.session;
+        if let (Some(at), Some(end)) = (at, session.song_end)
+            && at >= end
+        {
+            let msg = format!("L must be before R ({})", self.counter(end));
+            self.notices.push_back(Notice::Warn(msg));
+            return;
+        }
+        self.project.session.song_start = at;
+        let note = match at {
+            Some(at) => format!("L set: the song starts at {}", self.counter(at)),
+            None => "L cleared: the song starts at the beginning of the tape".to_string(),
+        };
+        self.save_marks(note);
+    }
+
+    fn set_song_end(&mut self, at: Option<u64>) {
+        let start = self.project.session.song_start.unwrap_or(0);
+        if let Some(at) = at
+            && at <= start
+        {
+            let msg = format!("R must be after L ({})", self.counter(start));
+            self.notices.push_back(Notice::Warn(msg));
+            return;
+        }
+        self.project.session.song_end = at;
+        let note = match at {
+            Some(at) => format!("R set: the song ends at {}", self.counter(at)),
+            None => "R cleared: the song ends where the last audio ends".to_string(),
+        };
+        self.save_marks(note);
+    }
+
+    fn start_export(&mut self, kind: tape_core::ExportKind) {
+        use tape_core::ExportKind;
         if self.bounce.is_some() {
-            self.notices.push_back(Notice::Info("A mixdown is already running".into()));
+            self.notices.push_back(Notice::Info("An export is already running".into()));
             return;
         }
         if self.project.session.end_frame() == 0 {
             self.notices.push_back(Notice::Info("Nothing recorded yet".into()));
             return;
         }
-        let snap = self.snapshot();
-        let path = bounce::next_mixdown_path(&self.project.mixdown_dir());
-        let session = Arc::new(self.project.session.clone());
-        self.bounce = Some(bounce::start(session, snap, self.project.audio_dir(), path));
+        let range = self.project.session.song_range();
+        if range.is_empty() {
+            self.notices.push_back(Notice::Warn("Nothing to export: R must be after L".into()));
+            return;
+        }
+        let (out, target) = match kind {
+            ExportKind::Mix | ExportKind::MixAndMp3 => {
+                let base = bounce::next_mixdown_base(&self.project.mixdown_dir());
+                let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (base, format!("mixdown/{name}"))
+            }
+            ExportKind::Tracks => {
+                let dir = bounce::next_tracks_dir(&self.project.tracks_dir());
+                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (dir, format!("tracks/{name}/"))
+            }
+        };
+        let spec = bounce::ExportSpec {
+            kind,
+            session: Arc::new(self.project.session.clone()),
+            snap: self.snapshot(),
+            audio_dir: self.project.audio_dir(),
+            range,
+            out,
+            title: self.project.name(),
+        };
+        self.bounce = Some(bounce::start(spec, target));
+    }
+
+    /// The running export: its kind and where it writes.
+    pub fn export_running(&self) -> Option<(tape_core::ExportKind, &str)> {
+        self.bounce.as_ref().map(|b| (b.kind, b.target.as_str()))
     }
 
     fn shutdown(&mut self) {

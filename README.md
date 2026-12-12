@@ -19,7 +19,7 @@ creates `my-song` in the songs folder. Anything with a `/` is a path instead
 (`./somewhere/my-song`).
 
 Each song is a folder: `session.json`, every take in `audio/` as a 24-bit WAV,
-and bounces in `mixdown/`. Copy, rename or delete songs in Finder.
+and exports in `mixdown/` and `tracks/`. Copy, rename or delete songs in Finder.
 
 The first time, macOS asks whether your terminal may use the microphone. Allow it.
 Until you answer, Tape waits at startup.
@@ -51,8 +51,9 @@ Press `?` in the app for all keys. The essentials:
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
 | l 1–4 / L 1–4 | go to / store locate point |
+| < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
 | u | undo last take |
-| e | mix down to `mixdown/` |
+| e w / e m / e t | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW |
 | q | back to the song list, or quit (everything is saved) |
 
 ## Layout
