@@ -1,0 +1,591 @@
+//! Minimal hand-written Core Audio bindings and device helpers.
+//!
+//! Only the handful of calls Tape needs, declared directly against the system
+//! frameworks. These APIs have been stable since macOS 10.6–10.9, so this works on
+//! old and new systems alike.
+
+#![allow(non_upper_case_globals, non_snake_case, dead_code)]
+
+use std::ffi::c_void;
+use std::ptr;
+
+use core_foundation::array::CFArray;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::{CFString, CFStringRef};
+
+pub type OSStatus = i32;
+pub type AudioObjectID = u32;
+pub type AudioComponent = *mut c_void;
+pub type AudioUnit = *mut c_void;
+
+pub const fn fourcc(s: &[u8; 4]) -> u32 {
+    ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | (s[3] as u32)
+}
+
+// Audio objects.
+pub const kAudioObjectSystemObject: AudioObjectID = 1;
+pub const kAudioObjectPropertyScopeGlobal: u32 = fourcc(b"glob");
+pub const kAudioObjectPropertyScopeInput: u32 = fourcc(b"inpt");
+pub const kAudioObjectPropertyScopeOutput: u32 = fourcc(b"outp");
+pub const kAudioObjectPropertyElementMain: u32 = 0;
+pub const kAudioObjectPropertyName: u32 = fourcc(b"lnam");
+pub const kAudioHardwarePropertyDevices: u32 = fourcc(b"dev#");
+pub const kAudioHardwarePropertyDefaultInputDevice: u32 = fourcc(b"dIn ");
+pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = fourcc(b"dOut");
+pub const kAudioDevicePropertyDeviceUID: u32 = fourcc(b"uid ");
+pub const kAudioDevicePropertyStreamConfiguration: u32 = fourcc(b"slay");
+pub const kAudioDevicePropertyNominalSampleRate: u32 = fourcc(b"nsrt");
+pub const kAudioDevicePropertyAvailableNominalSampleRates: u32 = fourcc(b"nsr#");
+pub const kAudioDevicePropertyBufferFrameSize: u32 = fourcc(b"fsiz");
+pub const kAudioDevicePropertyBufferFrameSizeRange: u32 = fourcc(b"fsz#");
+pub const kAudioDevicePropertyLatency: u32 = fourcc(b"ltnc");
+pub const kAudioDevicePropertySafetyOffset: u32 = fourcc(b"saft");
+pub const kAudioDevicePropertyStreams: u32 = fourcc(b"stm#");
+pub const kAudioStreamPropertyLatency: u32 = fourcc(b"ltnc");
+pub const kAudioDevicePropertyTransportType: u32 = fourcc(b"tran");
+pub const kAudioDeviceTransportTypeBluetooth: u32 = fourcc(b"blue");
+pub const kAudioDeviceTransportTypeBluetoothLE: u32 = fourcc(b"blea");
+pub const kAudioDeviceTransportTypeBuiltIn: u32 = fourcc(b"bltn");
+pub const kAudioDeviceTransportTypeAggregate: u32 = fourcc(b"grup");
+
+// Audio units.
+pub const kAudioUnitType_Output: u32 = fourcc(b"auou");
+pub const kAudioUnitSubType_HALOutput: u32 = fourcc(b"ahal");
+pub const kAudioUnitManufacturer_Apple: u32 = fourcc(b"appl");
+pub const kAudioUnitScope_Global: u32 = 0;
+pub const kAudioUnitScope_Input: u32 = 1;
+pub const kAudioUnitScope_Output: u32 = 2;
+pub const kAudioUnitProperty_StreamFormat: u32 = 8;
+pub const kAudioUnitProperty_MaximumFramesPerSlice: u32 = 14;
+pub const kAudioUnitProperty_SetRenderCallback: u32 = 23;
+pub const kAudioOutputUnitProperty_CurrentDevice: u32 = 2000;
+pub const kAudioOutputUnitProperty_ChannelMap: u32 = 2002;
+pub const kAudioOutputUnitProperty_EnableIO: u32 = 2003;
+
+pub const kAudioFormatLinearPCM: u32 = fourcc(b"lpcm");
+pub const kAudioFormatFlagIsFloat: u32 = 1 << 0;
+pub const kAudioFormatFlagIsPacked: u32 = 1 << 3;
+pub const kAudioFormatFlagIsNonInterleaved: u32 = 1 << 5;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioObjectPropertyAddress {
+    pub mSelector: u32,
+    pub mScope: u32,
+    pub mElement: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AudioStreamBasicDescription {
+    pub mSampleRate: f64,
+    pub mFormatID: u32,
+    pub mFormatFlags: u32,
+    pub mBytesPerPacket: u32,
+    pub mFramesPerPacket: u32,
+    pub mBytesPerFrame: u32,
+    pub mChannelsPerFrame: u32,
+    pub mBitsPerChannel: u32,
+    pub mReserved: u32,
+}
+
+#[repr(C)]
+pub struct AudioComponentDescription {
+    pub componentType: u32,
+    pub componentSubType: u32,
+    pub componentManufacturer: u32,
+    pub componentFlags: u32,
+    pub componentFlagsMask: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioBuffer {
+    pub mNumberChannels: u32,
+    pub mDataByteSize: u32,
+    pub mData: *mut c_void,
+}
+
+#[repr(C)]
+pub struct AudioBufferList {
+    pub mNumberBuffers: u32,
+    pub mBuffers: [AudioBuffer; 1],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct AudioValueRange {
+    mMinimum: f64,
+    mMaximum: f64,
+}
+
+pub type AURenderCallback = unsafe extern "C" fn(
+    in_ref_con: *mut c_void,
+    io_action_flags: *mut u32,
+    in_time_stamp: *const c_void,
+    in_bus_number: u32,
+    in_number_frames: u32,
+    io_data: *mut AudioBufferList,
+) -> OSStatus;
+
+#[repr(C)]
+pub struct AURenderCallbackStruct {
+    pub inputProc: AURenderCallback,
+    pub inputProcRefCon: *mut c_void,
+}
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    fn AudioObjectGetPropertyDataSize(
+        id: AudioObjectID,
+        addr: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        out_size: *mut u32,
+    ) -> OSStatus;
+    fn AudioObjectGetPropertyData(
+        id: AudioObjectID,
+        addr: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        io_size: *mut u32,
+        out_data: *mut c_void,
+    ) -> OSStatus;
+    fn AudioObjectSetPropertyData(
+        id: AudioObjectID,
+        addr: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: u32,
+        data: *const c_void,
+    ) -> OSStatus;
+    fn AudioHardwareCreateAggregateDevice(
+        description: *const c_void,
+        out_device: *mut AudioObjectID,
+    ) -> OSStatus;
+    fn AudioHardwareDestroyAggregateDevice(device: AudioObjectID) -> OSStatus;
+}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn AudioComponentFindNext(
+        component: AudioComponent,
+        desc: *const AudioComponentDescription,
+    ) -> AudioComponent;
+    fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioUnit) -> OSStatus;
+    fn AudioComponentInstanceDispose(unit: AudioUnit) -> OSStatus;
+    fn AudioUnitSetProperty(
+        unit: AudioUnit,
+        id: u32,
+        scope: u32,
+        element: u32,
+        data: *const c_void,
+        size: u32,
+    ) -> OSStatus;
+    fn AudioUnitInitialize(unit: AudioUnit) -> OSStatus;
+    fn AudioUnitUninitialize(unit: AudioUnit) -> OSStatus;
+    fn AudioOutputUnitStart(unit: AudioUnit) -> OSStatus;
+    fn AudioOutputUnitStop(unit: AudioUnit) -> OSStatus;
+    pub fn AudioUnitRender(
+        unit: AudioUnit,
+        io_action_flags: *mut u32,
+        in_time_stamp: *const c_void,
+        in_bus: u32,
+        in_frames: u32,
+        io_data: *mut AudioBufferList,
+    ) -> OSStatus;
+}
+
+#[derive(Debug)]
+pub struct CaError {
+    pub what: String,
+    pub status: OSStatus,
+}
+
+impl std::fmt::Display for CaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.status as u32;
+        let bytes = s.to_be_bytes();
+        if bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            write!(f, "{} (Core Audio error '{}')", self.what, String::from_utf8_lossy(&bytes))
+        } else {
+            write!(f, "{} (Core Audio error {})", self.what, self.status)
+        }
+    }
+}
+
+impl std::error::Error for CaError {}
+
+fn check(status: OSStatus, what: impl Into<String>) -> Result<(), CaError> {
+    if status == 0 { Ok(()) } else { Err(CaError { what: what.into(), status }) }
+}
+
+fn addr(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: scope,
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
+
+fn get<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> Result<T, CaError> {
+    let a = addr(selector, scope);
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>() as u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, &mut value as *mut T as *mut c_void)
+    };
+    check(status, format!("reading property '{}'", fourcc_str(selector)))?;
+    Ok(value)
+}
+
+fn set<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, value: T) -> Result<(), CaError> {
+    let a = addr(selector, scope);
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            id,
+            &a,
+            0,
+            ptr::null(),
+            std::mem::size_of::<T>() as u32,
+            &value as *const T as *const c_void,
+        )
+    };
+    check(status, format!("setting property '{}'", fourcc_str(selector)))
+}
+
+fn get_vec<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> Result<Vec<T>, CaError> {
+    let a = addr(selector, scope);
+    let mut size = 0u32;
+    check(
+        unsafe { AudioObjectGetPropertyDataSize(id, &a, 0, ptr::null(), &mut size) },
+        format!("sizing property '{}'", fourcc_str(selector)),
+    )?;
+    let count = size as usize / std::mem::size_of::<T>();
+    let mut v = vec![T::default(); count];
+    if count > 0 {
+        check(
+            unsafe { AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, v.as_mut_ptr() as *mut c_void) },
+            format!("reading property '{}'", fourcc_str(selector)),
+        )?;
+        v.truncate(size as usize / std::mem::size_of::<T>());
+    }
+    Ok(v)
+}
+
+fn get_string(id: AudioObjectID, selector: u32) -> Result<String, CaError> {
+    let a = addr(selector, kAudioObjectPropertyScopeGlobal);
+    let mut s: CFStringRef = ptr::null();
+    let mut size = std::mem::size_of::<CFStringRef>() as u32;
+    check(
+        unsafe { AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, &mut s as *mut _ as *mut c_void) },
+        format!("reading property '{}'", fourcc_str(selector)),
+    )?;
+    if s.is_null() {
+        return Ok(String::new());
+    }
+    Ok(unsafe { CFString::wrap_under_create_rule(s) }.to_string())
+}
+
+fn fourcc_str(v: u32) -> String {
+    String::from_utf8_lossy(&v.to_be_bytes()).into_owned()
+}
+
+/// Total number of channels a device has in one direction.
+fn channel_count(id: AudioObjectID, scope: u32) -> u32 {
+    let a = addr(kAudioDevicePropertyStreamConfiguration, scope);
+    let mut size = 0u32;
+    if unsafe { AudioObjectGetPropertyDataSize(id, &a, 0, ptr::null(), &mut size) } != 0 || size == 0 {
+        return 0;
+    }
+    // AudioBufferList is variable length; back it with u64s for alignment.
+    let mut storage = vec![0u64; (size as usize).div_ceil(8)];
+    let list = storage.as_mut_ptr() as *mut AudioBufferList;
+    if unsafe { AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, list as *mut c_void) } != 0 {
+        return 0;
+    }
+    unsafe {
+        let n = (*list).mNumberBuffers as usize;
+        let first = ptr::addr_of!((*list).mBuffers) as *const AudioBuffer;
+        (0..n).map(|i| (*first.add(i)).mNumberChannels).sum()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+    pub id: AudioObjectID,
+    pub uid: String,
+    pub name: String,
+    pub inputs: u32,
+    pub outputs: u32,
+    pub transport: u32,
+}
+
+impl DeviceInfo {
+    pub fn is_bluetooth(&self) -> bool {
+        matches!(self.transport, kAudioDeviceTransportTypeBluetooth | kAudioDeviceTransportTypeBluetoothLE)
+    }
+}
+
+pub fn device_info(id: AudioObjectID) -> Result<DeviceInfo, CaError> {
+    Ok(DeviceInfo {
+        id,
+        uid: get_string(id, kAudioDevicePropertyDeviceUID)?,
+        name: get_string(id, kAudioObjectPropertyName).unwrap_or_default(),
+        inputs: channel_count(id, kAudioObjectPropertyScopeInput),
+        outputs: channel_count(id, kAudioObjectPropertyScopeOutput),
+        transport: get(id, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal).unwrap_or(0),
+    })
+}
+
+pub fn list_devices() -> Result<Vec<DeviceInfo>, CaError> {
+    let ids: Vec<AudioObjectID> =
+        get_vec(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal)?;
+    Ok(ids.into_iter().filter_map(|id| device_info(id).ok()).collect())
+}
+
+pub fn default_input() -> Result<AudioObjectID, CaError> {
+    get(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal)
+}
+
+pub fn default_output() -> Result<AudioObjectID, CaError> {
+    get(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+}
+
+pub fn sample_rate(id: AudioObjectID) -> Result<f64, CaError> {
+    get(id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal)
+}
+
+/// Sample rates a device supports (discrete values and range ends).
+pub fn available_rates(id: AudioObjectID) -> Vec<f64> {
+    let ranges: Vec<AudioValueRange> =
+        get_vec(id, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal)
+            .unwrap_or_default();
+    let mut rates = Vec::new();
+    for r in ranges {
+        for common in [44_100.0, 48_000.0, 88_200.0, 96_000.0] {
+            if common >= r.mMinimum && common <= r.mMaximum && !rates.contains(&common) {
+                rates.push(common);
+            }
+        }
+    }
+    rates
+}
+
+/// Set a device's sample rate and wait until it reports the new rate.
+pub fn set_sample_rate(id: AudioObjectID, rate: f64) -> Result<(), CaError> {
+    if (sample_rate(id)? - rate).abs() < 0.5 {
+        return Ok(());
+    }
+    set(id, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, rate)?;
+    for _ in 0..100 {
+        if (sample_rate(id)? - rate).abs() < 0.5 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(CaError { what: format!("device did not switch to {rate} Hz"), status: 0 })
+}
+
+/// Set the device's I/O buffer size (clamped to what it supports). Returns the
+/// size in effect afterwards.
+pub fn set_buffer_size(id: AudioObjectID, frames: u32) -> u32 {
+    let range: AudioValueRange =
+        get(id, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal).unwrap_or_default();
+    let mut want = frames;
+    if range.mMaximum > 0.0 {
+        want = (frames as f64).clamp(range.mMinimum, range.mMaximum) as u32;
+    }
+    let _ = set(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, want);
+    get(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal).unwrap_or(want)
+}
+
+/// Latency of one direction in frames, excluding the I/O buffer:
+/// device latency + safety offset + stream latency.
+pub fn direction_latency(id: AudioObjectID, scope: u32) -> u32 {
+    let device: u32 = get(id, kAudioDevicePropertyLatency, scope).unwrap_or(0);
+    let safety: u32 = get(id, kAudioDevicePropertySafetyOffset, scope).unwrap_or(0);
+    let streams: Vec<AudioObjectID> = get_vec(id, kAudioDevicePropertyStreams, scope).unwrap_or_default();
+    let stream = streams
+        .first()
+        .and_then(|&s| get::<u32>(s, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal).ok())
+        .unwrap_or(0);
+    device + safety + stream
+}
+
+/// Create a private aggregate device combining an input and an output device, with
+/// drift correction on the input so both share the output's clock.
+///
+/// Sub-device order is input first, then output, so the aggregate's input channels
+/// start with the input device's.
+pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<AudioObjectID, CaError> {
+    let key = |s: &str| CFString::new(s).as_CFType();
+    let sub_in: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
+        (key("uid"), CFString::new(&input.uid).as_CFType()),
+        (key("drift"), CFNumber::from(1).as_CFType()),
+    ]);
+    let sub_out: CFDictionary<CFType, CFType> =
+        CFDictionary::from_CFType_pairs(&[(key("uid"), CFString::new(&output.uid).as_CFType())]);
+    let subs = CFArray::from_CFTypes(&[sub_in, sub_out]);
+    let uid = format!("tape.aggregate.{}", std::process::id());
+    let desc: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
+        (key("uid"), CFString::new(&uid).as_CFType()),
+        (key("name"), CFString::new("Tape").as_CFType()),
+        (key("private"), CFNumber::from(1).as_CFType()),
+        (key("stacked"), CFNumber::from(0).as_CFType()),
+        (key("master"), CFString::new(&output.uid).as_CFType()),
+        (key("subdevices"), subs.as_CFType()),
+    ]);
+    let mut id: AudioObjectID = 0;
+    check(
+        unsafe { AudioHardwareCreateAggregateDevice(desc.as_concrete_TypeRef() as *const c_void, &mut id) },
+        "creating aggregate device",
+    )?;
+    // The aggregate needs a moment before its streams are published.
+    for _ in 0..100 {
+        if channel_count(id, kAudioObjectPropertyScopeInput) > 0
+            && channel_count(id, kAudioObjectPropertyScopeOutput) > 0
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(id)
+}
+
+pub fn destroy_aggregate(id: AudioObjectID) {
+    unsafe {
+        AudioHardwareDestroyAggregateDevice(id);
+    }
+}
+
+/// A HAL output unit running one device in duplex (input and output together).
+pub struct HalUnit {
+    pub unit: AudioUnit,
+    initialized: bool,
+    started: bool,
+}
+
+// The unit handle is only used from the thread that owns `HalUnit`, plus Core
+// Audio's own render thread through `AudioUnitRender`, which is allowed.
+unsafe impl Send for HalUnit {}
+
+impl HalUnit {
+    /// Create and configure a duplex HAL unit: `in_channels` non-interleaved float
+    /// inputs, stereo non-interleaved float output, at `rate`. `out_offset` is the
+    /// first device output channel to use for the stereo pair.
+    pub fn new(
+        device: AudioObjectID,
+        rate: f64,
+        in_channels: u32,
+        device_outputs: u32,
+        out_offset: u32,
+    ) -> Result<Self, CaError> {
+        let desc = AudioComponentDescription {
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        let comp = unsafe { AudioComponentFindNext(ptr::null_mut(), &desc) };
+        if comp.is_null() {
+            return Err(CaError { what: "HAL output unit not found".into(), status: -1 });
+        }
+        let mut unit: AudioUnit = ptr::null_mut();
+        check(unsafe { AudioComponentInstanceNew(comp, &mut unit) }, "creating audio unit")?;
+        let hal = HalUnit { unit, initialized: false, started: false };
+
+        let on: u32 = 1;
+        hal.set_prop(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on, "enabling input")?;
+        hal.set_prop(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &on, "enabling output")?;
+        hal.set_prop(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, "selecting device")?;
+
+        let format = |channels: u32| AudioStreamBasicDescription {
+            mSampleRate: rate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 32,
+            mReserved: 0,
+        };
+        // Client side of the input bus is its output scope, and vice versa.
+        hal.set_prop(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format(in_channels), "input format")?;
+        hal.set_prop(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format(2), "output format")?;
+
+        if out_offset > 0 && device_outputs >= out_offset + 2 {
+            let mut map = vec![-1i32; device_outputs as usize];
+            map[out_offset as usize] = 0;
+            map[out_offset as usize + 1] = 1;
+            let status = unsafe {
+                AudioUnitSetProperty(
+                    unit,
+                    kAudioOutputUnitProperty_ChannelMap,
+                    kAudioUnitScope_Output,
+                    0,
+                    map.as_ptr() as *const c_void,
+                    (map.len() * 4) as u32,
+                )
+            };
+            check(status, "setting output channel map")?;
+        }
+
+        let max_frames: u32 = crate::rt::MAX_FRAMES as u32;
+        hal.set_prop(kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &max_frames, "max frames")?;
+        Ok(hal)
+    }
+
+    fn set_prop<T>(&self, id: u32, scope: u32, element: u32, value: &T, what: &str) -> Result<(), CaError> {
+        let status = unsafe {
+            AudioUnitSetProperty(
+                self.unit,
+                id,
+                scope,
+                element,
+                value as *const T as *const c_void,
+                std::mem::size_of::<T>() as u32,
+            )
+        };
+        check(status, what)
+    }
+
+    pub fn set_render_callback(&self, proc_: AURenderCallback, ref_con: *mut c_void) -> Result<(), CaError> {
+        let cb = AURenderCallbackStruct { inputProc: proc_, inputProcRefCon: ref_con };
+        self.set_prop(kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, "render callback")
+    }
+
+    pub fn start(&mut self) -> Result<(), CaError> {
+        check(unsafe { AudioUnitInitialize(self.unit) }, "initializing audio unit")?;
+        self.initialized = true;
+        check(unsafe { AudioOutputUnitStart(self.unit) }, "starting audio")?;
+        self.started = true;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        unsafe {
+            if self.started {
+                AudioOutputUnitStop(self.unit);
+                self.started = false;
+            }
+            if self.initialized {
+                AudioUnitUninitialize(self.unit);
+                self.initialized = false;
+            }
+        }
+    }
+}
+
+impl Drop for HalUnit {
+    fn drop(&mut self) {
+        self.stop();
+        unsafe {
+            AudioComponentInstanceDispose(self.unit);
+        }
+    }
+}

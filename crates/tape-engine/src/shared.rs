@@ -1,0 +1,50 @@
+//! State shared between the audio thread, the disk threads and the control side.
+//! Only atomics: nothing here ever blocks.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+use tape_core::NUM_TRACKS;
+
+pub struct Shared {
+    /// Playback cue requests from the audio thread to the reader: (generation, position).
+    pub req_gen: [AtomicU32; NUM_TRACKS],
+    pub req_pos: [AtomicU64; NUM_TRACKS],
+    /// The generation the reader has prefilled enough of to start playing.
+    pub ready_gen: [AtomicU32; NUM_TRACKS],
+
+    /// Peak meters (f32 bits; non-negative floats order like their bit patterns).
+    pub input_peak: [AtomicU32; NUM_TRACKS],
+    pub master_peak: AtomicU32,
+
+    /// Problems worth showing to the user.
+    pub play_underruns: AtomicU32,
+    pub rec_overruns: AtomicU32,
+    /// Audio files referenced by the session that could not be opened.
+    pub missing_files: AtomicU32,
+
+    pub quit: AtomicBool,
+}
+
+impl Shared {
+    pub fn new() -> Self {
+        Self {
+            req_gen: [const { AtomicU32::new(0) }; NUM_TRACKS],
+            req_pos: [const { AtomicU64::new(0) }; NUM_TRACKS],
+            ready_gen: [const { AtomicU32::new(u32::MAX) }; NUM_TRACKS],
+            input_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
+            master_peak: AtomicU32::new(0),
+            play_underruns: AtomicU32::new(0),
+            rec_overruns: AtomicU32::new(0),
+            missing_files: AtomicU32::new(0),
+            quit: AtomicBool::new(false),
+        }
+    }
+
+    pub fn bump_peak(slot: &AtomicU32, peak: f32) {
+        slot.fetch_max(peak.abs().to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn take_peak(slot: &AtomicU32) -> f32 {
+        f32::from_bits(slot.swap(0, Ordering::Relaxed))
+    }
+}

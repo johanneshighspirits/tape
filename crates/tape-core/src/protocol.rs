@@ -1,0 +1,157 @@
+//! The control protocol: every front end talks to the engine only through these types.
+//!
+//! All types are plain data (`Copy` where possible) and serde-serializable, so they
+//! can cross a lock-free queue, a socket or a WebAssembly boundary unchanged.
+
+use serde::{Deserialize, Serialize};
+
+/// Number of tape tracks.
+pub const NUM_TRACKS: usize = 8;
+/// Number of locate (memory) points.
+pub const NUM_LOCATES: usize = 4;
+/// Fader floor. At or below this value the channel is off.
+pub const VOL_MIN_DB: f32 = -60.0;
+/// Fader ceiling.
+pub const VOL_MAX_DB: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransportState {
+    Stopped,
+    Playing,
+    Recording,
+    Rewinding,
+    FastForwarding,
+}
+
+impl TransportState {
+    pub fn is_winding(self) -> bool {
+        matches!(self, Self::Rewinding | Self::FastForwarding)
+    }
+    /// Playing or recording: the tape should be moving at normal speed.
+    pub fn wants_roll(self) -> bool {
+        matches!(self, Self::Playing | Self::Recording)
+    }
+}
+
+/// What an armed (READY) track lets you hear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MonitorMode {
+    /// Input while stopped or recording, tape playback while playing.
+    #[default]
+    Auto,
+    /// Always the input.
+    Input,
+    /// Never the input (use the interface's direct monitoring).
+    Off,
+}
+
+impl MonitorMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Input,
+            Self::Input => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Input => "input",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// A command from a front end. Track indexes are 0-based.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Command {
+    // Transport (latching, like a tape deck).
+    Play,
+    Stop,
+    /// From stop: record + play. While playing: punch in.
+    Record,
+    Rewind,
+    FastForward,
+    ReturnToZero,
+    /// Jump to an absolute position in frames.
+    Locate(u64),
+    StoreLocate(u8),
+    RecallLocate(u8),
+
+    // Tracks and mixer.
+    SetArm { track: u8, armed: bool },
+    SetInput { track: u8, channel: u16 },
+    SetVolume { track: u8, db: f32 },
+    SetPan { track: u8, pan: f32 },
+    SetMute { track: u8, on: bool },
+    SetSolo { track: u8, on: bool },
+    SetMasterVolume(f32),
+    SetMonitor(MonitorMode),
+
+    // Project.
+    UndoLastTake,
+    Mixdown,
+
+    /// Engine-internal: a track's recorded material changed, re-read it.
+    #[doc(hidden)]
+    Refresh(u8),
+}
+
+/// Per-track state as seen by a front end.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrackState {
+    /// READY (true) or SAFE (false).
+    pub armed: bool,
+    /// Interface input channel (0-based) feeding this track when armed.
+    pub input: u16,
+    pub volume_db: f32,
+    /// -1.0 (left) .. 1.0 (right).
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// The track is currently writing a take.
+    pub recording: bool,
+}
+
+impl Default for TrackState {
+    fn default() -> Self {
+        Self {
+            armed: false,
+            input: 0,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            recording: false,
+        }
+    }
+}
+
+/// The complete machine state, published by the engine for front ends to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub sample_rate: u32,
+    /// Tape position in frames.
+    pub position: u64,
+    pub transport: TransportState,
+    /// The tape is actually moving at play speed (false while cueing up).
+    pub rolling: bool,
+    pub tracks: [TrackState; NUM_TRACKS],
+    pub master_db: f32,
+    pub monitor: MonitorMode,
+    pub locates: [Option<u64>; NUM_LOCATES],
+}
+
+impl Snapshot {
+    pub fn armed_track(&self) -> Option<usize> {
+        self.tracks.iter().position(|t| t.armed)
+    }
+}
+
+/// Peak levels since the last read, linear (1.0 = full scale).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Meters {
+    /// Input level for each armed track (0 for tracks that are not armed).
+    pub input: [f32; NUM_TRACKS],
+    pub master: f32,
+}
