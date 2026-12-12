@@ -14,20 +14,20 @@ use tape_core::time::format_counter;
 use tape_core::{NUM_LOCATES, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
-use crate::app::{App, MASTER, Prefix};
+use crate::app::{App, MASTER, NAME_MAX, Prefix};
 use crate::font;
 
 // Palette (256-color, works in Terminal.app): petrol and cyan accents with royal
 // blue for selection and latched keys. Red, yellow and green are kept for things
 // that mean something: recording, warnings and levels.
-const ACCENT: Color = Color::Indexed(44); // cyan #00d7d7
-const ACCENT_DIM: Color = Color::Indexed(30); // petrol #008787
-const BLUE: Color = Color::Indexed(33); // royal blue #0087ff
-const DIM: Color = Color::Indexed(242);
-const FAINT: Color = Color::Indexed(238);
-const RED: Color = Color::Indexed(196);
-const GREEN: Color = Color::Indexed(36); // teal green #00af87
-const YELLOW: Color = Color::Indexed(220);
+pub(crate) const ACCENT: Color = Color::Indexed(44); // cyan #00d7d7
+pub(crate) const ACCENT_DIM: Color = Color::Indexed(30); // petrol #008787
+pub(crate) const BLUE: Color = Color::Indexed(33); // royal blue #0087ff
+pub(crate) const DIM: Color = Color::Indexed(242);
+pub(crate) const FAINT: Color = Color::Indexed(238);
+pub(crate) const RED: Color = Color::Indexed(196);
+pub(crate) const GREEN: Color = Color::Indexed(36); // teal green #00af87
+pub(crate) const YELLOW: Color = Color::Indexed(220);
 
 const LABEL_W: usize = 6;
 const COL_W: usize = 8;
@@ -36,7 +36,13 @@ const MASTER_W: usize = 9;
 /// Total mixer width, which the transport buttons also span.
 const MIXER_W: usize = LABEL_W + 8 * COL_W + MASTER_W;
 
-pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, mixdown: Option<f32>) {
+/// Song length to show: where the last take ends, or the take being recorded if
+/// it already runs past that.
+pub fn song_length(snap: &Snapshot, recorded: u64) -> u64 {
+    if snap.tracks.iter().any(|t| t.recording) { recorded.max(snap.position) } else { recorded }
+}
+
+pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, length: u64, mixdown: Option<f32>) {
     // In short terminals the counter shrinks to one line so the faders keep room.
     let compact = f.area().height < FULL_LAYOUT_ROWS;
     let counter_rows = if compact { 3 } else { font::HEIGHT as u16 + 2 };
@@ -51,11 +57,11 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, mixdow
 
     draw_title(f, title, info);
     draw_info(f, header, snap, info);
-    draw_counter(f, counter, app, snap);
+    draw_counter(f, counter, app, snap, length);
     draw_mixer(f, mixer, app, snap);
     draw_transport(f, transport, app, snap, mixdown);
     if app.help {
-        draw_help(f);
+        draw_help(f, app);
     }
 }
 
@@ -90,8 +96,17 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
     f.render_widget(Paragraph::new(line), area);
 }
 
-fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
+fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, length: u64) {
     let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(FAINT));
+    // Song length in the bottom border: where the last audio ends.
+    block = block.title_bottom(
+        Line::from(vec![
+            Span::styled(" LENGTH ", Style::new().fg(DIM)),
+            Span::styled(format_counter(length, snap.sample_rate), Style::new().fg(ACCENT_DIM)),
+            Span::raw(" "),
+        ])
+        .alignment(Alignment::Right),
+    );
     if snap.tracks.iter().any(|t| t.recording) {
         block = block.title_top(
             Line::from(Span::styled(" ● REC ", Style::new().fg(Color::White).bg(RED).add_modifier(Modifier::BOLD)))
@@ -283,7 +298,7 @@ fn pan_bar(pan: f32, selected: bool) -> Vec<Span<'static>> {
 }
 
 /// Rows of the mixer that are not fader.
-const MIXER_FIXED_ROWS: u16 = 10;
+const MIXER_FIXED_ROWS: u16 = 11;
 const FADER_MIN_ROWS: u16 = 5;
 /// Terminal height needed for the big counter plus a usable fader.
 const FULL_LAYOUT_ROWS: u16 = 2 + font::HEIGHT as u16 + 2 + MIXER_FIXED_ROWS + FADER_MIN_ROWS + TRANSPORT_ROWS;
@@ -307,6 +322,26 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         };
         row.push(if col == MASTER { master_cell("MASTER", style) } else { cell((col + 1).to_string(), style) });
     }
+    lines.push(Line::from(row));
+
+    // Track names ("—" when a track has none). The selected one is edited in place.
+    let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
+    for col in 0..MASTER {
+        let name = &app.names[col];
+        row.push(match &app.naming {
+            Some(typing) if col == app.selected => {
+                let cursor = if typing.chars().count() < NAME_MAX { "▏" } else { "" };
+                cell(
+                    format!("{typing}{cursor}"),
+                    Style::new().fg(Color::White).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                )
+            }
+            _ if name.is_empty() => cell("—", Style::new().fg(FAINT)),
+            _ if col == app.selected => cell(name.clone(), Style::new().fg(Color::White).add_modifier(Modifier::BOLD)),
+            _ => cell(name.clone(), Style::new().fg(Color::Gray)),
+        });
+    }
+    row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
 
     // Input channel.
@@ -530,7 +565,15 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, mixdown
     let [top, middle, bottom] = rows.map(Line::from);
     let hints = Line::from(hints);
 
-    let status = if let Some(p) = app.prefix {
+    let status = if app.naming.is_some() {
+        Span::styled(
+            format!(
+                "  NAME track {}: up to {NAME_MAX} characters · enter save (empty clears) · esc cancel",
+                app.selected + 1
+            ),
+            Style::new().fg(ACCENT),
+        )
+    } else if let Some(p) = app.prefix {
         let text = match p {
             Prefix::Locate => "LOCATE: press 1–4 to go to a locate point",
             Prefix::Store => "STORE: press 1–4 to store the current position",
@@ -543,7 +586,11 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, mixdown
             Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new().fg(Color::Gray)),
             Some(Notice::Warn(t)) => Span::styled(format!("  ! {t}"), Style::new().fg(YELLOW)),
             None => Span::styled(
-                "  1–8 select · a arm · ↑↓ level · z/x pan · m/s mute/solo · ? all keys · q quit",
+                if app.back_to_songs {
+                    "  1–8 select · a arm · ↑↓ level · z/x pan · m/s mute/solo · ? all keys · q songs"
+                } else {
+                    "  1–8 select · a arm · ↑↓ level · z/x pan · m/s mute/solo · ? all keys · q quit"
+                },
                 Style::new().fg(FAINT),
             ),
         }
@@ -553,7 +600,7 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, mixdown
     f.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_help(f: &mut Frame) {
+fn draw_help(f: &mut Frame, app: &App) {
     let keys: &[(&str, &str)] = &[
         ("TRANSPORT", ""),
         ("space", "play / stop"),
@@ -570,13 +617,14 @@ fn draw_help(f: &mut Frame) {
         ("z  x  c", "pan left / right / center"),
         ("m  s", "mute / solo"),
         ("a", "arm track for recording (red lamp blinks)"),
+        ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
         ("i  I", "next / previous input channel"),
         ("o", "monitor mode: auto → input → off"),
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take (the file is kept)"),
         ("e", "mix down to mixdown/mixdown-NNN.wav"),
-        ("q", "quit (saves everything)"),
+        ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
         .iter()
@@ -629,10 +677,12 @@ mod tests {
             latency_frames: 380,
         };
         let mut app = App::new();
+        app.names[0] = "Drums".into();
+        app.names[1] = "El.Bass".into();
         app.track_levels = [0.9, 0.5, 0.25, 0.1, 0.0, 0.05, 0.7, 1.0];
         app.master_levels = [0.6, 0.4];
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, 48_000 * 222 + 4_800, None)).unwrap();
         let buf = term.backend().buffer().clone();
         (0..height)
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>().trim_end().to_string())
@@ -648,10 +698,69 @@ mod tests {
         println!("{short}");
         assert!(short.contains("0 0 : 0 0 : 0 0 0"), "compact counter in short terminals");
         assert!(tall.contains("TAPE") && tall.contains("my-song"));
+        assert!(tall.contains("LENGTH 03:42:100"), "song length in the counter box");
+        assert!(tall.contains("Drums  El.Bass    —"), "track names under the numbers");
         assert!(tall.contains("MASTER") && tall.contains("REW"));
         // Small terminals must not panic.
         let _ = render(80, 24);
         let _ = render(40, 10);
+    }
+
+    #[test]
+    fn naming_a_track() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.names[1] = "Bass".into();
+        let press = |app: &mut App, code: KeyCode| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info)
+        };
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.naming.as_deref(), Some("Bass"));
+        for c in ['x'; 3] {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(app.naming.as_deref(), Some("Bassxxx"));
+        // Full: no more characters, and keys like space do not start the tape.
+        assert!(press(&mut app, KeyCode::Char(' ')).is_empty());
+        assert_eq!(app.naming.as_deref(), Some("Bassxxx"));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        for c in ".El".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.renamed, Some((1, "Bass.El".into())));
+        assert!(app.naming.is_none());
+        // Esc keeps the old name.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.naming.is_none());
+    }
+
+    #[test]
+    fn length_grows_while_recording() {
+        let mut deck = Deck::new(48_000);
+        deck.tracks[0].armed = true;
+        deck.position = 96_000;
+        let snap = deck.snapshot(true, [false; NUM_TRACKS]);
+        assert_eq!(song_length(&snap, 48_000), 48_000);
+        let snap = deck.snapshot(true, [true, false, false, false, false, false, false, false]);
+        assert_eq!(song_length(&snap, 48_000), 96_000);
+        assert_eq!(song_length(&snap, 200_000), 200_000);
     }
 
     #[test]

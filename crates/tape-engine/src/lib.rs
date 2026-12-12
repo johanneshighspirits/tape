@@ -8,6 +8,7 @@
 mod bounce;
 pub mod ca;
 mod disk;
+pub mod library;
 pub mod project;
 mod rt;
 mod shared;
@@ -275,6 +276,29 @@ impl Engine {
 
     pub fn info(&self) -> &EngineInfo {
         &self.info
+    }
+
+    /// The label of a track ("" when it has none).
+    pub fn track_name(&self, track: usize) -> &str {
+        &self.project.session.tracks[track].name
+    }
+
+    /// Name a track (an empty name clears it) and save the song.
+    pub fn rename_track(&mut self, track: usize, name: &str) {
+        let name = name.trim();
+        let Some(td) = self.project.session.tracks.get_mut(track) else { return };
+        if td.name == name {
+            return;
+        }
+        td.name = name.to_string();
+        if let Err(e) = self.project.save() {
+            self.notices.push_back(Notice::Warn(format!("Could not save the song: {e}")));
+        }
+    }
+
+    /// Song length in frames: where the last finished take ends.
+    pub fn song_length(&self) -> u64 {
+        self.project.session.end_frame()
     }
 
     /// Send a command. Project commands (undo, mixdown) run here; the rest go to

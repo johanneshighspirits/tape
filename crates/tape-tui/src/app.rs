@@ -10,6 +10,9 @@ use tape_engine::{EngineInfo, Notice};
 /// Column index of the master strip.
 pub const MASTER: usize = NUM_TRACKS;
 
+/// Longest track name: it has to fit a mixer column.
+pub const NAME_MAX: usize = 7;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prefix {
     Locate,
@@ -28,6 +31,16 @@ pub struct App {
     pub input_clip_until: Option<Instant>,
     pub master_clip_until: Option<Instant>,
     pub quit: bool,
+    /// Ctrl-C: leave Tape even when q would go back to the song list.
+    pub quit_all: bool,
+    /// The song was opened from the song list, so q goes back to it.
+    pub back_to_songs: bool,
+    /// Track names as saved in the song.
+    pub names: [String; NUM_TRACKS],
+    /// The name being typed for the selected track.
+    pub naming: Option<String>,
+    /// A finished rename for the engine: (track, name).
+    pub renamed: Option<(usize, String)>,
     started: Instant,
 }
 
@@ -44,6 +57,11 @@ impl App {
             input_clip_until: None,
             master_clip_until: None,
             quit: false,
+            quit_all: false,
+            back_to_songs: false,
+            names: Default::default(),
+            naming: None,
+            renamed: None,
             started: Instant::now(),
         }
     }
@@ -98,6 +116,24 @@ impl App {
 
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
+            self.quit_all = true;
+            return cmds;
+        }
+        if let Some(name) = &mut self.naming {
+            match key.code {
+                KeyCode::Enter => {
+                    let name = name.trim().to_string();
+                    self.renamed = Some((self.selected, name));
+                    self.naming = None;
+                }
+                KeyCode::Esc => self.naming = None,
+                KeyCode::Backspace => {
+                    name.pop();
+                }
+                KeyCode::Char('u') if ctrl => name.clear(),
+                KeyCode::Char(c) if !ctrl && !c.is_control() && name.chars().count() < NAME_MAX => name.push(c),
+                _ => {}
+            }
             return cmds;
         }
         if self.help {
@@ -200,6 +236,13 @@ impl App {
                 }
             },
 
+            KeyCode::Char('n') => {
+                if self.selected < MASTER {
+                    self.naming = Some(self.names[self.selected].clone());
+                } else {
+                    self.info("The master can't be renamed: select a track with 1–8");
+                }
+            }
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('e') => {

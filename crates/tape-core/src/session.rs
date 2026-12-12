@@ -34,6 +34,10 @@ impl Segment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackData {
+    /// Label shown in the mixer, such as "El.Bass". Empty for none. Audio files
+    /// are named by track number, so renaming never touches them.
+    #[serde(default)]
+    pub name: String,
     /// Oldest first; later segments cover earlier ones.
     pub segments: Vec<Segment>,
     pub input: u16,
@@ -71,6 +75,7 @@ impl Session {
     pub fn new(sample_rate: u32) -> Self {
         let tracks = (0..NUM_TRACKS)
             .map(|i| TrackData {
+                name: String::new(),
                 segments: Vec::new(),
                 input: i as u16,
                 volume_db: 0.0,
@@ -125,6 +130,46 @@ impl Session {
             .flat_map(|(t, td)| td.segments.iter().enumerate().map(move |(i, s)| (t, i, s.take)))
             .max_by_key(|&(_, _, take)| take)?;
         Some((track, self.tracks[track].segments.remove(idx)))
+    }
+
+    /// True when segment `index` of `track` is never heard: the segments recorded
+    /// after it on the same track cover all of it.
+    pub fn is_hidden(&self, track: usize, index: usize) -> bool {
+        let segments = &self.tracks[track].segments;
+        let seg = &segments[index];
+        let mut covers: Vec<(u64, u64)> = segments[index + 1..]
+            .iter()
+            .filter(|s| s.start < seg.end() && s.end() > seg.start)
+            .map(|s| (s.start, s.end()))
+            .collect();
+        covers.sort_unstable();
+        let mut covered_to = seg.start;
+        for (start, end) in covers {
+            if start > covered_to {
+                return false; // a gap where this take is heard
+            }
+            covered_to = covered_to.max(end);
+            if covered_to >= seg.end() {
+                return true;
+            }
+        }
+        covered_to >= seg.end()
+    }
+
+    /// Remove every segment that is completely recorded over. Undo can then no
+    /// longer bring them back. Returns the removed segments.
+    pub fn drop_hidden(&mut self) -> Vec<Segment> {
+        let mut dropped = Vec::new();
+        for track in 0..self.tracks.len() {
+            // Newest first, so a segment is judged against what stays on top of it.
+            for index in (0..self.tracks[track].segments.len()).rev() {
+                if self.is_hidden(track, index) {
+                    dropped.push(self.tracks[track].segments.remove(index));
+                }
+            }
+        }
+        dropped.sort_by_key(|s| s.take);
+        dropped
     }
 
     /// End of the last recorded audio on any track.
@@ -221,6 +266,47 @@ mod tests {
         assert_eq!(s.undo_last_take().map(|(t, sg)| (t, sg.take)), Some((0, 3)));
         assert_eq!(s.undo_last_take().map(|(t, sg)| (t, sg.take)), Some((3, 2)));
         assert_eq!(s.next_take, 4);
+    }
+
+    #[test]
+    fn takes_recorded_over_are_hidden() {
+        let mut s = Session::new(48_000);
+        s.add_segment(0, seg(1, 100, 900)); // 100..1000, covered by 2 and 3 together
+        s.add_segment(0, seg(2, 0, 600)); // 0..600, partly heard
+        s.add_segment(0, seg(3, 550, 500)); // 550..1050, on top
+        s.add_segment(1, seg(4, 0, 1000)); // other track: not affected
+        s.add_segment(1, seg(5, 10, 980)); // leaves 0..10 and 990..1000 of take 4
+        assert!(s.is_hidden(0, 0));
+        assert!(!s.is_hidden(0, 1));
+        assert!(!s.is_hidden(0, 2));
+        assert!(!s.is_hidden(1, 0));
+        let dropped: Vec<u32> = s.drop_hidden().iter().map(|d| d.take).collect();
+        assert_eq!(dropped, vec![1]);
+        assert!(!s.references("take-1.wav") && s.references("take-2.wav"));
+    }
+
+    #[test]
+    fn a_gap_between_covers_keeps_a_take() {
+        let mut s = Session::new(48_000);
+        s.add_segment(0, seg(1, 0, 1000));
+        s.add_segment(0, seg(2, 0, 400));
+        s.add_segment(0, seg(3, 401, 599));
+        assert!(!s.is_hidden(0, 0)); // frame 400 is still take 1
+        s.add_segment(0, seg(4, 300, 200));
+        assert!(s.is_hidden(0, 0));
+    }
+
+    #[test]
+    fn songs_without_names_still_load() {
+        let mut s = Session::new(48_000);
+        s.tracks[1].name = "El.Bass".into();
+        let mut json: serde_json::Value = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["tracks"][1]["name"], "El.Bass");
+        for t in json["tracks"].as_array_mut().unwrap() {
+            t.as_object_mut().unwrap().remove("name");
+        }
+        let old: Session = serde_json::from_value(json).unwrap();
+        assert!(old.tracks.iter().all(|t| t.name.is_empty()));
     }
 
     #[test]

@@ -5,11 +5,21 @@ An 8-track tape recorder for the terminal. See [SPEC.md](SPEC.md) for the design
 ## Try the dev build
 
 ```bash
-cargo run --bin tape -- my-song
+cargo run --bin tape
 ```
 
-This opens the song folder `my-song` (or creates it) using the system's default
-input and output.
+The first time, Tape asks where to keep songs (Enter accepts `~/Music/Tape`).
+After that it opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
+new one and `p` purges takes a song no longer uses. Sizes in the list cover the
+whole song folder; UNUSED is what a purge would free. `q` in a song goes back to
+the list.
+
+To open a song directly, name it: `cargo run --bin tape -- my-song` opens or
+creates `my-song` in the songs folder. Anything with a `/` is a path instead
+(`./somewhere/my-song`).
+
+Each song is a folder: `session.json`, every take in `audio/` as a 24-bit WAV,
+and bounces in `mixdown/`. Copy, rename or delete songs in Finder.
 
 The first time, macOS asks whether your terminal may use the microphone. Allow it.
 Until you answer, Tape waits at startup.
@@ -19,9 +29,10 @@ Useful flags:
 ```bash
 cargo run --bin tape -- --list-devices
 cargo run --bin tape -- my-song --input 1 --output 2 --buffer 128
+cargo run --bin tape -- --songs-dir ~/Music/Tape
 ```
 
-Device and buffer choices are remembered in
+The songs folder and device and buffer choices are remembered in
 `~/Library/Application Support/Tape/config.json`.
 
 Press `?` in the app for all keys. The essentials:
@@ -35,13 +46,14 @@ Press `?` in the app for all keys. The essentials:
 | 0 | return to zero |
 | 1–8, ← → | select track (→ past 8 selects master) |
 | a | arm track for recording (red lamp blinks) |
+| n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
 | ↑ ↓ | level; z / x / c pan; m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
 | l 1–4 / L 1–4 | go to / store locate point |
 | u | undo last take |
 | e | mix down to `mixdown/` |
-| q | quit (everything is saved) |
+| q | back to the song list, or quit (everything is saved) |
 
 ## Layout
 

@@ -1,4 +1,4 @@
-//! Per-machine settings: which devices to use. Stored in
+//! Per-machine settings: the songs folder and which devices to use. Stored in
 //! ~/Library/Application Support/Tape/config.json.
 
 use std::path::PathBuf;
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Where songs live. None until the first-run question is answered.
+    pub songs_dir: Option<PathBuf>,
     pub input: Option<String>,
     pub output: Option<String>,
     pub buffer: u32,
@@ -16,13 +18,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { input: None, output: None, buffer: 128, latency_adjust_ms: 0.0 }
+        Self { songs_dir: None, input: None, output: None, buffer: 128, latency_adjust_ms: 0.0 }
     }
 }
 
 fn path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/Tape/config.json"))
+    Some(home()?.join("Library/Application Support/Tape/config.json"))
 }
 
 impl Config {
@@ -41,5 +42,31 @@ impl Config {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(p, json);
         }
+    }
+}
+
+/// The folder suggested on first run.
+pub fn default_songs_dir() -> PathBuf {
+    home().map(|h| h.join("Music/Tape")).unwrap_or_else(|| PathBuf::from("Tape"))
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Expand a leading `~` to the home folder.
+pub fn expand_tilde(text: &str) -> PathBuf {
+    match (text.strip_prefix('~'), home()) {
+        (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => h.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(text),
+    }
+}
+
+/// Show a path with the home folder as `~`.
+pub fn tilde(path: &std::path::Path) -> String {
+    match home().and_then(|h| path.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }

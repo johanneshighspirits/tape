@@ -3,9 +3,10 @@
 mod app;
 mod config;
 mod font;
+mod picker;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Parser;
@@ -14,13 +15,18 @@ use tape_engine::{DeviceChoice, Engine, EngineOptions};
 
 use crate::app::App;
 use crate::config::Config;
+use crate::picker::Outcome;
 
 #[derive(Parser)]
 #[command(name = "tape", version, about = "An 8-track tape recorder for the terminal")]
 struct Cli {
-    /// Song folder to open, or create if it does not exist.
-    #[arg(required_unless_present = "list_devices")]
+    /// Song to open, or create if it does not exist: a name in the songs folder,
+    /// or a path (anything with a /). Leave out to choose from a list.
     song: Option<PathBuf>,
+
+    /// Keep songs in this folder from now on.
+    #[arg(long, value_name = "FOLDER")]
+    songs_dir: Option<PathBuf>,
 
     /// List audio devices and exit.
     #[arg(long)]
@@ -109,12 +115,21 @@ fn list_devices() -> Result<(), String> {
     Ok(())
 }
 
+/// A bare name means a song in the songs folder; anything with a / is a path.
+fn resolve_song(arg: &Path, songs_dir: &Path) -> PathBuf {
+    let text = arg.to_string_lossy();
+    if text.contains('/') || text == "." || text == ".." {
+        config::expand_tilde(&text)
+    } else {
+        songs_dir.join(arg)
+    }
+}
+
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
     if cli.list_devices {
         return list_devices();
     }
-    let song = cli.song.expect("clap requires it");
 
     // Device choices are remembered between runs; flags override and are saved.
     let mut cfg = Config::load();
@@ -130,20 +145,15 @@ fn run() -> Result<(), String> {
     if let Some(ms) = cli.latency_adjust {
         cfg.latency_adjust_ms = ms;
     }
-
-    let engine = Engine::open(EngineOptions {
-        project_dir: song,
-        input: choice(&cfg.input),
-        output: choice(&cfg.output),
-        buffer_frames: cfg.buffer,
-        new_sample_rate: cli.rate,
-        latency_adjust_ms: cfg.latency_adjust_ms,
-    })?;
+    if let Some(dir) = &cli.songs_dir {
+        let dir = config::expand_tilde(&dir.to_string_lossy());
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        cfg.songs_dir = Some(std::fs::canonicalize(&dir).unwrap_or(dir));
+    }
     cfg.save();
 
     let mut terminal = ratatui::init();
-    let reload = if cli.dev_reload { ReloadWatch::new() } else { None };
-    let result = ui_loop(&mut terminal, engine, reload);
+    let result = session(&mut terminal, &mut cfg, cli.song.as_deref(), cli.rate, cli.dev_reload);
     ratatui::restore();
     match result {
         Ok(true) => {
@@ -155,20 +165,90 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// Runs until the user quits (Ok(false)) or a dev rebuild is detected (Ok(true)).
+/// Everything that happens on screen: first-run setup, the song picker and the
+/// recorder. Returns true when a dev rebuild asks for a restart.
+fn session(
+    terminal: &mut ratatui::DefaultTerminal,
+    cfg: &mut Config,
+    song: Option<&Path>,
+    rate: u32,
+    dev_reload: bool,
+) -> Result<bool, String> {
+    let mut reload = if dev_reload { ReloadWatch::new() } else { None };
+    let mut check = || reload.as_mut().is_some_and(|r| r.rebuilt());
+    let songs_dir = match cfg.songs_dir.clone() {
+        Some(dir) => dir,
+        None => match picker::setup(terminal, &mut check)? {
+            Outcome::Done(dir) => {
+                cfg.songs_dir = Some(dir.clone());
+                cfg.save();
+                dir
+            }
+            Outcome::Quit => return Ok(false),
+            Outcome::Reload => return Ok(true),
+        },
+    };
+
+    // With a song on the command line, quitting it quits Tape. Without one, the
+    // picker comes back after each song.
+    let mut next = song.map(|s| resolve_song(s, &songs_dir));
+    let use_picker = next.is_none();
+    let mut last: Option<PathBuf> = None;
+    let mut message = None;
+    loop {
+        let dir = match next.take() {
+            Some(dir) => dir,
+            None if use_picker => {
+                match picker::pick(terminal, &songs_dir, last.as_deref(), message.take(), &mut check)? {
+                    Outcome::Done(dir) => dir,
+                    Outcome::Quit => return Ok(false),
+                    Outcome::Reload => return Ok(true),
+                }
+            }
+            None => return Ok(false),
+        };
+        let opened = Engine::open(EngineOptions {
+            project_dir: dir.clone(),
+            input: choice(&cfg.input),
+            output: choice(&cfg.output),
+            buffer_frames: cfg.buffer,
+            new_sample_rate: rate,
+            latency_adjust_ms: cfg.latency_adjust_ms,
+        });
+        let engine = match opened {
+            Ok(engine) => engine,
+            Err(e) if use_picker => {
+                message = Some(format!("Couldn't open {}: {e}", config::tilde(&dir)));
+                last = Some(dir);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        match ui_loop(terminal, engine, use_picker, &mut check)? {
+            Outcome::Done(()) => {}
+            Outcome::Quit => return Ok(false),
+            Outcome::Reload => return Ok(true),
+        }
+        last = Some(dir);
+    }
+}
+
+/// Runs one song until the user leaves it: Done for back to the song list,
+/// Quit to leave Tape, Reload for a dev rebuild.
 fn ui_loop(
     terminal: &mut ratatui::DefaultTerminal,
     mut engine: Engine,
-    mut reload: Option<ReloadWatch>,
-) -> Result<bool, String> {
+    back_to_songs: bool,
+    reload: picker::ReloadCheck,
+) -> Result<Outcome<()>, String> {
     let mut app = App::new();
+    app.back_to_songs = back_to_songs;
+    app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
     let frame_time = Duration::from_millis(33);
     let mut reloading = false;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
-        if engine.snapshot().transport == tape_core::TransportState::Stopped
-            && reload.as_mut().is_some_and(|r| r.rebuilt())
-        {
+        if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
             reloading = true;
             break;
         }
@@ -180,7 +260,7 @@ fn ui_loop(
         app.update_meters(&snap, &meters);
         let progress = engine.mixdown_progress();
         terminal
-            .draw(|f| ui::draw(f, &app, &snap, engine.info(), progress))
+            .draw(|f| ui::draw(f, &app, &snap, engine.info(), ui::song_length(&snap, engine.song_length()), progress))
             .map_err(|e| e.to_string())?;
 
         if event::poll(frame_time).map_err(|e| e.to_string())? {
@@ -193,6 +273,10 @@ fn ui_loop(
                     for cmd in app.handle_key(key, &snap, engine.info()) {
                         engine.send(cmd);
                     }
+                    if let Some((track, name)) = app.renamed.take() {
+                        engine.rename_track(track, &name);
+                        app.names[track] = engine.track_name(track).to_string();
+                    }
                 }
                 if !event::poll(Duration::ZERO).map_err(|e| e.to_string())? {
                     break;
@@ -202,7 +286,13 @@ fn ui_loop(
     }
     // Dropping the engine stops audio, finishes any take and saves the song.
     drop(engine);
-    Ok(reloading)
+    Ok(if reloading {
+        Outcome::Reload
+    } else if back_to_songs && !app.quit_all {
+        Outcome::Done(())
+    } else {
+        Outcome::Quit
+    })
 }
 
 fn main() {

@@ -57,6 +57,11 @@ Status: draft. Open decisions are listed at the end.
 - Constant-power pan law (−3 dB at center).
 - Smoothed parameter changes (no zipper noise).
 
+- Each track can have a **name** of up to 7 characters (such as "El.Bass"), shown
+  under its number in the mixer and saved in the song. Press `n` on a track to
+  type it; Enter saves, an empty name clears it, Esc cancels. Audio files stay
+  named by track number (`take-0003-t2.wav`), so renaming never touches them.
+
 ### Transport
 - Latching play, stop, record, rewind, fast forward.
 - Record is entered as on a deck: record + play (or punch into record while playing).
@@ -81,6 +86,26 @@ Status: draft. Open decisions are listed at the end.
 ### Projects
 - One folder per song: track audio files plus a small JSON session file
   (sample rate, mixer state, locate points, take history).
+- Songs live in a **songs folder** (default `~/Music/Tape`). The first time Tape
+  starts it asks where that folder should be: Enter accepts the default, or type
+  another path. Change it later with `--songs-dir`.
+- `tape` with no argument opens the **song picker**: every song in the songs
+  folder, most recently changed first, with its length, when it changed, its size
+  on disk (the whole folder, takes and mixdowns included) and how much of that is
+  unused takes. A total line sums all songs. Keys: ↑↓ choose, Enter open, `n` new
+  song, `p` purge, `r` refresh, `q` quit. Leaving a song with `q` returns to the
+  picker; Ctrl-C leaves Tape.
+- `tape <name>` opens or creates a song in the songs folder; anything with a `/`
+  is a path to a song folder anywhere.
+- **No take is deleted while you work.** Undo and recording over a take keep the
+  old file. Takes that are never heard are **unused**: undone, too short to keep,
+  or completely recorded over by newer takes on the same track (a take still heard
+  anywhere, even for a moment, is kept). **Purge** gets rid of a song's unused takes after a y/n question
+  that names how many and how big: they go to the Trash, or, when the song is on
+  a drive without a usable Trash, are deleted for good (the question says so).
+  Recorded-over takes are also taken off the song, so undoing the take on top
+  afterwards leaves silence there instead of bringing the old take back.
+  Takes waiting for crash recovery and mixdowns are never purged.
 
 ### Audio devices
 - Works with the built-in input and output. On Macs these are two separate devices;
@@ -109,6 +134,7 @@ A single screen, no scrolling: a title line (TAPE and the song name), an info li
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
          1       2       3       4       5       6       7       8     MASTER
+       Drums  El.Bass   Gtr      —       —       —       —       —
   IN    in 1    in 2    in 3    in 4    in 5    in 6    in 7    in 8
   ARM    ○       ○       ●       ○       ○       ○       ○       ○
   +6     │   ▇   │   ╎   │   ╎   │   ╎   │   ╎   │   ╎   │   ▃   │   █  │   ▁╎
