@@ -49,13 +49,21 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Saves it readable by this user only: it holds the share server's
+    /// upload key and the phone remote's token.
     pub fn save(&self) {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let Some(p) = path() else { return };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, json);
+        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p);
+        if let Ok(mut file) = file {
+            // `mode` only applies to new files: tighten one made earlier.
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            let _ = file.write_all(json.as_bytes());
         }
     }
 }

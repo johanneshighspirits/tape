@@ -15,7 +15,10 @@ use tape_core::remote::Remote;
 pub enum ShareView {
     /// Typing the password for the band (filled in with the song's own, or
     /// the last one used); `error` says why the last try won't do.
-    Password { input: String, error: Option<String> },
+    Password {
+        input: String,
+        error: Option<String>,
+    },
     /// Mixing L–R to an MP3.
     Mixing,
     /// Sending it to the share server.

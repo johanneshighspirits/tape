@@ -4,7 +4,7 @@
 // functions, `dev.js` to a local server, the tests call it directly.
 //
 // Tape (holding the upload key):
-//   POST /api/upload            { title, id?, password? } -> { id, link, putUrl, password? }
+//   POST /api/upload            { title, size, id?, password? } -> { id, link, putUrl, password? }
 //     (password: the one Tape's user chose; without it a new song gets one
 //     made here, which the answer carries)
 //     then PUTs the MP3 to putUrl, then
@@ -15,7 +15,19 @@
 //   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
 //   POST /api/songs/:id/lock    -> forgets the pass on this device
 
-import { checkPass, checkPassword, hashPassword, newId, newPassword, passwordProblem, sameSecret, signPass, validId } from "./crypto.js";
+import {
+  checkPassword,
+  fingerprint,
+  hashPassword,
+  newId,
+  newPassword,
+  noSongHash,
+  passwordProblem,
+  readPass,
+  sameSecret,
+  signPass,
+  validId,
+} from "./crypto.js";
 import { storageFromEnv } from "./storage.js";
 
 /** How long a correct password unlocks a song on a device. */
@@ -24,6 +36,16 @@ export const PASS_DAYS = 30;
 const PUT_SECONDS = 15 * 60;
 const AUDIO_SECONDS = 6 * 60 * 60;
 const TITLE_MAX = 120;
+/** Limits that keep the bucket's bill at nothing: one mix, and all songs together. */
+const MiB = 1024 * 1024;
+const GiB = 1024 * MiB;
+function limits(env) {
+  const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
+  return {
+    mix: num(env.TAPE_MAX_MIX_MB, 100) * MiB,
+    total: num(env.TAPE_MAX_STORAGE_GB, 9) * GiB,
+  };
+}
 
 const metaKey = (id) => `songs/${id}/meta.json`;
 const audioKey = (id) => `songs/${id}/audio.mp3`;
@@ -69,8 +91,17 @@ function secure(req, env) {
   return origin(req, env).startsWith("https://");
 }
 
-function hasPass(req, ctx, meta) {
-  return checkPass(config(ctx.env).secret, req.id, meta?.hash, cookie(req, "tape_pass"), ctx.now());
+/**
+ * The song's details if the request carries a pass for it, else null. A
+ * missing or forged pass is turned away before storage is touched, so
+ * strangers can't run up storage requests.
+ */
+async function songWithPass(req, ctx) {
+  const { secret } = config(ctx.env);
+  const fp = validId(req.id) ? readPass(secret, req.id, cookie(req, "tape_pass"), ctx.now()) : null;
+  if (!fp) return null;
+  const meta = await ctx.storage.getJson(metaKey(req.id));
+  return meta?.hash && sameSecret(fp, fingerprint(secret, meta.hash)) ? meta : null;
 }
 
 function body(req) {
@@ -88,12 +119,18 @@ function body(req) {
 export async function upload(req, ctx) {
   if (req.method !== "POST") return fail(405, "POST only");
   if (!isTape(req, ctx.env)) return fail(401, "wrong upload key");
-  const { title, id: wanted, password: chosen } = body(req);
-  const name = String(title ?? "").trim().slice(0, TITLE_MAX) || "Untitled";
+  const { title, size, id: wanted, password: chosen } = body(req);
+  const name =
+    String(title ?? "")
+      .trim()
+      .slice(0, TITLE_MAX) || "Untitled";
   if (chosen !== undefined) {
     const problem = typeof chosen === "string" ? passwordProblem(chosen) : "the password must be text";
     if (problem) return fail(400, problem);
   }
+  const max = limits(ctx.env);
+  if (!Number.isSafeInteger(size) || size <= 0) return fail(400, "the mix's size is missing");
+  if (size > max.mix) return fail(413, `the mix is over ${max.mix / MiB} MB, the share server's limit`);
 
   let id = wanted;
   let meta = validId(id) ? await ctx.storage.getJson(metaKey(id)) : null;
@@ -111,9 +148,20 @@ export async function upload(req, ctx) {
     made = newPassword();
     meta.hash = await hashPassword(made);
   }
+  // Room for it? One listing of the bucket (this mix's old size doesn't count).
+  const used = (await ctx.storage.totalSize("songs/")) - (meta.size ?? 0);
+  if (used + size > max.total) {
+    const gb = (n) => (n / GiB).toFixed(1);
+    return fail(507, `the share server is full (${gb(used)} of ${gb(max.total)} GB): delete old songs from the bucket`);
+  }
   meta.title = name;
+  meta.expect = size;
   await ctx.storage.putJson(metaKey(id), meta);
-  const putUrl = await ctx.storage.signedUrl(audioKey(id), "PUT", PUT_SECONDS);
+  // The link only takes an MP3 of exactly this size.
+  const putUrl = await ctx.storage.signedUrl(audioKey(id), "PUT", PUT_SECONDS, {
+    "content-type": "audio/mpeg",
+    "content-length": String(size),
+  });
   const json = { id, link: `${origin(req, ctx.env)}/s/${id}`, putUrl };
   if (made) json.password = made;
   return { status: 200, json };
@@ -127,6 +175,14 @@ export async function ready(req, ctx) {
   if (!meta) return fail(404, "no such song");
   const size = await ctx.storage.size(audioKey(req.id));
   if (!size) return fail(409, "the MP3 has not arrived");
+  if (size !== meta.expect) {
+    // Not what was announced (the bucket should have refused it): gone.
+    await ctx.storage.delete(audioKey(req.id));
+    Object.assign(meta, { ready: false, size: 0 });
+    await ctx.storage.putJson(metaKey(req.id), meta);
+    return fail(413, "the MP3 isn't the size announced");
+  }
+  delete meta.expect;
   Object.assign(meta, { ready: true, size, updated: ctx.now(), version: (meta.version ?? 0) + 1 });
   await ctx.storage.putJson(metaKey(req.id), meta);
   return { status: 200, json: { ok: true } };
@@ -136,11 +192,11 @@ export async function ready(req, ctx) {
 export async function unlock(req, ctx) {
   if (req.method !== "POST") return fail(405, "POST only");
   const { password } = body(req);
-  const meta = validId(req.id) ? await ctx.storage.getJson(metaKey(req.id)) : null;
+  // A malformed ID can't be a song: no storage read, no hashing.
+  if (!validId(req.id) || typeof password !== "string" || password.length > 1024) return fail(401, "wrong password");
+  const meta = await ctx.storage.getJson(metaKey(req.id));
   // The same work and answer whether the song exists or not.
-  const ok = meta
-    ? await checkPassword(password ?? "", meta.hash)
-    : (await checkPassword(password ?? "", await hashPassword("x")), false);
+  const ok = (await checkPassword(password, meta?.hash ?? (await noSongHash()))) && meta !== null;
   if (!ok) return fail(401, "wrong password");
   const expires = ctx.now() + PASS_DAYS * 24 * 3600 * 1000;
   const pass = signPass(config(ctx.env).secret, req.id, meta.hash, expires);
@@ -168,16 +224,25 @@ function passCookie(req, ctx, value, maxAge) {
 /** GET /api/songs/:id/info: what the player shows. */
 export async function info(req, ctx) {
   if (req.method !== "GET") return fail(405, "GET only");
-  const meta = validId(req.id) ? await ctx.storage.getJson(metaKey(req.id)) : null;
-  if (!hasPass(req, ctx, meta)) return fail(401, "locked");
-  return { status: 200, json: { title: meta.title, ready: meta.ready, updated: meta.updated ?? null, size: meta.size ?? 0, version: meta.version ?? 0 } };
+  const meta = await songWithPass(req, ctx);
+  if (!meta) return fail(401, "locked");
+  return {
+    status: 200,
+    json: {
+      title: meta.title,
+      ready: meta.ready,
+      updated: meta.updated ?? null,
+      size: meta.size ?? 0,
+      version: meta.version ?? 0,
+    },
+  };
 }
 
 /** GET /api/songs/:id/audio: a short-lived link to the MP3. */
 export async function audio(req, ctx) {
   if (req.method !== "GET") return fail(405, "GET only");
-  const meta = validId(req.id) ? await ctx.storage.getJson(metaKey(req.id)) : null;
-  if (!hasPass(req, ctx, meta)) return fail(401, "locked");
+  const meta = await songWithPass(req, ctx);
+  if (!meta) return fail(401, "locked");
   if (!meta.ready) return fail(404, "not uploaded yet");
   return { status: 302, location: await ctx.storage.signedUrl(audioKey(req.id), "GET", AUDIO_SECONDS) };
 }

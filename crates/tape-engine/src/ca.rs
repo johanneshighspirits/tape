@@ -49,8 +49,6 @@ pub const kAudioDevicePropertyVolumeDecibels: u32 = fourcc(b"vold");
 pub const kAudioDevicePropertyVolumeRangeDecibels: u32 = fourcc(b"vdb#");
 pub const kAudioDeviceTransportTypeBluetooth: u32 = fourcc(b"blue");
 pub const kAudioDeviceTransportTypeBluetoothLE: u32 = fourcc(b"blea");
-pub const kAudioDeviceTransportTypeBuiltIn: u32 = fourcc(b"bltn");
-pub const kAudioDeviceTransportTypeAggregate: u32 = fourcc(b"grup");
 
 // Audio units.
 pub const kAudioUnitType_Output: u32 = fourcc(b"auou");

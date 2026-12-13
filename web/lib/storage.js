@@ -8,7 +8,7 @@
 // signed link that expires, after the password check.
 
 import { createHmac } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { AwsClient } from "aws4fetch";
 
@@ -27,7 +27,11 @@ export function storageFromEnv(env = process.env) {
     });
   }
   if (env.LOCAL_STORAGE_DIR && !env.VERCEL) {
-    return new LocalStorage(env.LOCAL_STORAGE_DIR, env.LOCAL_BASE_URL || "http://localhost:3000", env.TAPE_COOKIE_SECRET);
+    return new LocalStorage(
+      env.LOCAL_STORAGE_DIR,
+      env.LOCAL_BASE_URL || "http://localhost:3000",
+      env.TAPE_COOKIE_SECRET,
+    );
   }
   throw new Error("No storage: set the S3_* variables (see .env.example)");
 }
@@ -66,11 +70,39 @@ export class S3Storage {
     return Number(res.headers.get("content-length") ?? 0);
   }
 
-  /** A link that lets its holder do `method` on `key` for `seconds`. */
-  async signedUrl(key, method, seconds) {
+  async delete(key) {
+    const res = await this.aws.fetch(this.url(key), { method: "DELETE" });
+    if (!res.ok && res.status !== 404) throw new Error(`storage delete ${res.status}`);
+  }
+
+  /** Bytes stored under `prefix`, all objects together (one listing per 1000). */
+  async totalSize(prefix) {
+    let total = 0;
+    let token;
+    do {
+      const url = new URL(this.base);
+      url.searchParams.set("list-type", "2");
+      url.searchParams.set("prefix", prefix);
+      if (token) url.searchParams.set("continuation-token", token);
+      const res = await this.aws.fetch(url.toString());
+      if (!res.ok) throw new Error(`storage list ${res.status}`);
+      const xml = await res.text();
+      for (const m of xml.matchAll(/<Size>(\d+)<\/Size>/g)) total += Number(m[1]);
+      token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
+        ? xml.match(/<NextContinuationToken>([^<]+)</)?.[1]
+        : undefined;
+    } while (token);
+    return total;
+  }
+
+  /**
+   * A link that lets its holder do `method` on `key` for `seconds`. `headers`
+   * are signed into it: a PUT must send exactly those (type and length).
+   */
+  async signedUrl(key, method, seconds, headers = {}) {
     const url = new URL(this.url(key));
     url.searchParams.set("X-Amz-Expires", String(seconds));
-    const signed = await this.aws.sign(url.toString(), { method, aws: { signQuery: true } });
+    const signed = await this.aws.sign(url.toString(), { method, headers, aws: { signQuery: true, allHeaders: true } });
     return signed.url;
   }
 }
@@ -112,24 +144,38 @@ export class LocalStorage {
     }
   }
 
-  sig(key, method, expires) {
-    return createHmac("sha256", this.secret).update(`${method} ${key} ${expires}`).digest("base64url");
+  async delete(key) {
+    await rm(this.path(key), { force: true });
   }
 
-  async signedUrl(key, method, seconds) {
+  async totalSize(prefix) {
+    const files = await readdir(this.path(prefix), { recursive: true, withFileTypes: true }).catch(() => []);
+    let total = 0;
+    for (const f of files) if (f.isFile()) total += (await stat(join(f.parentPath ?? f.path, f.name))).size;
+    return total;
+  }
+
+  sig(key, method, expires, length) {
+    return createHmac("sha256", this.secret).update(`${method} ${key} ${expires} ${length}`).digest("base64url");
+  }
+
+  async signedUrl(key, method, seconds, headers = {}) {
     const expires = Date.now() + seconds * 1000;
-    const q = new URLSearchParams({ key, method, expires: String(expires), sig: this.sig(key, method, expires) });
+    const length = headers["content-length"] ?? "";
+    const sig = this.sig(key, method, expires, length);
+    const q = new URLSearchParams({ key, method, expires: String(expires), length, sig });
     return `${this.baseUrl}/_dev/blob?${q}`;
   }
 
-  /** For `dev.js`: whether a `/_dev/blob` request carries a valid signature. */
-  checkSigned(query, method) {
-    const { key, expires, sig } = query;
+  /** For `dev.js`: whether a `/_dev/blob` request carries a valid signature (and length). */
+  checkSigned(query, method, contentLength) {
+    const { key, expires, length = "", sig } = query;
     return (
       query.method === method &&
       Number(expires) > Date.now() &&
       typeof key === "string" &&
-      sig === this.sig(key, method, Number(expires))
+      (length === "" || length === String(contentLength)) &&
+      sig === this.sig(key, method, Number(expires), length)
     );
   }
 }

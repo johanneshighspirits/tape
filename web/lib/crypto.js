@@ -2,9 +2,10 @@
 //
 // A song's password is chosen in Tape (one per band, say), or made here if
 // none is given, and stored only as a scrypt hash. A correct password earns
-// a cookie that unlocks that one song for a while: an HMAC over the song ID,
-// an expiry and the password's hash, made with the server's secret, so a
-// new password locks out every device that knew the old one.
+// a cookie that unlocks that one song for a while: an expiry, a fingerprint
+// of the password's hash and an HMAC over both and the song ID, made with the
+// server's secret. A forged cookie is refused before storage is read, and a
+// new password (a new fingerprint) locks out every device that knew the old one.
 
 import { createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
@@ -36,7 +37,7 @@ export function newPassword() {
 }
 
 /** Spaces, case and dashes don't matter when typing the password. */
-export function normalize(password) {
+function normalize(password) {
   return String(password).normalize("NFC").toLowerCase().replace(/[\s-]/gu, "");
 }
 
@@ -58,6 +59,13 @@ export async function hashPassword(password) {
   return `scrypt$${salt.toString("base64url")}$${hash.toString("base64url")}`;
 }
 
+/** A hash no password matches, made once: checked for unknown songs, so they take as long. */
+let noSong;
+export function noSongHash() {
+  noSong ??= hashPassword(randomBytes(16).toString("hex"));
+  return noSong;
+}
+
 export async function checkPassword(password, stored) {
   const [kind, salt, hash] = String(stored).split("$");
   if (kind !== "scrypt" || !salt || !hash) return false;
@@ -77,13 +85,23 @@ function mac(secret, text) {
   return createHmac("sha256", secret).update(text).digest("base64url");
 }
 
-/** A pass for song `id` with password hash `hash`, valid until `expires` (ms since 1970). */
-export function signPass(secret, id, hash, expires) {
-  return `${expires}.${mac(secret, `${id}.${expires}.${hash}`)}`;
+/** Names a password hash without revealing anything about it. */
+export function fingerprint(secret, hash) {
+  return mac(secret, `fp.${hash}`).slice(0, 16);
 }
 
-export function checkPass(secret, id, hash, pass, now = Date.now()) {
-  const [expires, sig] = String(pass ?? "").split(".");
-  if (!hash || !expires || !sig || !(Number(expires) > now)) return false;
-  return sameSecret(sig, mac(secret, `${id}.${expires}.${hash}`));
+/** A pass for song `id` whose password has hash `hash`, valid until `expires` (ms since 1970). */
+export function signPass(secret, id, hash, expires) {
+  const fp = fingerprint(secret, hash);
+  return `${expires}.${fp}.${mac(secret, `${id}.${expires}.${fp}`)}`;
+}
+
+/**
+ * The fingerprint a genuine, unexpired pass for song `id` names, or null.
+ * Needs no storage: compare it with the song's `fingerprint` afterwards.
+ */
+export function readPass(secret, id, pass, now = Date.now()) {
+  const [expires, fp, sig, extra] = String(pass ?? "").split(".");
+  if (extra !== undefined || !expires || !fp || !sig || !(Number(expires) > now)) return null;
+  return sameSecret(sig, mac(secret, `${id}.${expires}.${fp}`)) ? fp : null;
 }

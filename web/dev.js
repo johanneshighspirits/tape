@@ -62,7 +62,9 @@ async function readBody(req, limit) {
 async function sendFile(req, res, path, type, extra = {}) {
   const { size } = await stat(path);
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
-  let start = 0, end = size - 1, status = 200;
+  let start = 0,
+    end = size - 1,
+    status = 200;
   if (range) {
     start = range[1] ? Number(range[1]) : size - Number(range[2]);
     end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -86,7 +88,8 @@ createServer(async (req, res) => {
     if (url.pathname === "/_dev/blob") {
       const query = Object.fromEntries(url.searchParams);
       const method = req.method === "HEAD" ? "GET" : req.method;
-      if (!storage.checkSigned(query, method)) return send(res, { status: 403, json: { error: "bad signature" } });
+      if (!storage.checkSigned(query, method, req.headers["content-length"]))
+        return send(res, { status: 403, json: { error: "bad signature" } });
       const path = storage.path(query.key);
       if (req.method === "PUT") {
         await mkdir(dirname(path), { recursive: true });

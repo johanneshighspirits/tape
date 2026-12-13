@@ -214,7 +214,13 @@ Status: draft. Open decisions are listed at the end.
   correct password earns a signed cookie for that song only; the MP3 lives in
   a private S3-compatible bucket and is handed out as a link that expires.
   Tape uploads straight to the bucket with a signed link, so size limits of
-  serverless functions don't apply.
+  serverless functions don't apply; the link takes only an MP3 of the size
+  Tape announced.
+- Cost limits on the server: 100 MB a mix and 9 GB in all (R2's free tier),
+  both adjustable; requests without a valid pass are refused before storage
+  is read. Tape shows the server's reason when it refuses (too large, full,
+  password too short).
+- The config file, which holds the upload key, is readable by its user only.
 - The song remembers its link in `share.json`: sharing again puts the new mix
   behind the same link. A song the server no longer has gets a
   new link.

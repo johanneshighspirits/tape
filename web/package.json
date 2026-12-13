@@ -4,7 +4,9 @@
   "description": "Password-protected listening links for songs mixed in Tape",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "node dev.js",
     "test": "node --test"

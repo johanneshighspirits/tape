@@ -663,12 +663,6 @@ impl Engine {
         self.bounce = Some(bounce::start(spec, target));
     }
 
-    /// Whether the device lets Tape set input `channel`'s gain itself.
-    pub fn can_set_gain(&self, channel: u16) -> bool {
-        u32::from(channel) < self.input_device_channels
-            && ca::input_gain_control(self.input_device, channel as u32).is_some()
-    }
-
     /// A share export's MP3, once, when it is done: for the front end to upload.
     pub fn take_shared_mp3(&mut self) -> Option<std::path::PathBuf> {
         self.shared_mp3.take()

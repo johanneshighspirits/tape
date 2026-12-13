@@ -136,25 +136,32 @@ fn why(server: &str, e: ureq::Error) -> String {
     }
 }
 
-fn refused(status: u16, what: &str) -> String {
-    match status {
-        401 => "the share server refused the upload key: set it again with tape --share-server".into(),
+/// Why the server said no: its own words (a size limit, a full bucket, a
+/// password it won't take) where it gave them.
+fn refused(status: u16, text: &str, what: &str) -> String {
+    let reason =
+        serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("error")?.as_str().map(String::from));
+    match (status, reason) {
+        (401, _) => "the share server refused the upload key: set it again with tape --share-server".into(),
+        (400 | 409 | 413 | 507, Some(reason)) => reason,
         _ => format!("{what} failed (HTTP {status})"),
     }
 }
 
-/// The server's own reason for a 400, if it gave one.
-fn reason(text: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(text).ok()?.get("error")?.as_str().map(String::from)
-}
-
-fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str, password: &str) -> Result<ShareRecord, String> {
+fn upload(
+    server: &ShareServer,
+    song_dir: &Path,
+    mp3: &Path,
+    title: &str,
+    password: &str,
+) -> Result<ShareRecord, String> {
     let agent = agent();
     let auth = format!("Bearer {}", server.key);
     let known = ShareRecord::load(song_dir).filter(|r| r.server == server.url);
+    let bytes = std::fs::read(mp3).map_err(|e| format!("reading the MP3: {e}"))?;
 
     let start = |id: Option<&str>| -> Result<(u16, String), String> {
-        let mut body = serde_json::json!({ "title": title, "password": password });
+        let mut body = serde_json::json!({ "title": title, "password": password, "size": bytes.len() });
         if let Some(id) = id {
             body["id"] = id.into();
         }
@@ -172,39 +179,33 @@ fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str, passwo
     if status == 404 && known.is_some() {
         (status, text) = start(None)?;
     }
-    if status == 400 && let Some(why) = reason(&text) {
-        return Err(why);
-    }
     if status != 200 {
-        return Err(refused(status, "starting the upload"));
+        return Err(refused(status, &text, "starting the upload"));
     }
     let started: Started = serde_json::from_str(&text).map_err(|e| format!("odd answer from the server: {e}"))?;
 
-    let bytes = std::fs::read(mp3).map_err(|e| format!("reading the MP3: {e}"))?;
+    // The link is signed for exactly this type and length.
     let res = agent
         .put(&started.put_url)
         .header("Content-Type", "audio/mpeg")
         .send(&bytes[..])
         .map_err(|e| why(&server.url, e))?;
     if !res.status().is_success() {
-        return Err(refused(res.status().as_u16(), "uploading the MP3"));
+        return Err(refused(res.status().as_u16(), "", "uploading the MP3"));
     }
 
-    let res = agent
+    let mut res = agent
         .post(format!("{}/api/songs/{}/ready", server.url, started.id))
         .header("Authorization", &auth)
         .send_empty()
         .map_err(|e| why(&server.url, e))?;
     if !res.status().is_success() {
-        return Err(refused(res.status().as_u16(), "finishing the upload"));
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        return Err(refused(res.status().as_u16(), &text, "finishing the upload"));
     }
 
-    let record = ShareRecord {
-        server: server.url.clone(),
-        id: started.id,
-        link: started.link,
-        password: password.to_string(),
-    };
+    let record =
+        ShareRecord { server: server.url.clone(), id: started.id, link: started.link, password: password.to_string() };
     record.save(song_dir)?;
     Ok(record)
 }

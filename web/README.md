@@ -22,11 +22,44 @@ storage bucket of their choice.
   a new password signs out every device that used the old one.
 - The MP3 is only handed out after that check, as a signed bucket link that
   expires after 6 hours. Uploads use signed links that expire after 15
-  minutes, and only Tape has the upload key.
+  minutes and take only an MP3 of the size Tape announced; only Tape has the
+  upload key.
 - Pages are `noindex` and send no referrer.
 
 Anyone with the password can of course save what they hear. The password
 stops everyone else.
+
+## What it can cost
+
+Little or nothing, and the server keeps it that way:
+
+- **Storage is capped.** One mix may be at most `TAPE_MAX_MIX_MB` (100 MB,
+  about 40 minutes at 320 kbps) and all songs together at most
+  `TAPE_MAX_STORAGE_GB` (9 GB, under R2's free 10 GB). Past that Tape is told
+  the server is full; nothing more is stored. Sharing a song again replaces
+  its mix, so it takes no more room.
+- **Listening is free on R2**: no charge for data going out. The phone
+  fetches the MP3 straight from the bucket, not through Vercel.
+- **Strangers reach nothing.** Requests without a valid pass are turned away
+  before the bucket is read and without hashing; only a password try reads
+  the bucket once (and costs about 50 ms of hashing).
+
+What is left, and how to keep it at zero:
+
+- **Vercel**: stay on the **Hobby** plan. It is never billed: past its
+  monthly limits the site pauses instead. (On Pro, set a limit under
+  Settings → Billing → Spend Management.)
+- **Password tries**: add a rate limit in Vercel → Firewall for
+  `/api/songs/*/unlock`, for example 20 requests a minute per IP. That stops
+  both password guessing and anyone trying to use up the Hobby limits.
+- **R2 requests**: 1 million writes and 10 million reads a month are free;
+  a share uses a handful, a play a few reads. Someone with a password
+  could fetch the MP3 over and over with a script while the link is valid;
+  past the free reads that costs $0.36 a million. R2 has no spending cap,
+  so look at R2 → Metrics now and then, and delete songs nobody needs
+  (R2 → the bucket → `songs/<id>/`, the ID being the end of the link).
+
+Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
 
 ## Deploy on Vercel
 
@@ -51,9 +84,11 @@ stops everyone else.
    ```
    It asks for the upload key (`TAPE_UPLOAD_KEY`). `tape --share-server off`
    forgets it.
-5. Optional: Vercel → Firewall → add a rate limit rule for
-   `/api/songs/*/unlock` (for example 20 requests a minute per IP) to slow
-   down anyone guessing passwords.
+5. **Firewall**: Vercel → Firewall → add a rate limit rule for
+   `/api/songs/*/unlock`, for example 20 requests a minute per IP (see
+   [What it can cost](#what-it-can-cost)).
+6. Optional: `TAPE_MAX_MIX_MB` and `TAPE_MAX_STORAGE_GB` change the storage
+   limits (100 MB a mix, 9 GB in all).
 
 ## Develop
 

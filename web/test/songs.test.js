@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { checkPass, checkPassword, hashPassword, newPassword, passwordProblem, signPass } from "../lib/crypto.js";
+import {
+  checkPassword,
+  fingerprint,
+  hashPassword,
+  newPassword,
+  passwordProblem,
+  readPass,
+  signPass,
+} from "../lib/crypto.js";
 import { audio, info, lock, ready, unlock, upload } from "../lib/songs.js";
 import { S3Storage } from "../lib/storage.js";
 
-const env = { TAPE_UPLOAD_KEY: "u".repeat(32), TAPE_COOKIE_SECRET: "s".repeat(40), PUBLIC_URL: "https://share.example" };
+const env = {
+  TAPE_UPLOAD_KEY: "u".repeat(32),
+  TAPE_COOKIE_SECRET: "s".repeat(40),
+  PUBLIC_URL: "https://share.example",
+};
 const tape = { authorization: `Bearer ${env.TAPE_UPLOAD_KEY}` };
 
 /** Storage in memory, with links that name what they allow. */
@@ -20,9 +32,27 @@ class MemoryStorage {
   async size(key) {
     return this.objects.has(key) ? this.objects.get(key).length : null;
   }
-  async signedUrl(key, method, seconds) {
-    return `https://bucket.example/${key}?method=${method}&for=${seconds}`;
+  async delete(key) {
+    this.objects.delete(key);
   }
+  async totalSize(prefix) {
+    let n = 0;
+    for (const [k, v] of this.objects) if (k.startsWith(prefix)) n += v.length;
+    this.lists = (this.lists ?? 0) + 1;
+    return n;
+  }
+  async signedUrl(key, method, seconds, headers = {}) {
+    const length = headers["content-length"] ? `&length=${headers["content-length"]}` : "";
+    return `https://bucket.example/${key}?method=${method}&for=${seconds}${length}`;
+  }
+}
+
+/** Counts storage reads, to show which requests never touch it. */
+function counting(storage) {
+  storage.reads = 0;
+  const get = storage.getJson.bind(storage);
+  storage.getJson = (key) => (storage.reads++, get(key));
+  return storage;
 }
 
 function setup() {
@@ -46,25 +76,28 @@ test("passwords are strong, forgiving to type, and only kept as hashes", async (
 
 test("a pass opens one song until it expires", () => {
   const pass = signPass("secret", "song-a", "hash1", 2000);
-  assert.ok(checkPass("secret", "song-a", "hash1", pass, 1000));
-  assert.ok(!checkPass("secret", "song-b", "hash1", pass, 1000), "another song");
-  assert.ok(!checkPass("secret", "song-a", "hash2", pass, 1000), "another password");
-  assert.ok(!checkPass("secret", "song-a", "hash1", pass, 2001), "expired");
-  assert.ok(!checkPass("other", "song-a", "hash1", pass, 1000), "another server");
-  assert.ok(!checkPass("secret", "song-a", "hash1", `9999999.${pass.split(".")[1]}`, 1000), "longer expiry");
+  const fp = fingerprint("secret", "hash1");
+  assert.equal(readPass("secret", "song-a", pass, 1000), fp);
+  assert.notEqual(fingerprint("secret", "hash2"), fp, "another password");
+  assert.ok(!pass.includes("hash1"), "the hash isn't in the cookie");
+  assert.equal(readPass("secret", "song-b", pass, 1000), null, "another song");
+  assert.equal(readPass("secret", "song-a", pass, 2001), null, "expired");
+  assert.equal(readPass("other", "song-a", pass, 1000), null, "another server");
+  const [, f, sig] = pass.split(".");
+  assert.equal(readPass("secret", "song-a", `9999999.${f}.${sig}`, 1000), null, "longer expiry");
 });
 
 test("only Tape, with the upload key, can upload", async () => {
   const { ctx } = setup();
-  assert.equal((await upload({ method: "POST", headers: {}, body: { title: "x" } }, ctx)).status, 401);
+  assert.equal((await upload({ method: "POST", headers: {}, body: { title: "x", size: 3 } }, ctx)).status, 401);
   const wrong = { authorization: `Bearer ${"x".repeat(32)}` };
-  assert.equal((await upload({ method: "POST", headers: wrong, body: { title: "x" } }, ctx)).status, 401);
+  assert.equal((await upload({ method: "POST", headers: wrong, body: { title: "x", size: 3 } }, ctx)).status, 401);
   assert.equal((await upload({ method: "GET", headers: tape }, ctx)).status, 405);
 });
 
 test("share, listen with the password, and nothing without it", async () => {
   const { ctx, later } = setup();
-  const up = await upload({ method: "POST", headers: tape, body: { title: "Blue Song" } }, ctx);
+  const up = await upload({ method: "POST", headers: tape, body: { title: "Blue Song", size: 13 } }, ctx);
   assert.equal(up.status, 200);
   const { id, link, putUrl, password } = up.json;
   assert.equal(link, `https://share.example/s/${id}`);
@@ -99,7 +132,7 @@ test("share, listen with the password, and nothing without it", async () => {
   assert.match(play.location, /audio\.mp3\?method=GET/);
 
   // The cookie doesn't open another song, and expires.
-  const other = (await upload({ method: "POST", headers: tape, body: { title: "B" } }, ctx)).json.id;
+  const other = (await upload({ method: "POST", headers: tape, body: { title: "B", size: 3 } }, ctx)).json.id;
   assert.equal((await info({ method: "GET", headers, id: other }, ctx)).status, 401);
   later(31 * 24 * 3600 * 1000);
   assert.equal((await info({ method: "GET", headers, id }, ctx)).status, 401, "expired after 30 days");
@@ -110,11 +143,14 @@ test("share, listen with the password, and nothing without it", async () => {
 
 test("a new mix keeps the link and the password", async () => {
   const { ctx } = setup();
-  const first = (await upload({ method: "POST", headers: tape, body: { title: "Song" } }, ctx)).json;
+  const first = (await upload({ method: "POST", headers: tape, body: { title: "Song", size: 5 } }, ctx)).json;
   ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 1");
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
 
-  const again = await upload({ method: "POST", headers: tape, body: { title: "Song (mix 2)", id: first.id } }, ctx);
+  const again = await upload(
+    { method: "POST", headers: tape, body: { title: "Song (mix 2)", size: 6, id: first.id } },
+    ctx,
+  );
   assert.equal(again.json.id, first.id);
   assert.equal(again.json.link, first.link);
   assert.equal(again.json.password, undefined, "the password stays as it was");
@@ -124,13 +160,13 @@ test("a new mix keeps the link and the password", async () => {
   const about = await info({ method: "GET", headers: { cookie: cookieOf(ok) }, id: first.id }, ctx);
   assert.deepEqual([about.json.title, about.json.version], ["Song (mix 2)", 2]);
 
-  const gone = await upload({ method: "POST", headers: tape, body: { title: "x", id: "B".repeat(22) } }, ctx);
+  const gone = await upload({ method: "POST", headers: tape, body: { title: "x", size: 3, id: "B".repeat(22) } }, ctx);
   assert.equal(gone.status, 404, "an unknown id isn't made up");
 });
 
 test("a password of your own, kept for every mix, and changing it locks old devices out", async () => {
   const { ctx } = setup();
-  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  const say = (body) => upload({ method: "POST", headers: tape, body: { size: 3, ...body } }, ctx);
   assert.equal((await say({ title: "x", password: "ab c-d" })).status, 400, "too short");
   assert.equal((await say({ title: "x", password: 123456 })).status, 400, "not text");
   assert.equal(passwordProblem("Räksmörgås"), null, "any letters count");
@@ -154,8 +190,56 @@ test("a password of your own, kept for every mix, and changing it locks old devi
   // A new password: the old one and its devices are out.
   await say({ title: "Song (mix 3)", id, password: "new secret" });
   assert.equal((await info({ method: "GET", headers, id }, ctx)).status, 401);
-  assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "garage band 74" }, id }, ctx)).status, 401);
+  assert.equal(
+    (await unlock({ method: "POST", headers: {}, body: { password: "garage band 74" }, id }, ctx)).status,
+    401,
+  );
   assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "newsecret" }, id }, ctx)).status, 200);
+});
+
+test("a mix over the size limit, or more than was announced, never stays", async () => {
+  const { ctx } = setup();
+  ctx.env = { ...env, TAPE_MAX_MIX_MB: "1", TAPE_MAX_STORAGE_GB: "1" };
+  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  assert.equal((await say({ title: "x" })).status, 400, "the size is required");
+  assert.equal((await say({ title: "x", size: 1024 * 1024 + 1 })).status, 413);
+
+  const up = await say({ title: "x", size: 4 });
+  assert.match(up.json.putUrl, /length=4$/, "the upload link is for that size only");
+  const { id } = up.json;
+  ctx.storage.objects.set(`songs/${id}/audio.mp3`, "much more than four bytes");
+  assert.equal((await ready({ method: "POST", headers: tape, id }, ctx)).status, 413);
+  assert.ok(!ctx.storage.objects.has(`songs/${id}/audio.mp3`), "deleted");
+});
+
+test("a full bucket takes no more songs, but a new mix may replace an old one", async () => {
+  const { ctx } = setup();
+  ctx.env = { ...env, TAPE_MAX_STORAGE_GB: String(1000 / 1024 ** 3) }; // 1000 bytes, the song details included
+  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  const first = (await say({ title: "a", size: 600 })).json;
+  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "x".repeat(600));
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  const full = await say({ title: "b", size: 600 });
+  assert.equal(full.status, 507);
+  assert.match(full.json.error, /full/);
+  assert.equal((await say({ title: "a2", size: 300, id: first.id })).status, 200, "replacing frees the old size");
+});
+
+test("strangers never reach storage or the password hashing", async () => {
+  const { ctx } = setup();
+  counting(ctx.storage);
+  const id = "A".repeat(22);
+  const forged = { cookie: `tape_pass=${9e12}.${"f".repeat(16)}.${"s".repeat(43)}` };
+  for (const handler of [info, audio]) {
+    assert.equal((await handler({ method: "GET", headers: {}, id }, ctx)).status, 401);
+    assert.equal((await handler({ method: "GET", headers: forged, id }, ctx)).status, 401);
+  }
+  const t = Date.now();
+  assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "x" }, id: "../etc" }, ctx)).status, 401);
+  assert.ok(Date.now() - t < 20, "a malformed ID isn't hashed");
+  assert.equal(ctx.storage.reads, 0);
+  assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "x" }, id }, ctx)).status, 401);
+  assert.equal(ctx.storage.reads, 1, "an unknown song: one read");
 });
 
 test("missing secrets stop the server instead of running unprotected", async () => {
@@ -175,4 +259,12 @@ test("S3 links are signed and expire", async () => {
   assert.equal(url.pathname, "/tape/songs/abc/audio.mp3");
   assert.equal(url.searchParams.get("X-Amz-Expires"), "600");
   assert.ok(url.searchParams.get("X-Amz-Signature"));
+  const put = new URL(
+    await s3.signedUrl("songs/abc/audio.mp3", "PUT", 900, { "content-type": "audio/mpeg", "content-length": "1234" }),
+  );
+  assert.equal(
+    put.searchParams.get("X-Amz-SignedHeaders"),
+    "content-length;content-type;host",
+    "only that size and type",
+  );
 });
