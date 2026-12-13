@@ -14,7 +14,7 @@ use tape_core::time::counter_parts;
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
 use crate::config::{default_songs_dir, expand_tilde, tilde};
-use crate::ui::{ACCENT, BLUE, DIM, FAINT, GREEN, RED, YELLOW};
+use crate::ui::{ACCENT, BLUE, GREEN, RED, YELLOW, dim, lit};
 
 type Res<T> = Result<T, String>;
 
@@ -52,7 +52,7 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 
 fn title_line(right: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(" TAPE ", Style::new().fg(Color::White).bg(BLUE).add_modifier(Modifier::BOLD)),
+        Span::styled(" TAPE ", lit(BLUE)),
         Span::raw("  "),
         Span::styled(right.to_string(), Style::new().fg(ACCENT)),
     ])
@@ -78,8 +78,8 @@ impl Input {
 
     fn line(&self, prompt: &str) -> Line<'static> {
         Line::from(vec![
-            Span::styled(prompt.to_string(), Style::new().fg(DIM)),
-            Span::styled(self.0.clone(), Style::new().fg(Color::White).add_modifier(Modifier::BOLD)),
+            Span::styled(prompt.to_string(), dim()),
+            Span::styled(self.0.clone(), Style::new().add_modifier(Modifier::BOLD)),
             Span::styled("▏", Style::new().fg(ACCENT)),
         ])
     }
@@ -133,11 +133,11 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
             Some(e) => Line::styled(format!(" {e}"), Style::new().fg(RED)),
             None => Line::styled(
                 format!(" The default is {}. You can change it later with --songs-dir.", tilde(&default_songs_dir())),
-                Style::new().fg(DIM),
+                dim(),
             ),
         },
         Line::raw(""),
-        Line::styled(" enter use this folder · type to change it · ctrl-u clear · esc quit", Style::new().fg(DIM)),
+        Line::styled(" enter use this folder · type to change it · ctrl-u clear · esc quit", dim()),
     ];
     f.render_widget(Paragraph::new(lines), crate::ui::app_area(f.area()));
 }
@@ -231,14 +231,14 @@ pub fn pick(
                     KeyCode::Char('n') => p.mode = Mode::NewSong(Input::default()),
                     KeyCode::Char('p') => match p.selected() {
                         Some(song) if song.unused.is_empty() => {
-                            p.status = Some((format!("{} has no unused takes", song.name), DIM));
+                            p.status = Some((format!("{} has no unused takes", song.name), Color::Reset));
                         }
                         Some(song) => p.mode = Mode::ConfirmPurge(library::purge_method(&song.dir)),
                         None => {}
                     },
                     KeyCode::Char('r') => {
                         p.rescan(None);
-                        p.status = Some(("Sizes updated".into(), DIM));
+                        p.status = Some(("Sizes updated".into(), Color::Reset));
                     }
                     _ => {}
                 }
@@ -273,7 +273,7 @@ pub fn pick(
                     });
                     p.rescan(None);
                 } else {
-                    p.status = Some(("Nothing purged".into(), DIM));
+                    p.status = Some(("Nothing purged".into(), Color::Reset));
                 }
             }
         }
@@ -345,9 +345,9 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         1 => "1 song".to_string(),
         n => format!("{n} songs"),
     };
-    let mut parts = vec![Span::styled(format!(" {count} · {}", format_size(total)), Style::new().fg(DIM))];
+    let mut parts = vec![Span::styled(format!(" {count} · {}", format_size(total)), dim())];
     if unused > 0 {
-        parts.push(Span::styled(" · ", Style::new().fg(DIM)));
+        parts.push(Span::styled(" · ", dim()));
         parts.push(Span::styled(format!("{} unused", format_size(unused)), Style::new().fg(YELLOW)));
     }
     f.render_widget(Paragraph::new(Line::from(parts)), totals);
@@ -365,7 +365,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
             };
             Line::from(vec![
                 Span::styled(text, Style::new().fg(YELLOW).add_modifier(Modifier::BOLD)),
-                Span::styled("  y / n", Style::new().fg(Color::White)),
+                Span::styled("  y / n", Style::new().add_modifier(Modifier::BOLD)),
             ])
         }
         Mode::Browse => match &p.status {
@@ -381,38 +381,38 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         Mode::NewSong(_) => " enter create and open · esc cancel",
         Mode::ConfirmPurge(_) => " y purge · any other key cancels",
     };
-    f.render_widget(Paragraph::new(Line::styled(hint, Style::new().fg(DIM))), keys);
+    f.render_widget(Paragraph::new(Line::styled(hint, dim())), keys);
 }
 
 fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
     if p.songs.is_empty() {
         let lines = vec![
             Line::raw(""),
-            Line::styled("   No songs here yet.", Style::new().fg(DIM)),
-            Line::styled("   Press n to start one.", Style::new().fg(DIM)),
+            Line::styled("   No songs here yet.", dim()),
+            Line::styled("   Press n to start one.", dim()),
         ];
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
     let header = Row::new(["SONG", "LENGTH", "CHANGED", "SIZE", "UNUSED"].map(|h| {
         let cell = Cell::from(h);
-        cell.style(Style::new().fg(FAINT).add_modifier(Modifier::BOLD))
+        cell.style(dim().add_modifier(Modifier::BOLD))
     }));
     let right = |text: String, style: Style| Cell::from(Line::from(text).right_aligned()).style(style);
     let selected = p.table.selected();
     let rows = p.songs.iter().enumerate().map(|(i, s)| {
         // The selected row is white on blue as a whole, like a selected track.
         let on = selected == Some(i);
-        let tint = |color: Color| if on { Style::default() } else { Style::new().fg(color) };
+        let tint = |style: Style| if on { Style::default() } else { style };
         let unused = if s.unused.is_empty() {
-            right("—".into(), tint(FAINT))
+            right("—".into(), tint(dim()))
         } else {
-            right(format_size(s.unused_bytes), tint(YELLOW))
+            right(format_size(s.unused_bytes), tint(Style::new().fg(YELLOW)))
         };
         Row::new(vec![
             Cell::from(s.name.clone()),
-            right(length(s), tint(DIM)),
-            Cell::from(age(s.modified)).style(tint(DIM)),
+            right(length(s), tint(dim())),
+            Cell::from(age(s.modified)).style(tint(dim())),
             right(format_size(s.total_bytes), Style::default()),
             unused,
         ])
@@ -429,7 +429,7 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
         .column_spacing(2)
         .highlight_symbol(" ▸ ")
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
-        .row_highlight_style(Style::new().fg(Color::White).bg(BLUE).add_modifier(Modifier::BOLD));
+        .row_highlight_style(lit(BLUE));
     let area = Rect { width: area.width.min(100), ..area };
     f.render_stateful_widget(table, area, &mut p.table);
 }
@@ -473,12 +473,15 @@ mod tests {
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("Move 1 unused take (3.4 MB) from first-takes to the Trash?"));
-        // The selected song is a blue bar across the whole row.
+        // The selected song is a blue bar across the whole row (reverse video,
+        // so the theme's blue).
         let buf = term.backend().buffer();
         let y = (0..buf.area.height).find(|&y| (0..buf.area.width).any(|x| buf[(x, y)].symbol() == "▸")).unwrap();
         let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         assert!(row.contains("first-takes"));
-        assert!([1, 20, 60].iter().all(|&x| buf[(x, y)].bg == BLUE));
+        assert!(
+            [1, 20, 60].iter().all(|&x| buf[(x, y)].fg == BLUE && buf[(x, y)].modifier.contains(Modifier::REVERSED))
+        );
     }
 
     #[test]

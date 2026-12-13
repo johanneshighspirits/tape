@@ -42,11 +42,13 @@ impl SongView {
 }
 
 /// The section the arrow keys move around in. Every other key works whatever
-/// has focus; focus only decides what ← → and enter do and what the legend shows.
+/// has focus; focus only decides what ← → do and what the legend shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Counter,
     Mixer,
+    /// Shows the transport keys in the legend. Not drawn as selected, and its
+    /// keys are not chosen: they are pressed with their shortcuts.
     Transport,
 }
 
@@ -75,17 +77,6 @@ pub enum TransportKey {
     FastForward,
     Record,
     Zero,
-}
-
-impl TransportKey {
-    pub const ALL: [TransportKey; 6] = [
-        TransportKey::Rewind,
-        TransportKey::Play,
-        TransportKey::Stop,
-        TransportKey::FastForward,
-        TransportKey::Record,
-        TransportKey::Zero,
-    ];
 }
 
 /// Where the stop key sends a stopped tape.
@@ -121,8 +112,6 @@ pub struct App {
     /// The selected track (or MASTER): what the mixer keys change.
     pub selected: usize,
     pub focus: Focus,
-    /// The chosen transport key (index into `TransportKey::ALL`).
-    pub key: usize,
     pub prefix: Option<Prefix>,
     pub help: bool,
     pub status: Option<(Notice, Instant)>,
@@ -155,7 +144,6 @@ impl App {
         Self {
             selected: 0,
             focus: Focus::Transport,
-            key: 1, // PLAY
             prefix: None,
             help: false,
             status: None,
@@ -325,27 +313,12 @@ impl App {
             KeyCode::Char('+' | '=') => cmds.push(set_volume(step_up(current_db, 1.0))),
             KeyCode::Char('-') => cmds.push(set_volume(current_db - 1.0)),
 
-            // Sections: ↑ ↓ move between them, ← → within one, enter presses.
+            // Sections: ↑ ↓ move between counter, mixer and transport; ← → choose a track.
             KeyCode::Up => self.focus = self.focus.up(),
             KeyCode::Down => self.focus = self.focus.down(),
-            KeyCode::Left | KeyCode::Right => {
-                let right = key.code == KeyCode::Right;
-                match self.focus {
-                    Focus::Transport => {
-                        let last = TransportKey::ALL.len() - 1;
-                        self.key = if right { (self.key + 1).min(last) } else { self.key.saturating_sub(1) };
-                    }
-                    Focus::Mixer => {
-                        let step = if right { 1 } else { MASTER };
-                        self.selected = (sel + step) % (MASTER + 1);
-                    }
-                    Focus::Counter => {}
-                }
-            }
-            KeyCode::Enter => {
-                if self.focus == Focus::Transport {
-                    self.press(TransportKey::ALL[self.key], snap, &mut cmds);
-                }
+            KeyCode::Left | KeyCode::Right if self.focus == Focus::Mixer => {
+                let step = if key.code == KeyCode::Right { 1 } else { MASTER };
+                self.selected = (sel + step) % (MASTER + 1);
             }
             KeyCode::Char(c @ '1'..='8') => {
                 self.selected = (c as u8 - b'1') as usize;
@@ -420,7 +393,7 @@ impl App {
 }
 
 impl App {
-    /// A transport key, from its shortcut or chosen with ← → and enter.
+    /// A transport key, pressed with its shortcut.
     fn press(&mut self, key: TransportKey, snap: &Snapshot, cmds: &mut Vec<Command>) {
         match key {
             TransportKey::Rewind => cmds.push(Command::Rewind),

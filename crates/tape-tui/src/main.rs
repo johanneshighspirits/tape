@@ -1,6 +1,9 @@
 //! Tape: an 8-track tape recorder in the terminal.
 
 mod app;
+/// Lets the Intel build run on OS X 10.10.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+mod compat;
 mod config;
 mod font;
 mod picker;

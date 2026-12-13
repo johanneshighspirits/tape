@@ -20,14 +20,20 @@ Status: draft. Open decisions are listed at the end.
   The stop key (`.`) stops; pressed again on a stopped tape it returns to where
   play last started, and once more to L (the song start).
 - **Sections and a keys legend.** ↑ ↓ move focus between the counter, the mixer
-  and the transport (focus starts on PLAY); ← → choose within one (a transport
-  key, a track), Enter presses the chosen transport key. A legend under the
-  mixer always lists the focused section's keys. Focus never disables a key:
-  every shortcut works anywhere, at any time (set L while recording, etc.).
+  and the transport (focus starts on the transport); ← → choose a track in the
+  mixer. A legend under the mixer always lists the focused section's keys. The
+  counter and mixer boxes turn blue with focus; the transport has no box, and
+  its keys are pressed with their shortcuts, shown under each key.
+  Focus never disables a key: every shortcut works anywhere, at any time (set
+  L while recording, etc.).
   Levels are on + / - (shift ↑ ↓ nudges 0.1 dB).
 - **Works with built-in audio and with external interfaces.** The built-in mic and
   output handle quick demos; the main target is a multichannel interface
   (for example a MOTU 8pre).
+- **Follows the terminal's theme.** The UI uses only the 16 ANSI colors, the
+  theme's default text and background, dimming and reverse video, so it stays
+  readable in light and dark themes. Red, yellow and green keep their meaning
+  (recording, warnings, levels).
 - **Engine and UI are separate.** The terminal UI is the first front end of several.
 
 ## v1 features
@@ -265,7 +271,14 @@ Rules that keep this split possible:
 - `make install` copies the binary into place on the current Mac and clears the
   quarantine flag.
 - The minimum macOS version is set at build time so the binary runs on the older
-  studio iMac.
+  studio iMac, which runs OS X 10.10 Yosemite. Current Rust supports macOS 10.12
+  and up; the only newer system function its standard library uses is
+  `clock_gettime`, which `crates/tape-tui/src/compat.rs` provides (it calls the
+  system's when there is one). The Makefile checks that the Intel slice no
+  longer imports it, then lowers the slice's minimum version to 10.10 with
+  `vtool`. The Apple Silicon slice needs macOS 11.
+- Rust's Intel baseline uses SSE4.1, so Intel Macs from 2008 on (Penryn or
+  newer). A 2007 iMac (Merom) would stop with an illegal instruction.
 
 ## Designed for later (not in v1)
 
@@ -298,8 +311,7 @@ Rules that keep this split possible:
 
 ## Open decisions
 
-- Minimum macOS version: the studio iMac was last updated 5–7 years ago
-  (probably macOS 10.14–10.15). Check it on the next studio visit. Rust supports
-  Intel Macs back to 10.12, so this is not expected to be a problem.
+- The studio iMac runs OS X 10.10 Yosemite (decided: the build targets 10.10, see
+  Build and install). Not yet tried on it; check its model year is 2008 or later.
 - MOTU 8pre model and connection (FireWire vs USB). The original FireWire 8pre
   works on the studio iMac but not on macOS 26 and later, which dropped FireWire.

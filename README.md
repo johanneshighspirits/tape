@@ -37,16 +37,16 @@ The songs folder and device and buffer choices are remembered in
 
 Press `?` in the app for all keys. The essentials:
 
-The screen has three sections: COUNTER, MIXER and TRANSPORT. ↑ / ↓ move
-between them (Tape starts on the PLAY key), ← / → choose a transport key or a
-track, and Enter presses the chosen transport key. Under the mixer a legend
-always shows the keys for the section you are in. Every key works whatever
-section has focus, so you can set L while recording.
+The screen has three sections: counter, mixer and transport. ↑ / ↓ move
+between them (Tape starts on the transport) and ← / → choose a track in the
+mixer. Under the mixer a legend always shows the keys for the section you are
+in. Transport keys are pressed with their shortcuts, shown under each key.
+Every key works whatever section has focus, so you can set L while recording.
 
 | key | does |
 |---|---|
 | ↑ ↓ | section: counter / mixer / transport |
-| ← → / Enter | choose a transport key or a track / press the chosen transport key |
+| ← → | choose a track (in the mixer) |
 | space | play / stop |
 | r | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
@@ -74,6 +74,18 @@ crates/tape-core     platform-independent: protocol, transport, mixer, song mode
 crates/tape-engine   macOS host: Core Audio, disk streaming, WAV files
 crates/tape-tui      the terminal front end (binary: tape)
 ```
+
+## Build for another Mac
+
+```bash
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+make
+```
+
+`make` writes `dist/tape`, one ad-hoc signed binary for Intel and Apple Silicon
+that runs on OS X 10.10 Yosemite and later, plus `dist/INSTALL.txt` with the
+install steps. Copy both to the other Mac. `make install` puts it in
+`/usr/local/bin` on this Mac (`make install PREFIX=~` for `~/bin`).
 
 ## Tests
 

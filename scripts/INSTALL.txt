@@ -1,0 +1,27 @@
+Tape: installing
+================
+
+Tape is one file, `tape`, that runs in Terminal. It works on Apple Silicon
+Macs and on Intel Macs with OS X 10.10 Yosemite or later.
+
+1. Copy it into place:
+
+       cp tape /usr/local/bin/
+
+   If that says "Permission denied": sudo cp tape /usr/local/bin/
+   (Or keep it in ~/bin, if that folder is on your PATH.)
+
+2. If the file came by download, AirDrop or a USB stick, macOS may block it.
+   Clear the flag:
+
+       xattr -d com.apple.quarantine /usr/local/bin/tape
+
+3. Run it:
+
+       tape
+
+   The first time, macOS asks to let Terminal use the microphone. Allow it,
+   or Tape records silence. (System Preferences > Security & Privacy >
+   Privacy > Microphone, if you said no.)
+
+The first start asks where to keep your songs (~/Music/Tape by default).

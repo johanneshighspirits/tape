@@ -17,17 +17,27 @@ use tape_engine::{EngineInfo, Notice};
 use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, StopReturn};
 use crate::font;
 
-// Palette (256-color, works in Terminal.app): petrol and cyan accents with royal
-// blue for selection and latched keys. Red, yellow and green are kept for things
-// that mean something: recording, warnings and levels.
-pub(crate) const ACCENT: Color = Color::Indexed(44); // cyan #00d7d7
-pub(crate) const ACCENT_DIM: Color = Color::Indexed(30); // petrol #008787
-pub(crate) const BLUE: Color = Color::Indexed(33); // royal blue #0087ff
-pub(crate) const DIM: Color = Color::Indexed(242);
-pub(crate) const FAINT: Color = Color::Indexed(238);
-pub(crate) const RED: Color = Color::Indexed(196);
-pub(crate) const GREEN: Color = Color::Indexed(36); // teal green #00af87
-pub(crate) const YELLOW: Color = Color::Indexed(220);
+// Colors come from the terminal's own theme: only the 16 ANSI colors (which
+// every theme defines), the theme's default text and background, and
+// attributes. Lit things (selection, latched keys, REC) are drawn in reverse
+// video, so their text is the theme's background on the theme's color. Red,
+// yellow and green keep their meaning: recording, warnings and levels.
+pub(crate) const ACCENT: Color = Color::Cyan;
+pub(crate) const BLUE: Color = Color::Blue;
+pub(crate) const RED: Color = Color::Red;
+pub(crate) const GREEN: Color = Color::Green;
+pub(crate) const YELLOW: Color = Color::Yellow;
+
+/// Secondary text: the theme's text color, dimmed.
+pub(crate) fn dim() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+/// Lit: a solid block of `color` with the theme's background as text.
+/// `Color::Reset` lights it in the theme's text color.
+pub(crate) fn lit(color: Color) -> Style {
+    Style::new().fg(color).add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
 
 const LABEL_W: usize = 5;
 const COL_W: usize = 8;
@@ -95,7 +105,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
     let line = Line::from(vec![
-        Span::styled(" TAPE ", Style::new().fg(Color::White).bg(BLUE).add_modifier(Modifier::BOLD)),
+        Span::styled(" TAPE ", lit(BLUE)),
         Span::styled(format!("  {}", info.project_name), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -115,15 +125,15 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
             info.latency_ms(),
             snap.monitor.label()
         ),
-        Style::new().fg(DIM),
+        dim(),
     ));
     f.render_widget(Paragraph::new(line), area);
 }
 
 /// The box around a section: blue while it has focus.
 fn section(app: &App, focus: Focus) -> Block<'static> {
-    let color = if app.focus == focus { BLUE } else { FAINT };
-    Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(color))
+    let style = if app.focus == focus { Style::new().fg(BLUE) } else { dim() };
+    Block::bordered().border_type(BorderType::Rounded).border_style(style)
 }
 
 fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
@@ -134,14 +144,14 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let song = &app.song;
     let time = |frames: u64| format_counter(frames, snap.sample_rate);
     let mark = |set: bool| {
-        if set { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().fg(FAINT) }
+        if set { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { dim() }
     };
     block = block
         .title_bottom(
             Line::from(vec![
-                Span::styled(" L ", Style::new().fg(DIM)),
+                Span::styled(" L ", dim()),
                 Span::styled(time(song.l()), mark(song.start.is_some())),
-                Span::styled("  R ", Style::new().fg(DIM)),
+                Span::styled("  R ", dim()),
                 Span::styled(time(song.r()), mark(song.end.is_some())),
                 Span::raw(" "),
             ])
@@ -149,19 +159,16 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         )
         .title_bottom(
             Line::from(vec![
-                Span::styled(" LENGTH ", Style::new().fg(DIM)),
-                Span::styled(time(song.length), Style::new().fg(ACCENT_DIM)),
+                Span::styled(" LENGTH ", dim()),
+                Span::styled(time(song.length), Style::new().fg(ACCENT).add_modifier(Modifier::DIM)),
                 Span::raw(" "),
             ])
             .alignment(Alignment::Right),
         );
     if snap.tracks.iter().any(|t| t.recording) {
-        block = block.title_top(
-            Line::from(Span::styled(" ● REC ", Style::new().fg(Color::White).bg(RED).add_modifier(Modifier::BOLD)))
-                .alignment(Alignment::Right),
-        );
+        block = block.title_top(Line::from(Span::styled(" ● REC ", lit(RED))).alignment(Alignment::Right));
     } else if snap.transport.wants_roll() && !snap.rolling {
-        let style = if app.blink_on() { Style::new().fg(Color::Black).bg(GREEN) } else { Style::new().fg(GREEN) };
+        let style = if app.blink_on() { lit(GREEN) } else { Style::new().fg(GREEN) };
         block = block.title_top(Line::from(Span::styled(" CUE ", style)).alignment(Alignment::Right));
     }
     let inner = block.inner(area);
@@ -173,7 +180,10 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         let spaced: String = text.chars().map(|c| format!("{c} ")).collect();
         let line = Line::from(vec![
             Span::styled(spaced[..12].to_string(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(spaced[12..].to_string(), Style::new().fg(ACCENT_DIM).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                spaced[12..].to_string(),
+                Style::new().fg(ACCENT).add_modifier(Modifier::DIM).add_modifier(Modifier::BOLD),
+            ),
         ])
         .alignment(Alignment::Center);
         f.render_widget(Paragraph::new(line), inner);
@@ -185,9 +195,10 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         .map(|row| {
             let mut spans = vec![Span::raw(" ".repeat(pad))];
             for (i, part) in row {
-                // Milliseconds (after the second colon) in a dimmer amber.
-                let color = if i >= 6 { ACCENT_DIM } else { ACCENT };
-                spans.push(Span::styled(part, Style::new().fg(color)));
+                // Milliseconds (after the second colon) dimmed.
+                let style =
+                    if i >= 6 { Style::new().fg(ACCENT).add_modifier(Modifier::DIM) } else { Style::new().fg(ACCENT) };
+                spans.push(Span::styled(part, style));
             }
             Line::from(spans)
         })
@@ -206,7 +217,7 @@ fn master_cell(text: impl Into<String>, style: Style) -> Span<'static> {
 }
 
 fn label(text: &str) -> Span<'static> {
-    Span::styled(format!(" {text:<w$}", w = LABEL_W - 1), Style::new().fg(DIM))
+    Span::styled(format!(" {text:<w$}", w = LABEL_W - 1), dim())
 }
 
 fn pan_text(pan: f32) -> String {
@@ -270,7 +281,7 @@ fn meter_char(level: f32, row: usize, rows: usize) -> Span<'static> {
     let row_db = METER_FLOOR_DB * (1.0 - (from_bottom as f32 + 0.5) / rows as f32);
     let color = meter_color(row_db);
     match here {
-        i32::MIN..=0 => Span::styled("╎", Style::new().fg(FAINT)),
+        i32::MIN..=0 => Span::styled("╎", dim()),
         8.. => Span::styled("█", Style::new().fg(color)),
         n => Span::styled(EIGHTHS[n as usize - 1], Style::new().fg(color)),
     }
@@ -304,11 +315,11 @@ fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, ac
     let mid = (width - 1) / 2;
     if row == fader_row(db, rows) {
         let style = if selected {
-            Style::new().fg(Color::White).bg(BLUE)
+            lit(BLUE)
         } else if active {
-            Style::new().fg(Color::White)
+            Style::new().add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(DIM)
+            dim()
         };
         let text = handle_text(db, width);
         // Center the handle on the fader line.
@@ -317,9 +328,9 @@ fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, ac
         Span::styled(format!("{}{text}{}", " ".repeat(left), " ".repeat(right)), style.add_modifier(Modifier::BOLD))
     } else if row == fader_row(0.0, rows) {
         let text = format!("{}╶┼╴{}", " ".repeat(mid - 1), " ".repeat(width - mid - 2));
-        Span::styled(text, Style::new().fg(FAINT))
+        Span::styled(text, dim())
     } else {
-        Span::styled(format!("{}│{}", " ".repeat(mid), " ".repeat(width - mid - 1)), Style::new().fg(FAINT))
+        Span::styled(format!("{}│{}", " ".repeat(mid), " ".repeat(width - mid - 1)), dim())
     }
 }
 
@@ -343,15 +354,15 @@ fn scale_labels(rows: usize) -> Vec<Option<&'static str>> {
 fn pan_bar(pan: f32, selected: bool) -> Vec<Span<'static>> {
     const W: usize = 7;
     let idx = ((pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * (W - 1) as f32).round() as usize;
-    let mark = if selected { ACCENT } else { Color::White };
+    let mark = if selected { ACCENT } else { Color::Reset };
     (0..W)
         .map(|i| {
             if i == idx {
                 Span::styled("┃", Style::new().fg(mark).add_modifier(Modifier::BOLD))
             } else if i == W / 2 {
-                Span::styled("┼", Style::new().fg(DIM))
+                Span::styled("┼", dim())
             } else {
-                Span::styled("─", Style::new().fg(FAINT))
+                Span::styled("─", dim())
             }
         })
         .collect()
@@ -364,9 +375,9 @@ const MIXER_FIXED_ROWS: u16 = 12;
 const FADER_MIN_ROWS: u16 = 5;
 /// Terminal height needed for the big counter plus a usable fader.
 const FULL_LAYOUT_ROWS: u16 = 2 + font::HEIGHT as u16 + 2 + MIXER_FIXED_ROWS + FADER_MIN_ROWS + TRANSPORT_ROWS;
-/// Transport zone: a box with the three-row keys and their shortcuts, then the
+/// Transport zone: a blank line, the three-row keys, their shortcuts, the
 /// status line.
-const TRANSPORT_ROWS: u16 = 7;
+const TRANSPORT_ROWS: u16 = 6;
 const FADER_MAX_ROWS: u16 = 9;
 
 /// Mixer rows that are not fader: one input line per armed track (at least
@@ -390,7 +401,6 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
     let quit = if app.back_to_songs { "back to songs" } else { "quit" };
     let items: Vec<(&str, &str)> = match app.focus {
         Focus::Transport => vec![
-            ("← →  ⏎", "choose, press"),
             ("space", "play / stop"),
             ("p", "play, punch out"),
             (".", "stop ▸ start ▸ L"),
@@ -399,6 +409,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             ("0", "return to zero"),
             ("g", "level check"),
             ("u", "undo last take"),
+            ("e", "export L–R"),
         ],
         Focus::Mixer => vec![
             ("← → 1–8", "choose a track"),
@@ -430,11 +441,8 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
     for row in items.chunks(3) {
         let mut spans = Vec::new();
         for (key, desc) in row {
-            spans.push(Span::styled(
-                format!("{key:<KEY_W$}"),
-                Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(format!("{desc:<DESC_W$}  "), Style::new().fg(Color::Gray)));
+            spans.push(Span::styled(format!("{key:<KEY_W$}"), Style::new().add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(format!("{desc:<DESC_W$}  "), Style::new()));
         }
         lines.push(Line::from(spans));
     }
@@ -442,7 +450,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
 }
 
 fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
-    let plain = Style::new().fg(Color::Gray);
+    let plain = Style::new();
     let show_locates = snap.locates.iter().any(Option::is_some);
     let fader_rows = area.height.saturating_sub(mixer_fixed_rows(snap)).clamp(3, FADER_MAX_ROWS) as usize;
     // The selected track is lit blue while the mixer has focus, underlined otherwise
@@ -460,9 +468,9 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
     for col in 0..=MASTER {
         let style = if col == app.selected && focused {
-            Style::new().fg(Color::White).bg(BLUE).add_modifier(Modifier::BOLD)
+            lit(BLUE)
         } else if col == app.selected {
-            Style::new().fg(Color::White).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
             Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
         };
@@ -477,14 +485,11 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         row.push(match &app.naming {
             Some(typing) if col == app.selected => {
                 let cursor = if typing.chars().count() < NAME_MAX { "▏" } else { "" };
-                cell(
-                    format!("{typing}{cursor}"),
-                    Style::new().fg(Color::White).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                )
+                cell(format!("{typing}{cursor}"), Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
             }
-            _ if name.is_empty() => cell("—", Style::new().fg(FAINT)),
-            _ if col == app.selected => cell(name.clone(), Style::new().fg(Color::White).add_modifier(Modifier::BOLD)),
-            _ => cell(name.clone(), Style::new().fg(Color::Gray)),
+            _ if name.is_empty() => cell("—", dim()),
+            _ if col == app.selected => cell(name.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            _ => cell(name.clone(), Style::new()),
         });
     }
     row.push(master_cell("", Style::new()));
@@ -493,7 +498,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     // Input channel.
     let mut row = vec![label("IN")];
     for col in 0..MASTER {
-        row.push(cell(format!("in {}", snap.tracks[col].input + 1), Style::new().fg(DIM)));
+        row.push(cell(format!("in {}", snap.tracks[col].input + 1), dim()));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
@@ -503,24 +508,16 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     for col in 0..MASTER {
         let t = &snap.tracks[col];
         let lit = t.recording || (t.armed && app.blink_on());
-        row.push(if lit {
-            cell("●", Style::new().fg(RED).add_modifier(Modifier::BOLD))
-        } else {
-            cell("○", Style::new().fg(FAINT))
-        });
+        row.push(if lit { cell("●", Style::new().fg(RED).add_modifier(Modifier::BOLD)) } else { cell("○", dim()) });
     }
-    row.push(if app.master_clipping() {
-        master_cell("CLIP", Style::new().fg(Color::White).bg(RED).add_modifier(Modifier::BOLD))
-    } else {
-        master_cell("", Style::new())
-    });
+    row.push(if app.master_clipping() { master_cell("CLIP", lit(RED)) } else { master_cell("", Style::new()) });
     lines.push(Line::from(row));
 
     // Faders with meters beside them, and the fader scale on the left.
     let labels = scale_labels(fader_rows);
     for r in 0..fader_rows {
         let text = labels[r].unwrap_or("");
-        let mut row = vec![Span::styled(format!("{text:>4} "), Style::new().fg(DIM))];
+        let mut row = vec![Span::styled(format!("{text:>4} "), dim())];
         for col in 0..MASTER {
             let t = &snap.tracks[col];
             let active = !t.mute && (!any_solo || t.solo);
@@ -548,7 +545,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     lines.push(Line::from(row));
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
     for col in 0..MASTER {
-        row.push(cell(pan_text(snap.tracks[col].pan), Style::new().fg(DIM)));
+        row.push(cell(pan_text(snap.tracks[col].pan), dim()));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
@@ -557,8 +554,8 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
     for col in 0..MASTER {
         let t = &snap.tracks[col];
-        let m = if t.mute { Style::new().fg(Color::Black).bg(YELLOW) } else { Style::new().fg(FAINT) };
-        let s = if t.solo { Style::new().fg(Color::Black).bg(GREEN) } else { Style::new().fg(FAINT) };
+        let m = if t.mute { lit(YELLOW) } else { dim() };
+        let s = if t.solo { lit(GREEN) } else { dim() };
         row.push(Span::styled(" ", plain));
         row.push(Span::styled(" M ", m));
         row.push(Span::styled(" S ", s));
@@ -582,8 +579,8 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
             Some(pos) => format_counter(pos, snap.sample_rate),
             None => "--:--:---".into(),
         };
-        let style = if snap.locates[i].is_some() { Style::new().fg(Color::Gray) } else { Style::new().fg(FAINT) };
-        row.push(Span::styled(format!("{} ", i + 1), Style::new().fg(DIM)));
+        let style = if snap.locates[i].is_some() { Style::new() } else { dim() };
+        row.push(Span::styled(format!("{} ", i + 1), dim()));
         row.push(Span::styled(format!("{text}   "), style));
     }
     lines.push(Line::from(row));
@@ -595,7 +592,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
 fn input_bar(level: f32, width: usize) -> Vec<Span<'static>> {
     let db = gain_to_db(level).max(-60.0);
     let filled = (((db + 60.0) / 60.0) * width as f32).round() as usize;
-    let mut spans = vec![Span::styled("▕", Style::new().fg(FAINT))];
+    let mut spans = vec![Span::styled("▕", dim())];
     for i in 0..width {
         let seg_db = -60.0 + 60.0 * (i as f32 + 0.5) / width as f32;
         let color = if seg_db > -3.0 {
@@ -608,10 +605,10 @@ fn input_bar(level: f32, width: usize) -> Vec<Span<'static>> {
         if i < filled {
             spans.push(Span::styled("█", Style::new().fg(color)));
         } else {
-            spans.push(Span::styled("·", Style::new().fg(FAINT)));
+            spans.push(Span::styled("·", dim()));
         }
     }
-    spans.push(Span::styled("▏", Style::new().fg(FAINT)));
+    spans.push(Span::styled("▏", dim()));
     spans
 }
 
@@ -619,10 +616,7 @@ fn input_bar(level: f32, width: usize) -> Vec<Span<'static>> {
 fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
     let armed: Vec<usize> = snap.armed_tracks().collect();
     if armed.is_empty() {
-        return vec![Line::from(vec![
-            label("IN"),
-            Span::styled("no track armed (select a track and press a)", Style::new().fg(FAINT)),
-        ])];
+        return vec![Line::from(vec![label("IN"), Span::styled("no track armed (select a track and press a)", dim())])];
     }
     armed
         .iter()
@@ -630,20 +624,18 @@ fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
         .map(|(i, &t)| {
             let level = app.input_levels[t];
             let mut spans = vec![if i == 0 { label("IN") } else { label("") }];
-            spans.push(Span::styled(format!("in {} → {}  ", snap.tracks[t].input + 1, t + 1), Style::new().fg(DIM)));
+            spans.push(Span::styled(format!("in {} → {}  ", snap.tracks[t].input + 1, t + 1), dim()));
             spans.extend(input_bar(level, 30));
             let db = gain_to_db(level).max(-60.0);
             let text = if level <= 0.0 { "  -inf dB".to_string() } else { format!(" {db:>5.1} dB") };
-            spans.push(Span::styled(text, Style::new().fg(Color::Gray)));
+            spans.push(Span::styled(text, Style::new()));
             if app.input_clipping(t) {
-                spans.push(Span::styled(" CLIP ", Style::new().fg(Color::White).bg(RED).add_modifier(Modifier::BOLD)));
+                spans.push(Span::styled(" CLIP ", lit(RED)));
             }
             Line::from(spans)
         })
         .collect()
 }
-
-const BUTTON_BG: Color = Color::Indexed(235);
 
 /// Shortcuts under REW, PLAY, STOP, FF, REC and RTZ. A hint only shows when that
 /// key would do something right now (space means play when stopped, stop otherwise;
@@ -676,72 +668,92 @@ fn shortcut_hints(snap: &Snapshot, l: u64) -> [&'static str; 6] {
     [rew, play, stop, ff, rec, rtz]
 }
 
-/// A transport key: a solid block `width` wide, lit in its color when latched.
-fn button(text: &str, lit: Option<Style>, width: usize) -> Span<'static> {
-    let style = lit.unwrap_or(Style::new().fg(DIM).bg(BUTTON_BG));
-    Span::styled(format!("{text:^width$}"), style)
+/// How a transport key looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Look {
+    /// Not latched: an outline with the label in this style.
+    Outline(Style),
+    /// Latched: filled with this color. Drawn with half blocks so its edges
+    /// sit where an outline key's lines are: the same size, no gap.
+    Solid(Color),
+}
+
+/// One of the three rows of a transport key, `width` wide.
+fn key_row(label: &str, look: Look, width: usize, row: usize) -> Vec<Span<'static>> {
+    let inner = width.saturating_sub(2);
+    match look {
+        Look::Solid(color) => {
+            let edge = Style::new().fg(color);
+            match row {
+                0 => vec![Span::styled(format!("▗{}▖", "▄".repeat(inner)), edge)],
+                2 => vec![Span::styled(format!("▝{}▘", "▀".repeat(inner)), edge)],
+                _ => vec![
+                    Span::styled("▐", edge),
+                    Span::styled(format!("{label:^inner$}"), lit(color)),
+                    Span::styled("▌", edge),
+                ],
+            }
+        }
+        Look::Outline(style) => frame(label, inner, row, dim(), style),
+    }
+}
+
+/// A key outline in `border`, with the label row inside in `fill`.
+fn frame(label: &str, inner: usize, row: usize, border: Style, fill: Style) -> Vec<Span<'static>> {
+    match row {
+        0 => vec![Span::styled(format!("╭{}╮", "─".repeat(inner)), border)],
+        2 => vec![Span::styled(format!("╰{}╯", "─".repeat(inner)), border)],
+        _ => vec![Span::styled("│", border), Span::styled(format!("{label:^inner$}"), fill), Span::styled("│", border)],
+    }
 }
 
 fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export: Option<f32>) {
     use TransportState::*;
     let s = snap.transport;
-    let lit = |c: Color| {
-        // White text on the dark key colors, black on the light ones.
-        let fg = if c == BLUE || c == RED { Color::White } else { Color::Black };
-        Some(Style::new().fg(fg).bg(c).add_modifier(Modifier::BOLD))
+    let off = Look::Outline(dim());
+    let play = match s {
+        Playing | Recording if snap.rolling || app.blink_on() => Look::Solid(GREEN),
+        _ => off,
     };
-    let play_lit = match s {
-        Playing | Recording if snap.rolling || app.blink_on() => lit(GREEN),
-        _ => None,
-    };
-    let rec_style = if s == Recording {
-        lit(RED)
+    let rec = if s == Recording {
+        Look::Solid(RED)
     } else if snap.any_armed() {
-        Some(Style::new().fg(RED))
+        Look::Outline(Style::new().fg(RED).add_modifier(Modifier::BOLD))
     } else {
-        None
+        off
     };
-    let rec_style = rec_style.map(|st| if st.bg.is_none() { st.bg(BUTTON_BG) } else { st });
-    // (label, shortcut shown under the key, style)
+    let when = |on: bool, look: Look| if on { look } else { off };
+    // (label, shortcut shown under the key, look)
     let [h_rew, h_play, h_stop, h_ff, h_rec, h_rtz] = shortcut_hints(snap, app.song.l());
     let keys = [
-        ("◀◀  REW", h_rew, (s == Rewinding).then(|| lit(BLUE)).flatten()),
-        ("▶  PLAY", h_play, play_lit),
-        ("■  STOP", h_stop, (s == Stopped).then(|| lit(Color::Gray)).flatten()),
-        ("▶▶  FF", h_ff, (s == FastForwarding).then(|| lit(BLUE)).flatten()),
-        ("●  REC", h_rec, rec_style),
-        ("0  RTZ", h_rtz, None),
+        ("◀◀  REW", h_rew, when(s == Rewinding, Look::Solid(ACCENT))),
+        ("▶  PLAY", h_play, play),
+        // Stopped: lit in the theme's own text color.
+        ("■  STOP", h_stop, when(s == Stopped, Look::Solid(Color::Reset))),
+        ("▶▶  FF", h_ff, when(s == FastForwarding, Look::Solid(ACCENT))),
+        ("●  REC", h_rec, rec),
+        ("0  RTZ", h_rtz, off),
     ];
-    let [keys_area, status_area] = Layout::vertical([Constraint::Length(6), Constraint::Length(1)]).areas(area);
-    let block = section(app, Focus::Transport);
-    let area = block.inner(keys_area);
-    f.render_widget(block, keys_area);
+    let [_, keys_area, status_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(4), Constraint::Length(1)]).areas(area);
+    let area = keys_area;
     // Keys as wide as the mixer strips together, one column apart, centered.
     let width = (MIXER_W - (keys.len() - 1)) / keys.len();
     let area = center_width(area, (keys.len() * width + keys.len() - 1) as u16);
     // Three rows: the label sits in the middle row of each solid key.
     let mut rows: [Vec<Span>; 3] = std::array::from_fn(|_| Vec::new());
     let mut hints = Vec::new();
-    for (i, (text, shortcut, style)) in keys.into_iter().enumerate() {
-        // The chosen key turns blue; a lit one keeps its color and gets ▸ ◂.
-        let chosen = app.focus == Focus::Transport && i == app.key;
-        let (label, style) = match style {
-            Some(lit) if chosen && lit.bg.is_some_and(|c| c != BUTTON_BG) => (format!("▸ {text} ◂"), Some(lit)),
-            _ if chosen => {
-                (text.to_string(), Some(Style::new().fg(Color::White).bg(BLUE).add_modifier(Modifier::BOLD)))
-            }
-            _ => (text.to_string(), style),
-        };
+    for (i, (text, shortcut, look)) in keys.into_iter().enumerate() {
         for (r, row) in rows.iter_mut().enumerate() {
             if i > 0 {
                 row.push(Span::raw(" "));
             }
-            row.push(button(if r == 1 { &label } else { "" }, style, width));
+            row.extend(key_row(text, look, width, r));
         }
         if i > 0 {
             hints.push(Span::raw(" "));
         }
-        hints.push(Span::styled(format!("{shortcut:^width$}"), Style::new().fg(DIM)));
+        hints.push(Span::styled(format!("{shortcut:^width$}"), dim()));
     }
     let [top, middle, bottom] = rows.map(Line::from);
     let hints = Line::from(hints);
@@ -770,15 +782,15 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         Span::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(ACCENT))
     } else {
         match app.status_text() {
-            Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new().fg(Color::Gray)),
+            Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new()),
             Some(Notice::Warn(t)) => Span::styled(format!("  ! {t}"), Style::new().fg(YELLOW)),
             None => Span::styled(
                 if app.back_to_songs {
-                    "  ↑ ↓ sections · ← → choose · ? all keys · q songs"
+                    "  ↑ ↓ sections · ← → track · ? all keys · q songs"
                 } else {
-                    "  ↑ ↓ sections · ← → choose · ? all keys · q quit"
+                    "  ↑ ↓ sections · ← → track · ? all keys · q quit"
                 },
-                Style::new().fg(FAINT),
+                dim(),
             ),
         }
     };
@@ -791,7 +803,7 @@ fn draw_help(f: &mut Frame, app: &App) {
     let keys: &[(&str, &str)] = &[
         ("MOVING AROUND", ""),
         ("↑ ↓", "switch section: counter / mixer / transport"),
-        ("← →  enter", "choose a transport key or a track; enter presses the key"),
+        ("← →", "choose a track (in the mixer)"),
         ("", ""),
         ("TRANSPORT", ""),
         ("space", "play / stop"),
@@ -829,8 +841,8 @@ fn draw_help(f: &mut Frame, app: &App) {
                 Line::from(Span::styled(format!(" {k}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)))
             } else {
                 Line::from(vec![
-                    Span::styled(format!("  {k:<11}"), Style::new().fg(Color::White)),
-                    Span::styled(d.to_string(), Style::new().fg(Color::Gray)),
+                    Span::styled(format!("  {k:<11}"), Style::new().add_modifier(Modifier::BOLD)),
+                    Span::styled(d.to_string(), Style::new()),
                 ])
             }
         })
@@ -1076,12 +1088,10 @@ mod tests {
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
         let mut app = App::new();
         let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
-        // Starts on PLAY.
+        // Starts on the transport (its keys are pressed by shortcut, not chosen).
         assert_eq!(app.focus, Focus::Transport);
-        assert_eq!(press(&mut app, KeyCode::Enter), [Command::Play]);
-        press(&mut app, KeyCode::Right);
-        press(&mut app, KeyCode::Right);
-        assert_eq!(press(&mut app, KeyCode::Enter), [Command::FastForward]);
+        assert!(press(&mut app, KeyCode::Enter).is_empty());
+        assert!(press(&mut app, KeyCode::Right).is_empty());
         // Up: the mixer, track 1; ← → choose tracks, + - set the level.
         press(&mut app, KeyCode::Up);
         assert_eq!((app.focus, app.selected), (Focus::Mixer, 0));
@@ -1103,8 +1113,10 @@ mod tests {
         // Number keys select a track and focus the mixer.
         press(&mut app, KeyCode::Char('3'));
         assert_eq!((app.focus, app.selected), (Focus::Mixer, 2));
+        assert!(screen(&app).iter().any(|l| l.contains("+  -    level ±1 dB")));
         press(&mut app, KeyCode::Down);
-        assert_eq!(app.focus, Focus::Transport);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.focus, Focus::Transport, "down stops at the transport");
         assert!(screen(&app).iter().any(|l| l.contains("space   play / stop")));
 
         // Keys work whatever has focus, also while recording.
@@ -1148,6 +1160,50 @@ mod tests {
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(624_000)], "back to where play started");
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then to L");
         assert!(stop(&mut deck, &mut app).is_empty(), "at L it stays");
+    }
+
+    #[test]
+    fn lit_keys_are_the_same_size_as_unlit_ones() {
+        let off = Look::Outline(dim());
+        let on = Look::Solid(GREEN);
+        for row in 0..3 {
+            let width =
+                |look| key_row("▶  PLAY", look, 12, row).iter().map(|s| s.content.chars().count()).sum::<usize>();
+            assert_eq!(width(off), width(on), "row {row}");
+        }
+    }
+
+    #[test]
+    fn colors_come_from_the_terminal_theme() {
+        // Only the 16 ANSI colors and the theme's defaults: nothing fixed.
+        let mut deck = Deck::new(48_000);
+        deck.tracks[0].armed = true;
+        deck.tracks[1].mute = true;
+        deck.tracks[2].solo = true;
+        deck.handle(&tape_core::Command::Play);
+        deck.handle(&tape_core::Command::Record);
+        let snap = deck.snapshot(true, [true; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.track_levels = [1.0; NUM_TRACKS];
+        app.input_levels = [1.0; NUM_TRACKS];
+        app.help = true;
+        let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        for cell in term.backend().buffer().content() {
+            for c in [cell.fg, cell.bg] {
+                assert!(!matches!(c, Color::Indexed(_) | Color::Rgb(..)), "fixed color {c:?} at {:?}", cell.symbol());
+            }
+        }
     }
 
     #[test]
