@@ -1,3 +1,9 @@
+## What's new in 0.3.0
+
+- **Share a song as a listening link.** `e s` mixes L–R to a 320 kbps MP3, uploads it and shows a link (also as a QR code, and copied) for the band to listen on any phone, with lock-screen controls. Sharing the song again puts the new mix behind the same link.
+- **Your own password.** Tape asks for the password before mixing, filled in with the song's own or the last one used, so a band can have one password for all its songs. Nobody without it can play or download the MP3.
+- **Your own server.** Songs go to a small Vercel app (in `web/` in the repository) with a private S3-compatible bucket you choose, such as Cloudflare R2. Set it up once (see `web/README.md`), then connect Tape with `tape --share-server https://<your-project>.vercel.app`.
+
 An 8-track tape recorder for the terminal, for macOS: one file, `tape`, for
 Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or newer.
 
