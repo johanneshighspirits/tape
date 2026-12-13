@@ -203,6 +203,7 @@ impl Engine {
             play_producers.push(p);
             play_consumers.push(c);
         }
+        let (grain_tx, grain_rx) = rtrb::RingBuffer::<disk::Grain>::new(disk::GRAIN_QUEUE);
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::<Command>::new(1024);
         let (rec_tx, rec_rx) = rtrb::RingBuffer::<RecMsg>::new(disk::REC_QUEUE);
         let (take_tx, take_rx) = mpsc::channel();
@@ -227,7 +228,7 @@ impl Engine {
             threads.push(
                 std::thread::Builder::new()
                     .name("tape-reader".into())
-                    .spawn(move || disk::reader_thread(sh, play_producers, slot, dir))
+                    .spawn(move || disk::reader_thread(sh, play_producers, grain_tx, slot, dir, rate))
                     .map_err(|e| e.to_string())?,
             );
         }
@@ -247,7 +248,16 @@ impl Engine {
             );
         }
 
-        let rt = Box::new(Rt::new(deck, in_channels as usize, play_consumers, cmd_rx, rec_tx, snap_in, shared.clone()));
+        let rt = Box::new(Rt::new(
+            deck,
+            in_channels as usize,
+            play_consumers,
+            grain_rx,
+            cmd_rx,
+            rec_tx,
+            snap_in,
+            shared.clone(),
+        ));
 
         let mut engine = Engine {
             info,
@@ -314,6 +324,12 @@ impl Engine {
     /// Song length in frames: where the last finished take ends.
     pub fn song_length(&self) -> u64 {
         self.project.session.end_frame()
+    }
+
+    /// Where a track has audio (merged regions) and how many takes it holds.
+    pub fn track_audio(&self, track: usize) -> (Vec<(u64, u64)>, usize) {
+        let session = &self.project.session;
+        (session.audio_regions(track), session.tracks[track].segments.len())
     }
 
     /// The L and R markers as set (None: automatic).

@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use tape_core::mixer::gain_to_db;
 use tape_core::time::format_counter;
-use tape_core::{NUM_LOCATES, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
+use tape_core::{NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
 use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, StopReturn};
@@ -94,9 +94,159 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     draw_mixer(f, mixer, app, snap);
     f.render_widget(Paragraph::new(legend), center_width(legend_area, LEGEND_W));
     draw_transport(f, transport, app, snap, export);
+    if app.track_info {
+        draw_track_info(f, app, snap, info);
+    }
     if app.help {
         draw_help(f, app);
     }
+}
+
+/// Fits a timeline of `[0, end)` into `width` columns: which columns hold audio.
+fn timeline(regions: &[(u64, u64)], end: u64, width: usize) -> Vec<bool> {
+    let end = end.max(1);
+    (0..width)
+        .map(|c| {
+            let from = end * c as u64 / width as u64;
+            let to = (end * (c as u64 + 1) / width as u64).max(from + 1);
+            regions.iter().any(|&(s, e)| s < to && e > from)
+        })
+        .collect()
+}
+
+/// The column of `pos` on a timeline of `[0, end)` in `width` columns.
+fn timeline_col(pos: u64, end: u64, width: usize) -> usize {
+    ((pos as u128 * width as u128 / end.max(1) as u128) as usize).min(width - 1)
+}
+
+/// Track info (enter): a lane per track showing where there is audio, then the
+/// selected track's regions and whether the counter is on free tape.
+fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo) {
+    let rate = info.sample_rate;
+    let area = app_area(f.area());
+    let w = 78.min(area.width);
+    const LABEL: usize = 11; // " 8 El.Bass "
+    let bar = (w as usize).saturating_sub(2 + LABEL + 2 + 1).max(10);
+    // The tape shown: to the end of the song, the counter or R, at least a minute.
+    let audio_end = app.audio.iter().flat_map(|(r, _)| r.last()).map(|r| r.1).max().unwrap_or(0);
+    let last_locate = snap.locates.iter().flatten().copied().max().unwrap_or(0);
+    let end =
+        audio_end.max(app.song.length).max(snap.position).max(app.song.r()).max(last_locate).max(rate as u64 * 60);
+    let end = end + end / 20; // a little room after the last note
+    let sel = app.selected.min(NUM_TRACKS - 1);
+    let mut lines = vec![Line::default()];
+
+    for t in 0..NUM_TRACKS {
+        let (regions, _) = &app.audio[t];
+        let selected = t == app.selected;
+        let label = format!(" {} {:<7} ", t + 1, app.names[t]);
+        let mut spans = vec![Span::styled(label, if selected { lit(ACCENT) } else { Style::new() })];
+        spans.push(Span::styled("▕", dim()));
+        let fill = if selected { Style::new().fg(ACCENT) } else { Style::new() };
+        for has in timeline(regions, end, bar) {
+            spans.push(if has { Span::styled("█", fill) } else { Span::styled("·", dim()) });
+        }
+        spans.push(Span::styled("▏", dim()));
+        if snap.tracks[t].recording {
+            spans.push(Span::styled("●", Style::new().fg(RED).add_modifier(Modifier::BOLD)));
+        } else if snap.tracks[t].armed {
+            spans.push(Span::styled("○", Style::new().fg(RED)));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    // Under the lanes: locate points, L, R and the counter (▲), then the times
+    // at both ends. Where two share a column the later one here wins.
+    let mut marks = vec![(" ", Style::new()); bar];
+    const DIGITS: [&str; 4] = ["1", "2", "3", "4"];
+    for (i, at) in snap.locates.iter().enumerate() {
+        if let (Some(at), Some(d)) = (at, DIGITS.get(i)) {
+            marks[timeline_col(*at, end, bar)] = (d, Style::new().fg(YELLOW));
+        }
+    }
+    marks[timeline_col(app.song.l(), end, bar)] = ("L", dim());
+    marks[timeline_col(app.song.r(), end, bar)] = ("R", dim());
+    marks[timeline_col(snap.position, end, bar)] = ("▲", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let mut spans = vec![Span::raw(" ".repeat(LABEL + 1))];
+    spans.extend(marks.into_iter().map(|(c, s)| Span::styled(c, s)));
+    lines.push(Line::from(spans));
+    let (from, to) = (format_counter(0, rate), format_counter(end, rate));
+    lines.push(Line::from(vec![
+        Span::raw(" ".repeat(LABEL + 1)),
+        Span::styled(format!("{from}{to:>width$}", width = bar - from.len()), dim()),
+    ]));
+    let points: Vec<String> = snap
+        .locates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, at)| at.map(|at| format!("{} {}", i + 1, format_counter(at, rate))))
+        .collect();
+    if !points.is_empty() {
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(LABEL + 1)),
+            Span::styled("locate ", dim()),
+            Span::styled(points.join("  ·  "), Style::new().fg(YELLOW)),
+        ]));
+    }
+    lines.push(Line::default());
+
+    // The selected track in words.
+    let (regions, takes) = &app.audio[sel];
+    let name = if app.names[sel].is_empty() { String::new() } else { format!(" · {}", app.names[sel]) };
+    lines
+        .push(Line::from(Span::styled(format!(" TRACK {}{name}", sel + 1), Style::new().add_modifier(Modifier::BOLD))));
+    let recording = snap.tracks[sel].recording;
+    if regions.is_empty() && !recording {
+        lines.push(Line::from(Span::styled(" Empty: free to record on.", Style::new().fg(GREEN))));
+    } else {
+        let parts = match regions.len() {
+            1 => "1 part".to_string(),
+            n => format!("{n} parts"),
+        };
+        let takes = match takes {
+            1 => "1 take".to_string(),
+            n => format!("{n} takes"),
+        };
+        let now = if recording { " · recording now" } else { "" };
+        lines.push(Line::from(format!(" Audio in {parts} from {takes}{now}")));
+        const SHOWN: usize = 4;
+        for &(s, e) in regions.iter().take(SHOWN) {
+            let secs = (e - s) as f64 / rate.max(1) as f64;
+            lines.push(Line::from(vec![
+                Span::raw(format!("   {} – {}", format_counter(s, rate), format_counter(e, rate))),
+                Span::styled(format!("   {secs:.1} s"), dim()),
+            ]));
+        }
+        if regions.len() > SHOWN {
+            lines.push(Line::from(Span::styled(format!("   … and {} more", regions.len() - SHOWN), dim())));
+        }
+    }
+    let here = format_counter(snap.position, rate);
+    let at_counter = regions.iter().any(|&(s, e)| s <= snap.position && snap.position < e);
+    lines.push(Line::from(if at_counter {
+        vec![
+            Span::raw(format!(" At the counter ({here}): ")),
+            Span::styled("audio. Recording here replaces it (u undoes).", Style::new().fg(YELLOW)),
+        ]
+    } else {
+        let next = regions.iter().find(|&&(s, _)| s > snap.position).map(|&(s, _)| s);
+        let mut v =
+            vec![Span::raw(format!(" At the counter ({here}): ")), Span::styled("free", Style::new().fg(GREEN))];
+        if let Some(next) = next {
+            v.push(Span::raw(format!(" until {}", format_counter(next, rate))));
+        }
+        v.push(Span::raw("."));
+        v
+    }));
+
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT))
+        .title(" TRACK INFO · ↑ ↓ track · enter / esc closes ");
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -119,11 +269,12 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
     };
     let line = Line::from(Span::styled(
         format!(
-            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · MON {}",
+            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · MON {} · TAPE {}",
             info.sample_rate as f32 / 1000.0,
             info.buffer_frames,
             info.latency_ms(),
-            snap.monitor.label()
+            snap.monitor.label(),
+            snap.tape.label()
         ),
         dim(),
     ));
@@ -423,7 +574,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             ("n", "name the track"),
             ("i  I", "input channel"),
             ("o", "monitor mode"),
-            ("g", "level check"),
+            ("enter", "track info"),
         ],
         Focus::Counter => vec![
             ("<  >", "set/clear L, R"),
@@ -434,6 +585,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             (".", "stop ▸ start ▸ L"),
             ("u", "undo last take"),
             ("e", "export L–R"),
+            ("t", "tape saturation"),
             ("q", quit),
         ],
     };
@@ -826,12 +978,14 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("A", "disarm all tracks"),
         ("g", "level check: play for 5 s, then the gain is set or suggested"),
         ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
+        ("enter", "track info: where the tracks have audio, is the counter free"),
         ("i  I", "next / previous input channel"),
         ("o", "monitor mode: auto → input → off"),
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
         ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
+        ("t", "tape: off → light → hot → distorted (for the whole song)"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
@@ -1090,7 +1244,6 @@ mod tests {
         let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
         // Starts on the transport (its keys are pressed by shortcut, not chosen).
         assert_eq!(app.focus, Focus::Transport);
-        assert!(press(&mut app, KeyCode::Enter).is_empty());
         assert!(press(&mut app, KeyCode::Right).is_empty());
         // Up: the mixer, track 1; ← → choose tracks, + - set the level.
         press(&mut app, KeyCode::Up);
@@ -1098,7 +1251,6 @@ mod tests {
         press(&mut app, KeyCode::Right);
         assert_eq!(press(&mut app, KeyCode::Char('+')), [Command::SetVolume { track: 1, db: 1.0 }]);
         assert_eq!(press(&mut app, KeyCode::Char('-')), [Command::SetVolume { track: 1, db: -1.0 }]);
-        assert!(press(&mut app, KeyCode::Enter).is_empty());
         // Up again: the counter, and no further.
         press(&mut app, KeyCode::Up);
         press(&mut app, KeyCode::Up);
@@ -1158,8 +1310,105 @@ mod tests {
         deck.advance(5_904); // 00:13:123
         assert_eq!(stop(&mut deck, &mut app), [Command::Stop]);
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(624_000)], "back to where play started");
-        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then to L");
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then to L, even mid-wind");
+        assert!(stop(&mut deck, &mut app).is_empty(), "heading for L: nothing more");
+        while deck.state.is_winding() {
+            deck.wind(512);
+        }
+        assert_eq!(deck.position, 2_000);
         assert!(stop(&mut deck, &mut app).is_empty(), "at L it stays");
+    }
+
+    #[test]
+    fn track_info_shows_where_there_is_audio() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        deck.locates[0] = Some(0);
+        deck.locates[2] = Some(48_000 * 40);
+        deck.position = 48_000 * 15;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        app.names[1] = "Bass".into();
+        app.audio[1] = (vec![(48_000 * 10, 48_000 * 20), (48_000 * 40, 48_000 * 50)], 3);
+        app.song = crate::app::SongView { length: 48_000 * 50, start: None, end: None };
+        let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
+        let screen = |app: &App| {
+            let mut term = Terminal::new(TestBackend::new(90, 44)).unwrap();
+            term.draw(|f| draw(f, app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer().clone();
+            (0..44).map(|y| (0..90).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>()
+        };
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.track_info);
+        let s = screen(&app);
+        assert!(s.iter().any(|l| l.contains("TRACK 1")), "{}", s.join("\n"));
+        assert!(s.iter().any(|l| l.contains("Empty: free to record on.")));
+        assert!(s.iter().any(|l| l.contains("free.")), "the counter is on free tape");
+        let marks = s.iter().find(|l| l.contains('▲')).unwrap();
+        assert!(marks.contains('3') && !marks.contains('2'), "locate points are marked: {marks}");
+        assert!(s.iter().any(|l| l.contains("locate 1 00:00:000  ·  3 00:40:000")));
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.selected, 1, "↓ goes to the next track");
+        let s = screen(&app);
+        let lane = s.iter().find(|l| l.contains(" 2 Bass")).unwrap();
+        assert!(lane.contains('█') && lane.contains('·'), "{lane}");
+        assert!(s.iter().any(|l| l.contains("Audio in 2 parts from 3 takes")));
+        assert!(s.iter().any(|l| l.contains("00:10:000 – 00:20:000")));
+        assert!(s.iter().any(|l| l.contains("audio. Recording here replaces it")), "{}", s.join("\n"));
+
+        // Other keys work with it open; esc closes it.
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), [Command::Play]);
+        assert!(app.track_info);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.track_info);
+    }
+
+    #[test]
+    fn t_cycles_the_tape_and_the_header_shows_it() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::{Command, TapeMode};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        assert_eq!(deck.tape, TapeMode::Light, "light by default");
+        let mut app = App::new();
+        let mut cycle = |deck: &mut Deck| {
+            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+            let cmds = app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE), &snap, &info);
+            deck.handle(&cmds[0]);
+            cmds
+        };
+        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Hot)]);
+        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Distorted)]);
+        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Off)]);
+        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Light)]);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &App::new(), &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let header: String = (0..100).map(|x| buf[(x, 1)].symbol().to_string()).collect();
+        assert!(header.contains("TAPE light"), "{header}");
     }
 
     #[test]

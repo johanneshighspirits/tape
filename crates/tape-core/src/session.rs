@@ -66,6 +66,9 @@ pub struct Session {
     pub master_db: f32,
     #[serde(default)]
     pub monitor: MonitorMode,
+    /// Tape saturation for the whole song. Songs from before it get the default.
+    #[serde(default)]
+    pub tape: TapeMode,
     #[serde(default)]
     pub locates: [Option<u64>; NUM_LOCATES],
     /// L marker: where the song starts. None means the start of the tape.
@@ -107,6 +110,7 @@ impl Session {
             tracks,
             master_db: 0.0,
             monitor: MonitorMode::Auto,
+            tape: TapeMode::default(),
             locates: [None; NUM_LOCATES],
             song_start: None,
             song_end: None,
@@ -200,6 +204,22 @@ impl Session {
     }
 
     /// End of the last recorded audio on any track.
+    /// Where a track has audio: its takes merged into sorted, separate
+    /// `(start, end)` regions.
+    pub fn audio_regions(&self, track: usize) -> Vec<(u64, u64)> {
+        let mut spans: Vec<(u64, u64)> =
+            self.tracks[track].segments.iter().filter(|s| s.length > 0).map(|s| (s.start, s.end())).collect();
+        spans.sort_unstable();
+        let mut out: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+        for (start, end) in spans {
+            match out.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => out.push((start, end)),
+            }
+        }
+        out
+    }
+
     pub fn end_frame(&self) -> u64 {
         self.tracks.iter().flat_map(|t| &t.segments).map(Segment::end).max().unwrap_or(0)
     }
@@ -232,6 +252,7 @@ impl Session {
         }
         self.master_db = snap.master_db;
         self.monitor = snap.monitor;
+        self.tape = snap.tape;
         self.locates = snap.locates;
     }
 
@@ -255,6 +276,7 @@ impl Session {
         }
         cmds.push(Command::SetMasterVolume(self.master_db));
         cmds.push(Command::SetMonitor(self.monitor));
+        cmds.push(Command::SetTape(self.tape));
         cmds
     }
 }
@@ -289,6 +311,18 @@ mod tests {
         assert_eq!(undo(&mut s), [(0, 3)]);
         assert_eq!(undo(&mut s), [(3, 2)]);
         assert_eq!(s.next_take, 4);
+    }
+
+    #[test]
+    fn audio_regions_merge_overlapping_takes() {
+        let mut s = Session::new(48_000);
+        let seg = |take, start, length| Segment { take, file: String::new(), start, offset: 0, length, pass: 0 };
+        s.add_segment(0, seg(1, 100, 100));
+        s.add_segment(0, seg(2, 150, 100)); // overlaps the first
+        s.add_segment(0, seg(3, 250, 50)); // touches it
+        s.add_segment(0, seg(4, 1000, 10));
+        assert_eq!(s.audio_regions(0), [(100, 300), (1000, 1010)]);
+        assert!(s.audio_regions(1).is_empty());
     }
 
     #[test]
@@ -343,6 +377,21 @@ mod tests {
         }
         let old: Session = serde_json::from_value(json).unwrap();
         assert!(old.tracks.iter().all(|t| t.name.is_empty()));
+    }
+
+    #[test]
+    fn tape_mode_is_saved_and_old_songs_get_light() {
+        let mut deck = crate::Deck::new(48_000);
+        deck.handle(&Command::SetTape(TapeMode::Hot));
+        let mut s = Session::new(48_000);
+        s.apply_snapshot(&deck.snapshot(false, [false; NUM_TRACKS]));
+        assert_eq!(s.tape, TapeMode::Hot);
+        assert!(s.restore_commands().contains(&Command::SetTape(TapeMode::Hot)));
+
+        let mut json = serde_json::to_value(&s).unwrap();
+        json.as_object_mut().unwrap().remove("tape");
+        let old: Session = serde_json::from_value(json).unwrap();
+        assert_eq!(old.tape, TapeMode::Light);
     }
 
     #[test]

@@ -30,6 +30,80 @@ pub const REC_CHUNK: usize = 256;
 /// Recording messages queued: about 10 s of all eight tracks at 48 kHz.
 pub const REC_QUEUE: usize = 16_384;
 
+/// Frames of wind sound per grain.
+pub const GRAIN: usize = 1024;
+/// Grains queued ahead (about 60 ms at 48 kHz): short, so the sound follows the tape.
+pub const GRAIN_QUEUE: usize = 3;
+/// The wind sound is quiet, as on a machine with the heads near the moving tape.
+const WIND_GAIN_DB: f32 = -10.0;
+/// Pitch range of the wind sound: the tape speed, held between these.
+const GRAIN_MIN_PITCH: f32 = 2.0;
+const GRAIN_MAX_PITCH: f32 = 12.0;
+/// Fade at each end of a grain, so grains join without clicks.
+const GRAIN_FADE: usize = 96;
+/// Heads lose the highs at speed: the wind sound is muffled above this.
+const WIND_LOWPASS_HZ: f32 = 2500.0;
+
+/// A slice of wind sound for every track, played in step by the audio thread.
+pub struct Grain {
+    pub data: [[f32; GRAIN]; NUM_TRACKS],
+}
+
+impl Grain {
+    pub fn silent() -> Self {
+        Grain { data: [[0.0; GRAIN]; NUM_TRACKS] }
+    }
+}
+
+/// Makes the wind sound: the tape around the current position, sped up (so the
+/// pitch rises with the speed), quiet and muffled. Each grain starts where the
+/// tape is when it is made, so fast winds skip through the music in chirps.
+pub struct GrainMaker {
+    scratch: Vec<f32>,
+    lowpass: f32,
+}
+
+impl GrainMaker {
+    pub fn new(sample_rate: u32) -> Self {
+        let max = (GRAIN as f32 * GRAIN_MAX_PITCH).ceil() as usize + 1;
+        let lowpass = 1.0 - (-2.0 * std::f32::consts::PI * WIND_LOWPASS_HZ / sample_rate as f32).exp();
+        GrainMaker { scratch: vec![0.0; max], lowpass }
+    }
+
+    /// Fill `grain` with the tape at `pos` passing at `speed` (negative: rewinding).
+    pub fn make(&mut self, reader: &mut TrackReader, session: &Session, pos: u64, speed: f32, grain: &mut Grain) {
+        let pitch = speed.abs().clamp(GRAIN_MIN_PITCH, GRAIN_MAX_PITCH);
+        let len = ((GRAIN as f32 * pitch).ceil() as usize).min(self.scratch.len());
+        let start = if speed >= 0.0 { pos } else { pos.saturating_sub(len as u64) };
+        let gain = 10f32.powf(WIND_GAIN_DB / 20.0);
+        for (t, out) in grain.data.iter_mut().enumerate() {
+            if !session.has_audio_in(t, &(start..start + len as u64)) {
+                out.fill(0.0);
+                continue;
+            }
+            let src = &mut self.scratch[..len];
+            reader.read(session, t, start, src);
+            if speed < 0.0 {
+                src.reverse();
+            }
+            // Speed up by averaging `pitch` frames into one (also smooths a little).
+            let mut y = 0.0;
+            for (i, o) in out.iter_mut().enumerate() {
+                let a = (i as f32 * pitch) as usize;
+                let b = (((i + 1) as f32 * pitch) as usize).clamp(a + 1, len);
+                let x = src[a.min(len - 1)..b].iter().sum::<f32>() / (b - a.min(len - 1)) as f32;
+                y += self.lowpass * (x - y);
+                *o = y * gain;
+            }
+            for i in 0..GRAIN_FADE {
+                let f = i as f32 / GRAIN_FADE as f32;
+                out[i] *= f;
+                out[GRAIN - 1 - i] *= f;
+            }
+        }
+    }
+}
+
 pub struct Block {
     pub generation: u32,
     pub start: u64,
@@ -121,10 +195,13 @@ impl TrackReader {
 pub fn reader_thread(
     shared: Arc<Shared>,
     mut queues: Vec<rtrb::Producer<Block>>,
+    mut grains: rtrb::Producer<Grain>,
     session: SessionSlot,
     audio_dir: PathBuf,
+    sample_rate: u32,
 ) {
     let mut reader = TrackReader::new(&audio_dir);
+    let mut maker = GrainMaker::new(sample_rate);
     let mut generation = [u32::MAX; NUM_TRACKS];
     let mut pos = [0u64; NUM_TRACKS];
     let mut pushed = [0u32; NUM_TRACKS];
@@ -133,6 +210,15 @@ pub fn reader_thread(
         let current = session.lock().map(|s| Arc::clone(&s)).ok();
         let Some(current) = current else { break };
         let mut worked = false;
+
+        // Wind sound first: it is due within milliseconds.
+        let speed = f32::from_bits(shared.wind_speed.load(Ordering::Acquire));
+        if speed != 0.0 && grains.slots() > 0 {
+            let mut grain = Grain::silent();
+            maker.make(&mut reader, &current, shared.wind_pos.load(Ordering::Relaxed), speed, &mut grain);
+            let _ = grains.push(grain);
+            worked = true;
+        }
 
         for t in 0..NUM_TRACKS {
             let g = shared.req_gen[t].load(Ordering::Acquire);
@@ -307,5 +393,53 @@ mod pcm_tests {
         }
         assert_eq!(f32_to_24(1.5), 8_388_607);
         assert_eq!(f32_to_24(-1.5), -8_388_608);
+    }
+}
+
+#[cfg(test)]
+mod wind_tests {
+    use super::*;
+    use tape_core::Segment;
+
+    #[test]
+    fn wind_sound_is_the_tape_sped_up_quiet_and_in_direction() {
+        let dir = std::env::temp_dir().join(format!("tape-wind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // One second of constant 0.5 on track 2, from 1 s.
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(dir.join("t.wav"), spec).unwrap();
+        for _ in 0..48_000 {
+            w.write_sample(f32_to_24(0.5)).unwrap();
+        }
+        w.finalize().unwrap();
+        let mut session = Session::new(48_000);
+        session.add_segment(
+            1,
+            Segment { take: 1, file: "t.wav".into(), start: 48_000, offset: 0, length: 48_000, pass: 0 },
+        );
+        let mut reader = TrackReader::new(&dir);
+        let mut maker = GrainMaker::new(48_000);
+        let mut grain = Grain::silent();
+
+        // Forward from 1 s: track 2 sounds, quietly (−10 dB of 0.5 ≈ 0.158).
+        maker.make(&mut reader, &session, 48_000, 6.0, &mut grain);
+        let mid = grain.data[1][GRAIN / 2];
+        assert!((mid - 0.158).abs() < 0.01, "{mid}");
+        assert!(grain.data[0].iter().all(|&x| x == 0.0), "empty tracks stay silent");
+        assert_eq!(grain.data[1][0], 0.0, "grains fade in");
+
+        // Rewinding from 1 s hears the tape before it: nothing there.
+        maker.make(&mut reader, &session, 48_000, -6.0, &mut grain);
+        assert!(grain.data[1].iter().all(|&x| x == 0.0));
+        // Rewinding from 2 s hears the take.
+        maker.make(&mut reader, &session, 96_000, -6.0, &mut grain);
+        assert!(grain.data[1][GRAIN / 2] > 0.14);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -11,6 +11,27 @@ const WIND_START: f64 = 2.0;
 const WIND_MAX: f64 = 30.0;
 const WIND_ACCEL_PER_SEC: f64 = 14.0;
 
+/// Locating (RTZ, locate points, L and R) winds to the spot like an
+/// autolocator, but quickly: this long for a long distance, shorter for a short
+/// one, and an instant jump for a hop below `LOCATE_JUMP_SECS` of tape.
+const LOCATE_MAX_SECS: f64 = 1.0;
+const LOCATE_MIN_SECS: f64 = 0.3;
+const LOCATE_JUMP_SECS: f64 = 0.05;
+/// The locate takes 1/this of the distance (in seconds of tape), within the limits.
+const LOCATE_SPEEDUP: f64 = 20.0;
+
+/// A locate in progress: the tape winds from `from` to `to`, speeding up and
+/// slowing down, over `frames` frames of real time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shuttle {
+    from: u64,
+    to: u64,
+    frames: u64,
+    elapsed: u64,
+    /// Playing again on arrival, or stopped.
+    resume: TransportState,
+}
+
 #[derive(Debug, Clone)]
 pub struct Deck {
     pub state: TransportState,
@@ -18,12 +39,14 @@ pub struct Deck {
     pub tracks: [TrackState; NUM_TRACKS],
     pub master_db: f32,
     pub monitor: MonitorMode,
+    pub tape: TapeMode,
     pub locates: [Option<u64>; NUM_LOCATES],
     /// Where the tape last started rolling (play or record from a stop, or a
     /// locate while playing). Stop returns here.
     pub play_start: Option<u64>,
     sample_rate: u32,
     wind_elapsed: u64,
+    shuttle: Option<Shuttle>,
     jumped: bool,
 }
 
@@ -39,10 +62,12 @@ impl Deck {
             tracks,
             master_db: 0.0,
             monitor: MonitorMode::Auto,
+            tape: TapeMode::default(),
             locates: [None; NUM_LOCATES],
             play_start: None,
             sample_rate,
             wind_elapsed: 0,
+            shuttle: None,
             jumped: true,
         }
     }
@@ -61,12 +86,16 @@ impl Deck {
         use TransportState::*;
         match *cmd {
             Command::Play => {
+                self.shuttle = None;
                 if !self.state.wants_roll() {
                     self.play_start = Some(self.position);
                 }
                 self.state = Playing;
             }
-            Command::Stop => self.state = Stopped,
+            Command::Stop => {
+                self.shuttle = None;
+                self.state = Stopped;
+            }
             Command::Record => match self.state {
                 Stopped | Playing if self.any_armed() => {
                     if self.state == Stopped {
@@ -122,6 +151,7 @@ impl Deck {
             }
             Command::SetMasterVolume(db) => self.master_db = clamp_db(db),
             Command::SetMonitor(mode) => self.monitor = mode,
+            Command::SetTape(mode) => self.tape = mode,
             Command::UndoLastTake
             | Command::CheckLevels
             | Command::Export(_)
@@ -137,7 +167,8 @@ impl Deck {
     }
 
     fn start_wind(&mut self, dir: TransportState) {
-        if self.state != dir {
+        // A key press takes over from a locate in progress.
+        if self.state != dir || self.shuttle.take().is_some() {
             self.state = dir;
             self.wind_elapsed = 0;
             self.jumped = true;
@@ -145,14 +176,36 @@ impl Deck {
     }
 
     /// Jump to a position. Playing keeps playing from there; anything else stops.
+    /// Go to a position: wind there quickly (see `LOCATE_MAX_SECS`). Playing
+    /// plays on from there; anything else stops there.
     fn locate(&mut self, pos: u64) {
-        self.position = pos.min(max_position(self.sample_rate));
-        if self.state == TransportState::Playing {
-            self.play_start = Some(self.position);
-        } else {
-            self.state = TransportState::Stopped;
+        let pos = pos.min(max_position(self.sample_rate));
+        // A locate during a locate keeps the plan for after it.
+        let resume = match self.shuttle.take() {
+            Some(s) => s.resume,
+            None if self.state == TransportState::Playing => TransportState::Playing,
+            None => TransportState::Stopped,
+        };
+        if resume == TransportState::Playing {
+            self.play_start = Some(pos);
         }
         self.jumped = true;
+        let rate = self.sample_rate as f64;
+        let secs = pos.abs_diff(self.position) as f64 / rate;
+        if secs < LOCATE_JUMP_SECS {
+            self.position = pos;
+            self.state = resume;
+            return;
+        }
+        let duration = (secs / LOCATE_SPEEDUP).clamp(LOCATE_MIN_SECS, LOCATE_MAX_SECS);
+        self.shuttle =
+            Some(Shuttle { from: self.position, to: pos, frames: (duration * rate) as u64, elapsed: 0, resume });
+        self.state = if pos < self.position { TransportState::Rewinding } else { TransportState::FastForwarding };
+    }
+
+    /// True while a locate is winding the tape.
+    pub fn locating(&self) -> bool {
+        self.shuttle.is_some()
     }
 
     /// True once after the position jumped (locate, wind). The host then re-cues
@@ -163,6 +216,20 @@ impl Deck {
 
     /// Move the tape while winding. Call once per audio block of `frames`.
     pub fn wind(&mut self, frames: u32) {
+        if let Some(s) = &mut self.shuttle {
+            s.elapsed += frames as u64;
+            let t = (s.elapsed as f64 / s.frames.max(1) as f64).min(1.0);
+            // Ease in and out, like reels speeding up and braking.
+            let eased = t * t * (3.0 - 2.0 * t);
+            self.position = (s.from as f64 + (s.to as f64 - s.from as f64) * eased).round() as u64;
+            if t >= 1.0 {
+                self.position = s.to;
+                self.state = s.resume;
+                self.shuttle = None;
+                self.jumped = true;
+            }
+            return;
+        }
         let secs = self.wind_elapsed as f64 / self.sample_rate as f64;
         let speed = (WIND_START + secs * WIND_ACCEL_PER_SEC).min(WIND_MAX);
         let delta = (frames as f64 * speed) as u64;
@@ -226,8 +293,10 @@ impl Deck {
             tracks,
             master_db: self.master_db,
             monitor: self.monitor,
+            tape: self.tape,
             locates: self.locates,
             play_start: self.play_start,
+            locate_to: self.shuttle.map(|s| (s.to, s.resume == TransportState::Stopped)),
         }
     }
 }
@@ -305,20 +374,72 @@ mod tests {
         assert!(d.position - first > first);
     }
 
+    /// Run a locate to the end, as the audio callback would.
+    fn settle(d: &mut Deck) {
+        while d.state.is_winding() {
+            d.wind(512);
+        }
+    }
+
     #[test]
     fn locate_keeps_playing_but_stops_recording() {
         let mut d = deck();
         d.handle(&Command::Play);
         d.position = 1000;
         d.handle(&Command::StoreLocate(1));
-        d.position = 5000;
+        d.position = 500_000;
         d.handle(&Command::RecallLocate(1));
+        settle(&mut d);
         assert_eq!((d.position, d.state), (1000, Playing));
 
         d.handle(&Command::SetArm { track: 0, armed: true });
         d.handle(&Command::Record);
         d.handle(&Command::ReturnToZero);
+        settle(&mut d);
         assert_eq!((d.position, d.state), (0, Stopped));
+    }
+
+    #[test]
+    fn locating_winds_there_within_a_second() {
+        let mut d = deck();
+        d.position = 48_000 * 180; // 3 minutes in
+        d.handle(&Command::ReturnToZero);
+        assert_eq!(d.state, Rewinding, "it winds, with the REW key lit");
+        let mut frames = 0;
+        let mut last = d.position;
+        while d.state.is_winding() {
+            d.wind(512);
+            frames += 512;
+            assert!(d.position <= last, "only backwards");
+            last = d.position;
+        }
+        assert_eq!((d.position, d.state), (0, Stopped));
+        assert!((48_000..48_000 + 512).contains(&frames), "one second for a long way: {frames}");
+
+        // Short hops are quicker; tiny ones jump.
+        d.handle(&Command::Locate(48_000 * 2));
+        assert_eq!(d.state, FastForwarding);
+        let mut frames = 0;
+        while d.state.is_winding() {
+            d.wind(512);
+            frames += 512;
+        }
+        assert!(frames <= 48_000 * 3 / 10 + 512, "{frames}");
+        d.handle(&Command::Locate(48_000 * 2 + 100));
+        assert_eq!((d.position, d.state), (48_000 * 2 + 100, Stopped));
+    }
+
+    #[test]
+    fn keys_take_over_from_a_locate() {
+        let mut d = deck();
+        d.position = 48_000 * 60;
+        d.handle(&Command::ReturnToZero);
+        d.wind(4800);
+        d.handle(&Command::Stop);
+        assert!(d.position > 0 && d.state == Stopped, "stop halts it where it is");
+        d.handle(&Command::Locate(48_000 * 120));
+        d.handle(&Command::FastForward);
+        assert!(!d.locating(), "a wind key turns it into a normal wind");
     }
 
     #[test]

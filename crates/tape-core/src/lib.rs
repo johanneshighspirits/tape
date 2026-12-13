@@ -9,15 +9,18 @@
 //! - [`session`]: the song model (tracks made of recorded segments).
 //! - [`time`]: tape counter formatting.
 //! - [`level`]: gain advice from a level check.
+//! - [`tape`]: tape saturation on playback.
 
 pub mod deck;
 pub mod level;
 pub mod mixer;
 pub mod protocol;
 pub mod session;
+pub mod tape;
 pub mod time;
 
 pub use deck::Deck;
 pub use mixer::Mixer;
 pub use protocol::*;
 pub use session::{Piece, Segment, Session};
+pub use tape::Tape;

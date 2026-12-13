@@ -8,10 +8,10 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use tape_core::{Command, Deck, Mixer, NUM_TRACKS, Snapshot};
+use tape_core::{Command, Deck, Mixer, NUM_TRACKS, Snapshot, Tape};
 
 use crate::ca::{AudioBuffer, AudioBufferList, AudioUnit, AudioUnitRender, OSStatus};
-use crate::disk::{Block, REC_CHUNK, RecMsg};
+use crate::disk::{Block, GRAIN, Grain, REC_CHUNK, RecMsg};
 use crate::shared::Shared;
 
 /// Largest block Core Audio may ask for in one callback.
@@ -20,6 +20,8 @@ pub const MAX_FRAMES: usize = 4096;
 pub struct Rt {
     pub deck: Deck,
     mixer: Mixer,
+    /// Tape saturation per track, on playback.
+    tapes: [Tape; NUM_TRACKS],
     pub unit: AudioUnit,
     in_channels: usize,
     in_bufs: Vec<Vec<f32>>,
@@ -30,6 +32,9 @@ pub struct Rt {
     /// Stands in for the right channel on a mono output device.
     spare_out: Vec<f32>,
     play_queues: Vec<rtrb::Consumer<Block>>,
+    /// Wind sound from the reader, and how far into the front grain we are.
+    grains: rtrb::Consumer<Grain>,
+    grain_at: usize,
     generation: [u32; NUM_TRACKS],
     pending_refresh: [bool; NUM_TRACKS],
     needs_cue: bool,
@@ -48,15 +53,18 @@ impl Rt {
         deck: Deck,
         in_channels: usize,
         play_queues: Vec<rtrb::Consumer<Block>>,
+        grains: rtrb::Consumer<Grain>,
         commands: rtrb::Consumer<Command>,
         rec_queue: rtrb::Producer<RecMsg>,
         snapshots: triple_buffer::Input<Snapshot>,
         shared: Arc<Shared>,
     ) -> Self {
         let list_bytes = 8 + in_channels.max(1) * std::mem::size_of::<AudioBuffer>();
+        let rate = deck.sample_rate();
         Self {
             deck,
             mixer: Mixer::new(),
+            tapes: std::array::from_fn(|_| Tape::new(rate)),
             unit: ptr::null_mut(),
             in_channels,
             in_bufs: (0..in_channels).map(|_| vec![0.0; MAX_FRAMES]).collect(),
@@ -65,6 +73,8 @@ impl Rt {
             silence: vec![0.0; MAX_FRAMES],
             spare_out: vec![0.0; MAX_FRAMES],
             play_queues,
+            grains,
+            grain_at: 0,
             generation: [0; NUM_TRACKS],
             pending_refresh: [false; NUM_TRACKS],
             needs_cue: false,
@@ -149,6 +159,35 @@ impl Rt {
                 let _ = queue.pop();
             }
         }
+    }
+
+    /// Fill the playback buffers with wind sound (silence if none is ready).
+    fn pull_wind(&mut self, n: usize) {
+        let mut done = 0;
+        while done < n {
+            let Ok(grain) = self.grains.peek() else {
+                for buf in &mut self.play_bufs {
+                    buf[done..n].fill(0.0);
+                }
+                return;
+            };
+            let k = (GRAIN - self.grain_at).min(n - done);
+            for (buf, data) in self.play_bufs.iter_mut().zip(&grain.data) {
+                buf[done..done + k].copy_from_slice(&data[self.grain_at..self.grain_at + k]);
+            }
+            done += k;
+            self.grain_at += k;
+            if self.grain_at == GRAIN {
+                let _ = self.grains.pop();
+                self.grain_at = 0;
+            }
+        }
+    }
+
+    /// Throw away wind sound left over from the last wind.
+    fn drop_wind(&mut self) {
+        while self.grains.pop().is_ok() {}
+        self.grain_at = 0;
     }
 
     /// Drop queued blocks from an old cue so the reader has room for the new one.
@@ -260,12 +299,21 @@ impl Rt {
         let rolling = state.wants_roll() && (self.was_rolling || self.all_ready());
         self.was_rolling = rolling;
 
-        // 3. Playback.
-        for t in 0..NUM_TRACKS {
-            if rolling {
-                self.pull_playback(t, n);
-            } else {
-                self.play_bufs[t][..n].fill(0.0);
+        // 3. Playback; while winding, the wind sound instead.
+        if state.is_winding() {
+            self.pull_wind(n);
+        } else {
+            self.drop_wind();
+            for t in 0..NUM_TRACKS {
+                if rolling {
+                    self.pull_playback(t, n);
+                    // Through the tape, before the fader: how hard a take hit
+                    // the tape depends on its recorded level, not the mix.
+                    self.tapes[t].process(self.deck.tape, &mut self.play_bufs[t][..n]);
+                } else {
+                    self.play_bufs[t][..n].fill(0.0);
+                    self.tapes[t].reset();
+                }
             }
         }
 
@@ -310,8 +358,15 @@ impl Rt {
 
         // 6. Move the tape.
         if state.is_winding() {
+            let before = self.deck.position;
             self.deck.wind(frames);
-        } else if rolling {
+            let speed = (self.deck.position as f64 - before as f64) / frames.max(1) as f64;
+            self.shared.wind_pos.store(self.deck.position, Ordering::Relaxed);
+            self.shared.wind_speed.store((speed as f32).to_bits(), Ordering::Release);
+        } else {
+            self.shared.wind_speed.store(0, Ordering::Release);
+        }
+        if rolling && !state.is_winding() {
             self.deck.advance(frames);
         }
 

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
+use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TapeMode, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
 /// Column index of the master strip.
@@ -114,6 +114,11 @@ pub struct App {
     pub focus: Focus,
     pub prefix: Option<Prefix>,
     pub help: bool,
+    /// The track info panel is open (enter): where the tracks have audio.
+    pub track_info: bool,
+    /// Per track: where it has audio and how many takes it holds. Filled by
+    /// the main loop while the track info panel is open.
+    pub audio: [(Vec<(u64, u64)>, usize); NUM_TRACKS],
     pub status: Option<(Notice, Instant)>,
     /// Displayed meter levels (linear), with fall-back. Inputs are per track
     /// and only move for armed tracks.
@@ -146,6 +151,8 @@ impl App {
             focus: Focus::Transport,
             prefix: None,
             help: false,
+            track_info: false,
+            audio: Default::default(),
             status: None,
             input_levels: [0.0; NUM_TRACKS],
             track_levels: [0.0; NUM_TRACKS],
@@ -240,6 +247,27 @@ impl App {
         if self.help {
             self.help = false;
             return cmds;
+        }
+        // The track info panel: ↑ ↓ choose the track, enter / esc / q close it.
+        // Every other key works as usual underneath.
+        if self.track_info {
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {
+                    self.track_info = false;
+                    return cmds;
+                }
+                KeyCode::Up | KeyCode::Down if !shift => {
+                    let last = NUM_TRACKS - 1;
+                    self.selected = match (key.code, self.selected) {
+                        (KeyCode::Up, 0) | (KeyCode::Up, MASTER) => last,
+                        (KeyCode::Up, t) => t - 1,
+                        (_, t) if t >= last => 0,
+                        (_, t) => t + 1,
+                    };
+                    return cmds;
+                }
+                _ => {}
+            }
         }
         if let Some(prefix) = self.prefix.take() {
             if prefix == Prefix::Export {
@@ -372,6 +400,16 @@ impl App {
             }
             KeyCode::Char('g') => cmds.push(Command::CheckLevels),
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
+            KeyCode::Char('t') => {
+                let mode = snap.tape.next();
+                cmds.push(Command::SetTape(mode));
+                self.info(match mode {
+                    TapeMode::Off => "Tape off: the tracks play clean",
+                    TapeMode::Light => "Tape light: a touch of warmth",
+                    TapeMode::Hot => "Tape hot: more glue and warmth, still subtle",
+                    TapeMode::Distorted => "Tape distorted: driven hard, audible saturation and squash",
+                });
+            }
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
             // L and R: set at the current position, or clear when already there.
@@ -385,6 +423,13 @@ impl App {
             }
             KeyCode::Char('?') | KeyCode::Char('h') => self.help = true,
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Enter => {
+                // The panel is about tracks: from master, start at track 1.
+                if self.selected == MASTER {
+                    self.selected = 0;
+                }
+                self.track_info = true;
+            }
             KeyCode::Esc => {}
             _ => {}
         }
@@ -399,6 +444,14 @@ impl App {
             TransportKey::Rewind => cmds.push(Command::Rewind),
             TransportKey::Play => cmds.push(Command::Play),
             TransportKey::Stop => {
+                // During a locate that ends stopped, the stop key goes on from
+                // where the tape is heading: quick presses step down the chain.
+                let mut snap = *snap;
+                if let Some((to, true)) = snap.locate_to {
+                    snap.position = to;
+                    snap.transport = TransportState::Stopped;
+                }
+                let snap = &snap;
                 if snap.transport != TransportState::Stopped {
                     cmds.push(Command::Stop);
                 } else if let Some(to) = StopReturn::next(snap, self.song.l()) {

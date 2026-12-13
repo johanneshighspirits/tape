@@ -62,6 +62,40 @@ impl MonitorMode {
     }
 }
 
+/// How hard the tracks hit the (simulated) tape: saturation, soft highs and
+/// a little compression, set for the whole song. See `tape.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TapeMode {
+    /// Clean: the recorded files as they are.
+    Off,
+    /// A touch of tape: warmth and gentle peak rounding at normal levels.
+    #[default]
+    Light,
+    /// Tape run hot: more glue and warmth, still subtle.
+    Hot,
+    /// Driven hard: audible saturation and squash.
+    Distorted,
+}
+
+impl TapeMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Light,
+            Self::Light => Self::Hot,
+            Self::Hot => Self::Distorted,
+            Self::Distorted => Self::Off,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Light => "light",
+            Self::Hot => "hot",
+            Self::Distorted => "distorted",
+        }
+    }
+}
+
 /// What an export writes. Every export covers the song from L to R.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExportKind {
@@ -117,6 +151,7 @@ pub enum Command {
     },
     SetMasterVolume(f32),
     SetMonitor(MonitorMode),
+    SetTape(TapeMode),
 
     // Project.
     /// Remove the last pass: the takes recorded in the last go, on every track.
@@ -169,9 +204,12 @@ pub struct Snapshot {
     pub tracks: [TrackState; NUM_TRACKS],
     pub master_db: f32,
     pub monitor: MonitorMode,
+    pub tape: TapeMode,
     pub locates: [Option<u64>; NUM_LOCATES],
     /// Where the tape last started rolling; the stop key returns here.
     pub play_start: Option<u64>,
+    /// During a locate: where the tape is winding to, and whether it stops there.
+    pub locate_to: Option<(u64, bool)>,
 }
 
 impl Snapshot {

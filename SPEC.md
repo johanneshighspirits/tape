@@ -19,6 +19,12 @@ Status: draft. Open decisions are listed at the end.
   press fast forward and it winds until you press stop or another transport key.
   The stop key (`.`) stops; pressed again on a stopped tape it returns to where
   play last started, and once more to L (the song start).
+- **Track info (Enter).** Since there are no waveforms, a panel shows where the
+  tape has audio: one lane per track over the whole song (█ audio, · free) with
+  L, R, the locate points and the counter marked, then the selected track's regions (merged takes)
+  and whether the counter is on audio ("recording here replaces it") or free
+  tape (and until when). ↑ ↓ change track, Enter / Esc close; every other key
+  works with it open.
 - **Sections and a keys legend.** ↑ ↓ move focus between the counter, the mixer
   and the transport (focus starts on the transport); ← → choose a track in the
   mixer. A legend under the mixer always lists the focused section's keys. The
@@ -80,6 +86,19 @@ Status: draft. Open decisions are listed at the end.
 - Per track: volume, pan, mute, solo.
 - Master stereo bus with volume.
 - Constant-power pan law (−3 dB at center).
+- **Tape saturation** for the whole song, `t` cycles off → light → hot →
+  distorted (saved in
+  the song; new and older songs start on light). Each track's playback goes
+  through it before the fader, so how hard a take hits the tape depends on its
+  recorded level, as on a real machine; the files stay clean. The model
+  (tape-core `tape.rs`): record pre-emphasis (high shelf above 3 kHz), a soft
+  asymmetric curve at 2× oversampling, play de-emphasis, a head bump near
+  65 Hz, a slight high roll-off, a DC blocker. Quiet material passes at unity.
+  Light and hot are meant to be subtle: at the level check's −10 dBFS target
+  light squashes about 0.3 dB, hot 0.6 dB and distorted 1.6 dB (at −6 dBFS:
+  0.7, 1.4 and 3.4 dB), loud highs more. No noise, wow or flutter. Exports go
+  through it too (tracks for a DAW included). It costs about 3% of one core for
+  8 tracks and delays playback by 15 frames (0.3 ms) while on.
 - Smoothed parameter changes (no zipper noise).
 
 - Each track can have a **name** of up to 7 characters (such as "El.Bass"), shown
@@ -99,7 +118,19 @@ Status: draft. Open decisions are listed at the end.
   is where the last audio ends. L must be before R. `l <` and `l >` go to them.
   Both are saved in the song and shown in the counter box (dimmed when automatic).
 - Wind (rewind / fast forward) accelerates like a tape transport: it starts slow
-  and speeds up to about 30× while held latched. No audio while winding.
+  and speeds up to about 30× while held latched.
+- **Wind sound.** While winding you hear the tape go by, as with the heads
+  against the tape on a studio machine: the music around the moving position,
+  sped up (higher pitch the faster it goes), muffled and about 10 dB down,
+  through the faders, mutes and pan. The reader thread makes short grains of it
+  ahead of the audio thread; tracks without audio there stay silent.
+- **Locating winds there, quickly.** Return to zero, locate points, L and R and
+  the stop key's returns wind to the spot instead of jumping: the counter runs,
+  REW or FF lights, the wind sound plays, and the tape speeds up and brakes. It
+  takes a twentieth of the distance, between 0.3 s and 1 s; hops under 50 ms
+  just jump. Playing plays on after it. Stop halts it where it is, a wind key
+  turns it into a normal wind, and the stop key during a locate steps on to the
+  next return (play start, then L).
 - When play starts after a jump, the transport waits a moment until the tracks are
   cued (like a capstan spinning up) before the counter starts moving.
 

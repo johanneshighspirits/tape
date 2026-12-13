@@ -2,8 +2,11 @@
 //!
 //! - a mixdown of the master bus to a stereo WAV, optionally also a 320 kbps MP3,
 //!   using the same mixer as the audio thread with the current fader settings;
-//! - the tracks for a DAW: one mono WAV per track, unprocessed, all the same
-//!   length, with silence where nothing is recorded.
+//! - the tracks for a DAW: one mono WAV per track, without fader or pan, all the
+//!   same length, with silence where nothing is recorded.
+//!
+//! Both go through the song's tape setting, as playback does, so an export
+//! sounds like what you hear.
 //!
 //! Tracks are read straight from disk on the export's own thread.
 
@@ -15,11 +18,50 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
-use tape_core::{ExportKind, Mixer, NUM_TRACKS, Session, Snapshot};
+use tape_core::{ExportKind, Mixer, NUM_TRACKS, Session, Snapshot, Tape, TapeMode};
 
 use crate::disk::TrackReader;
 
 const CHUNK: usize = 4096;
+/// Audio run through the tape before an export starts, so its filters have
+/// settled by the first frame.
+const TAPE_PRIME: u64 = 4800;
+
+/// Track audio as playback hears it: read from disk and through the tape,
+/// lined up with the counter (the tape's oversampling delay is read ahead).
+struct TapeReader {
+    reader: TrackReader,
+    tapes: Vec<Tape>,
+    mode: TapeMode,
+    primed: [bool; NUM_TRACKS],
+}
+
+impl TapeReader {
+    fn new(audio_dir: &Path, session: &Session, mode: TapeMode) -> Self {
+        TapeReader {
+            reader: TrackReader::new(audio_dir),
+            tapes: (0..NUM_TRACKS).map(|_| Tape::new(session.sample_rate)).collect(),
+            mode,
+            primed: [false; NUM_TRACKS],
+        }
+    }
+
+    fn read(&mut self, session: &Session, t: usize, pos: u64, out: &mut [f32]) {
+        if self.mode == TapeMode::Off {
+            self.reader.read(session, t, pos, out);
+            return;
+        }
+        let ahead = pos + Tape::LATENCY as u64;
+        if !std::mem::replace(&mut self.primed[t], true) {
+            let from = ahead.saturating_sub(TAPE_PRIME);
+            let mut pre = vec![0.0; (ahead - from) as usize];
+            self.reader.read(session, t, from, &mut pre);
+            self.tapes[t].process(self.mode, &mut pre);
+        }
+        self.reader.read(session, t, ahead, out);
+        self.tapes[t].process(self.mode, out);
+    }
+}
 
 pub struct BounceJob {
     pub kind: ExportKind,
@@ -130,7 +172,7 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
         ExportKind::MixAndMp3 => Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?),
         _ => None,
     };
-    let mut reader = TrackReader::new(&spec.audio_dir);
+    let mut reader = TapeReader::new(&spec.audio_dir, &spec.session, spec.snap.tape);
     let mut mixer = Mixer::new();
     let mut tracks = vec![vec![0.0f32; CHUNK]; NUM_TRACKS];
     let (mut l, mut r) = (vec![0.0f32; CHUNK], vec![0.0f32; CHUNK]);
@@ -184,7 +226,7 @@ fn render_tracks(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -
         let w = hound::WavWriter::create(&path, wav_spec(1, spec.session.sample_rate)).map_err(|e| e.to_string())?;
         writers.push((t, w));
     }
-    let mut reader = TrackReader::new(&spec.audio_dir);
+    let mut reader = TapeReader::new(&spec.audio_dir, &spec.session, spec.snap.tape);
     let mut buf = vec![0.0f32; CHUNK];
     let result = for_each_chunk(&spec.range, progress, cancel, |pos, n| {
         for (t, w) in writers.iter_mut() {
@@ -291,10 +333,13 @@ mod tests {
         session.song_start = Some(24_000);
         session.song_end = Some(120_000);
         let session = Arc::new(session);
+        let mut clean = Deck::new(48_000);
+        clean.tape = TapeMode::Off;
+        let clean = clean.snapshot(false, [false; NUM_TRACKS]);
         let spec = |kind, out: PathBuf| ExportSpec {
             kind,
             session: session.clone(),
-            snap: Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]),
+            snap: clean,
             audio_dir: audio.clone(),
             range: session.song_range(),
             out,
@@ -319,6 +364,18 @@ mod tests {
         let r = hound::WavReader::open(dir.join("mixdown/mixdown-001.wav")).unwrap();
         assert_eq!((r.spec().channels, r.duration()), (2, 96_000));
         assert!(std::fs::metadata(dir.join("mixdown/mixdown-001.mp3")).unwrap().len() > 50_000);
+
+        // With tape on, the take is shaped but stays where it was on the counter.
+        let mut taped = spec(ExportKind::Tracks, dir.join("tracks/tracks-002"));
+        taped.snap.tape = TapeMode::Light;
+        render_tracks(&taped, &p, &c).unwrap();
+        let mut r = hound::WavReader::open(dir.join("tracks/tracks-002/02 El.Bass.wav")).unwrap();
+        let taped: Vec<i32> = r.samples::<i32>().map(Result::unwrap).collect();
+        assert_eq!(taped.len(), 96_000);
+        assert!(taped[..23_980].iter().all(|&s| s == 0), "nothing before the take");
+        let onset = taped.iter().position(|&s| s > to_24(0.25)).unwrap();
+        assert!((24_000..24_004).contains(&onset), "the take starts on time: {onset}");
+        assert_ne!(taped, samples, "and it went through the tape");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

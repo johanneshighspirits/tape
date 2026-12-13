@@ -19,6 +19,12 @@ pub struct Shared {
     /// Input peaks of armed tracks for a level check; only the check resets them.
     pub check_peak: [AtomicU32; NUM_TRACKS],
 
+    /// While the tape winds, the audio thread publishes where it is and how
+    /// fast (tape frames per real frame, negative backwards; 0 when not winding)
+    /// so the reader can make the wind sound.
+    pub wind_pos: AtomicU64,
+    pub wind_speed: AtomicU32,
+
     /// Problems worth showing to the user.
     pub play_underruns: AtomicU32,
     pub rec_overruns: AtomicU32,
@@ -38,6 +44,8 @@ impl Shared {
             track_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
             master_peak: [const { AtomicU32::new(0) }; 2],
             check_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
+            wind_pos: AtomicU64::new(0),
+            wind_speed: AtomicU32::new(0),
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
             missing_files: AtomicU32::new(0),

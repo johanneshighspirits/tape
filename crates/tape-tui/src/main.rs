@@ -261,6 +261,9 @@ fn ui_loop(
         app.checking = engine.level_check_remaining();
         let (start, end) = engine.song_marks();
         app.song = app::SongView { length: ui::song_length(&snap, engine.song_length()), start, end };
+        if app.track_info {
+            app.audio = std::array::from_fn(|t| engine.track_audio(t));
+        }
         terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
 
         if event::poll(frame_time).map_err(|e| e.to_string())? {
