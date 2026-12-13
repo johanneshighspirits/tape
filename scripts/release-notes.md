@@ -1,3 +1,9 @@
+## What's new in 0.4.0
+
+- **Fine level and pan with ⇧⌥.** In the mixer ⇧⌥↑ ⇧⌥↓ change the level by 0.1 dB and ⇧⌥← ⇧⌥→ the pan by 1, beside ⇧↑ ⇧↓ (1 dB) and ⇧← ⇧→ (10). PgUp/PgDn and `c` (center pan) are gone; `+` and `-` still trim the level by 0.1 dB.
+- **The keys legend is grouped by what the keys do**, a column each: playing, recording and the song on the transport; the track, level and pan, and routing in the mixer; moving, locating and the rest on the counter. The help screen (`?`) has a LOCATE section of its own.
+- **Shared songs show their name** in the browser tab, on the lock screen and in link previews, before the password (the share server update is already live).
+
 ## What's new in 0.3.1
 
 - **Works with the updated share server**, which now limits storage so it stays within the free tier (100 MB a mix, 9 GB in all) and refuses strangers before they cost anything. Tape 0.3.0 can't share to it: update.
