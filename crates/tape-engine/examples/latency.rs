@@ -9,6 +9,10 @@ fn main() {
     let (inp, out) = (default_input().unwrap(), default_output().unwrap());
     let (a, b) = (device_info(inp).unwrap(), device_info(out).unwrap());
     let agg = create_aggregate(&a, &b).unwrap();
-    println!("aggregate in {}  out {}", direction_latency(agg, kAudioObjectPropertyScopeInput), direction_latency(agg, kAudioObjectPropertyScopeOutput));
+    println!(
+        "aggregate in {}  out {}",
+        direction_latency(agg, kAudioObjectPropertyScopeInput),
+        direction_latency(agg, kAudioObjectPropertyScopeOutput)
+    );
     destroy_aggregate(agg);
 }

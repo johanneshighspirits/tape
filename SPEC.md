@@ -13,9 +13,18 @@ Status: draft. Open decisions are listed at the end.
   on the audio thread. Disk streaming runs on its own threads, connected by
   lock-free ring buffers.
 - **Minimal display.** Tape counter, transport state, track status, and an input
-  level meter for the armed track only (to avoid clipped takes).
+  level meter for each armed track only (to avoid clipped takes), one line
+  per armed track. The locate-point line only shows once a point is stored.
 - **Keyboard driven, latching transport.** Transport keys latch like a real deck:
   press fast forward and it winds until you press stop or another transport key.
+  The stop key (`.`) stops; pressed again on a stopped tape it returns to where
+  play last started, and once more to L (the song start).
+- **Sections and a keys legend.** ↑ ↓ move focus between the counter, the mixer
+  and the transport (focus starts on PLAY); ← → choose within one (a transport
+  key, a track), Enter presses the chosen transport key. A legend under the
+  mixer always lists the focused section's keys. Focus never disables a key:
+  every shortcut works anywhere, at any time (set L while recording, etc.).
+  Levels are on + / - (shift ↑ ↓ nudges 0.1 dB).
 - **Works with built-in audio and with external interfaces.** The built-in mic and
   output handle quick demos; the main target is a multichannel interface
   (for example a MOTU 8pre).
@@ -28,9 +37,19 @@ Status: draft. Open decisions are listed at the end.
 - Each track has an **arm** switch (safe / armed), as on a tape machine. An armed
   track records when the transport is in record. Its record lamp is off (`○`) when
   safe, blinks red (`●`) when armed, and is steady red while recording.
-- One track can be armed at a time in v1, while the other tracks play back.
-  (The engine must not hard-code this; the limit lives in the UI.)
-- **Input routing:** choose which interface input feeds the armed track.
+- **Multitrack recording:** arm switches are independent (checkboxes, not radio
+  buttons). Every armed track records at once, each from its own input, while
+  the others play back. Takes recorded in one go form a **pass**; undo removes
+  the whole pass. `A` disarms every track.
+- **Input routing:** choose which interface input feeds each track.
+- **Level check** (`g`): play for 5 seconds as hard as in a real take. Tape keeps
+  the loudest peak of each armed input and aims for peaks around −10 dBFS (good
+  between −16 and −6). When macOS exposes the input's gain (the built-in mic,
+  some interfaces), Tape sets it. Otherwise, or past the end of the gain range,
+  it says what to turn: "Decrease input 1 gain by 4.5 dB to avoid clipping".
+  A clipped input has an unknown true level, so the advice is to lower it at
+  least 6 dB and check again. Tape never scales recorded audio to fix the gain:
+  once the converter clips, no digital gain can repair it.
 - **Monitoring modes** (from tape machines' input/sync/repro):
   - *Auto:* the armed track monitors its input while recording or stopped, and
     playback otherwise.
@@ -40,7 +59,7 @@ Status: draft. Open decisions are listed at the end.
   latency so overdubs line up. Default comes from the device's reported latency;
   an optional loopback calibration measures it exactly.
 - **Undo the last take:** recording feels destructive, but the previous take is
-  kept so it can be restored.
+  kept so it can be restored. Undo removes every track recorded in the last pass.
 
 ### Audio files
 - **WAV, 24-bit integer PCM, mono, one file per take.** Lossless, readable by every

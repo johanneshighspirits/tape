@@ -118,11 +118,7 @@ fn list_devices() -> Result<(), String> {
 /// A bare name means a song in the songs folder; anything with a / is a path.
 fn resolve_song(arg: &Path, songs_dir: &Path) -> PathBuf {
     let text = arg.to_string_lossy();
-    if text.contains('/') || text == "." || text == ".." {
-        config::expand_tilde(&text)
-    } else {
-        songs_dir.join(arg)
-    }
+    if text.contains('/') || text == "." || text == ".." { config::expand_tilde(&text) } else { songs_dir.join(arg) }
 }
 
 fn run() -> Result<(), String> {
@@ -259,11 +255,10 @@ fn ui_loop(
         let meters = engine.meters();
         app.update_meters(&snap, &meters);
         let progress = engine.mixdown_progress();
+        app.checking = engine.level_check_remaining();
         let (start, end) = engine.song_marks();
         app.song = app::SongView { length: ui::song_length(&snap, engine.song_length()), start, end };
-        terminal
-            .draw(|f| ui::draw(f, &app, &snap, engine.info(), progress))
-            .map_err(|e| e.to_string())?;
+        terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
 
         if event::poll(frame_time).map_err(|e| e.to_string())? {
             // Handle everything that queued up during the frame.

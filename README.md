@@ -37,22 +37,33 @@ The songs folder and device and buffer choices are remembered in
 
 Press `?` in the app for all keys. The essentials:
 
+The screen has three sections: COUNTER, MIXER and TRANSPORT. ↑ / ↓ move
+between them (Tape starts on the PLAY key), ← / → choose a transport key or a
+track, and Enter presses the chosen transport key. Under the mixer a legend
+always shows the keys for the section you are in. Every key works whatever
+section has focus, so you can set L while recording.
+
 | key | does |
 |---|---|
+| ↑ ↓ | section: counter / mixer / transport |
+| ← → / Enter | choose a transport key or a track / press the chosen transport key |
 | space | play / stop |
 | r | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
+| . | stop; pressed again: back to where play started; again: to L |
 | b / f | rewind / fast forward (latching) |
 | 0 | return to zero |
-| 1–8, ← → | select track (→ past 8 selects master) |
-| a | arm track for recording (red lamp blinks) |
+| 1–8 | select track (and focus the mixer); in the mixer → past 8 selects master |
+| a | arm / disarm the track (red lamp blinks); arm several to record them together |
+| A | disarm all tracks |
+| g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
-| ↑ ↓ | level; z / x / c pan; m mute; s solo |
+| + / - | level ±1 dB (shift ↑ / ↓ ±0.1 dB, PgUp / PgDn ±6 dB); z / x / c pan (Z / X ±1%); m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
 | l 1–4 / L 1–4 | go to / store locate point |
 | < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
-| u | undo last take |
+| u | undo the last take (every track recorded in it) |
 | e w / e m / e t | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW |
 | q | back to the song list, or quit (everything is saved) |
 

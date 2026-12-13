@@ -27,8 +27,8 @@ pub const PLAY_QUEUE_BLOCKS: usize = 256;
 pub const PREFILL_BLOCKS: u32 = 12;
 /// Frames per recording message.
 pub const REC_CHUNK: usize = 256;
-/// Recording messages queued (about 20 s at 48 kHz).
-pub const REC_QUEUE: usize = 4096;
+/// Recording messages queued: about 10 s of all eight tracks at 48 kHz.
+pub const REC_QUEUE: usize = 16_384;
 
 pub struct Block {
     pub generation: u32,
@@ -39,9 +39,20 @@ pub struct Block {
 // Samples dominates on purpose: messages are fixed-size slots in a preallocated ring.
 #[allow(clippy::large_enum_variant)]
 pub enum RecMsg {
-    Start { track: u8, position: u64 },
-    Samples { track: u8, len: u16, data: [f32; REC_CHUNK] },
-    Stop { track: u8 },
+    /// `new_pass`: the first take of a new go; later starts join its pass.
+    Start {
+        track: u8,
+        position: u64,
+        new_pass: bool,
+    },
+    Samples {
+        track: u8,
+        len: u16,
+        data: [f32; REC_CHUNK],
+    },
+    Stop {
+        track: u8,
+    },
 }
 
 /// The session as the reader sees it. The control side swaps in a new `Arc`
@@ -166,6 +177,9 @@ pub struct TakeDone {
     pub frames: u64,
     /// Round-trip latency in effect for this take, in frames.
     pub latency: u64,
+    /// Takes recorded in one go share a pass (the first take's number).
+    #[serde(default)]
+    pub pass: u32,
 }
 
 /// Written next to a take while it is being recorded, so a crash can be recovered.
@@ -205,6 +219,7 @@ pub fn writer_thread(
         sample_format: hound::SampleFormat::Int,
     };
     let mut next_take = cfg.first_take;
+    let mut pass = cfg.first_take;
     let mut open: Vec<Option<OpenTake>> = (0..NUM_TRACKS).map(|_| None).collect();
 
     let finish = |t: OpenTake, done: &mpsc::Sender<Result<TakeDone, String>>| {
@@ -216,15 +231,26 @@ pub fn writer_thread(
 
     loop {
         match queue.pop() {
-            Ok(RecMsg::Start { track, position }) => {
+            Ok(RecMsg::Start { track, position, new_pass }) => {
                 let t = track as usize;
                 if let Some(prev) = open[t].take() {
                     finish(prev, &done);
                 }
                 let take = next_take;
                 next_take += 1;
+                if new_pass {
+                    pass = take;
+                }
                 let file = format!("take-{take:04}-t{}.wav", t + 1);
-                let info = TakeDone { take, track, file: file.clone(), start: position, frames: 0, latency: cfg.latency };
+                let info = TakeDone {
+                    take,
+                    track,
+                    file: file.clone(),
+                    start: position,
+                    frames: 0,
+                    latency: cfg.latency,
+                    pass,
+                };
                 if let Ok(json) = serde_json::to_vec_pretty(&info) {
                     let _ = std::fs::write(sidecar_path(&cfg.audio_dir, &file), json);
                 }

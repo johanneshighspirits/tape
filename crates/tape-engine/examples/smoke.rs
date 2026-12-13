@@ -30,8 +30,14 @@ fn main() {
     })
     .unwrap_or_else(|err| panic!("open failed: {err}"));
     let i = e.info().clone();
-    println!("opened: {} Hz, buf {}, in {} ch, latency {} frames ({:.1} ms)",
-        i.sample_rate, i.buffer_frames, i.input_channels, i.latency_frames, i.latency_ms());
+    println!(
+        "opened: {} Hz, buf {}, in {} ch, latency {} frames ({:.1} ms)",
+        i.sample_rate,
+        i.buffer_frames,
+        i.input_channels,
+        i.latency_frames,
+        i.latency_ms()
+    );
 
     // Mute everything so the test is silent on the speakers.
     e.send(Command::SetMasterVolume(-60.0));
@@ -39,7 +45,10 @@ fn main() {
     e.send(Command::Record);
     wait(&mut e, 2.0);
     let s = e.snapshot();
-    println!("recording: transport={:?} rolling={} pos={} rec_t3={}", s.transport, s.rolling, s.position, s.tracks[2].recording);
+    println!(
+        "recording: transport={:?} rolling={} pos={} rec_t3={}",
+        s.transport, s.rolling, s.position, s.tracks[2].recording
+    );
     assert_eq!(s.transport, TransportState::Recording);
     assert!(s.rolling && s.tracks[2].recording);
     e.send(Command::Stop);

@@ -8,8 +8,10 @@
 //! - [`mixer`]: the summing DSP.
 //! - [`session`]: the song model (tracks made of recorded segments).
 //! - [`time`]: tape counter formatting.
+//! - [`level`]: gain advice from a level check.
 
 pub mod deck;
+pub mod level;
 pub mod mixer;
 pub mod protocol;
 pub mod session;

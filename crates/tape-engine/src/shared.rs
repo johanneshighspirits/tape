@@ -16,6 +16,8 @@ pub struct Shared {
     pub input_peak: [AtomicU32; NUM_TRACKS],
     pub track_peak: [AtomicU32; NUM_TRACKS],
     pub master_peak: [AtomicU32; 2],
+    /// Input peaks of armed tracks for a level check; only the check resets them.
+    pub check_peak: [AtomicU32; NUM_TRACKS],
 
     /// Problems worth showing to the user.
     pub play_underruns: AtomicU32,
@@ -35,6 +37,7 @@ impl Shared {
             input_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
             track_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
             master_peak: [const { AtomicU32::new(0) }; 2],
+            check_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
             missing_files: AtomicU32::new(0),

@@ -45,6 +45,8 @@ pub const kAudioDevicePropertySafetyOffset: u32 = fourcc(b"saft");
 pub const kAudioDevicePropertyStreams: u32 = fourcc(b"stm#");
 pub const kAudioStreamPropertyLatency: u32 = fourcc(b"ltnc");
 pub const kAudioDevicePropertyTransportType: u32 = fourcc(b"tran");
+pub const kAudioDevicePropertyVolumeDecibels: u32 = fourcc(b"vold");
+pub const kAudioDevicePropertyVolumeRangeDecibels: u32 = fourcc(b"vdb#");
 pub const kAudioDeviceTransportTypeBluetooth: u32 = fourcc(b"blue");
 pub const kAudioDeviceTransportTypeBluetoothLE: u32 = fourcc(b"blea");
 pub const kAudioDeviceTransportTypeBuiltIn: u32 = fourcc(b"bltn");
@@ -161,19 +163,19 @@ unsafe extern "C" {
         size: u32,
         data: *const c_void,
     ) -> OSStatus;
-    fn AudioHardwareCreateAggregateDevice(
-        description: *const c_void,
-        out_device: *mut AudioObjectID,
+    fn AudioObjectHasProperty(id: AudioObjectID, addr: *const AudioObjectPropertyAddress) -> u8;
+    fn AudioObjectIsPropertySettable(
+        id: AudioObjectID,
+        addr: *const AudioObjectPropertyAddress,
+        out_settable: *mut u8,
     ) -> OSStatus;
+    fn AudioHardwareCreateAggregateDevice(description: *const c_void, out_device: *mut AudioObjectID) -> OSStatus;
     fn AudioHardwareDestroyAggregateDevice(device: AudioObjectID) -> OSStatus;
 }
 
 #[link(name = "AudioToolbox", kind = "framework")]
 unsafe extern "C" {
-    fn AudioComponentFindNext(
-        component: AudioComponent,
-        desc: *const AudioComponentDescription,
-    ) -> AudioComponent;
+    fn AudioComponentFindNext(component: AudioComponent, desc: *const AudioComponentDescription) -> AudioComponent;
     fn AudioComponentInstanceNew(component: AudioComponent, out: *mut AudioUnit) -> OSStatus;
     fn AudioComponentInstanceDispose(unit: AudioUnit) -> OSStatus;
     fn AudioUnitSetProperty(
@@ -223,20 +225,15 @@ fn check(status: OSStatus, what: impl Into<String>) -> Result<(), CaError> {
 }
 
 fn addr(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: scope,
-        mElement: kAudioObjectPropertyElementMain,
-    }
+    AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain }
 }
 
 fn get<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> Result<T, CaError> {
     let a = addr(selector, scope);
     let mut value = T::default();
     let mut size = std::mem::size_of::<T>() as u32;
-    let status = unsafe {
-        AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, &mut value as *mut T as *mut c_void)
-    };
+    let status =
+        unsafe { AudioObjectGetPropertyData(id, &a, 0, ptr::null(), &mut size, &mut value as *mut T as *mut c_void) };
     check(status, format!("reading property '{}'", fourcc_str(selector)))?;
     Ok(value)
 }
@@ -453,6 +450,67 @@ pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<Audio
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(id)
+}
+
+/// A device's input gain that macOS lets us change, in dB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GainControl {
+    pub device: AudioObjectID,
+    /// 0 is the device's main control, n is channel n (1-based).
+    pub element: u32,
+    pub min_db: f32,
+    pub max_db: f32,
+}
+
+fn input_addr(selector: u32, element: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress { mSelector: selector, mScope: kAudioObjectPropertyScopeInput, mElement: element }
+}
+
+fn read_el<T: Copy + Default>(id: AudioObjectID, a: &AudioObjectPropertyAddress) -> Option<T> {
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>() as u32;
+    let status =
+        unsafe { AudioObjectGetPropertyData(id, a, 0, ptr::null(), &mut size, &mut value as *mut T as *mut c_void) };
+    (status == 0).then_some(value)
+}
+
+/// The gain control for input `channel` (0-based) of `device`: the channel's
+/// own control if it has one, else the device's main input gain. None when the
+/// gain is only on the hardware (most audio interfaces have knobs instead).
+pub fn input_gain_control(device: AudioObjectID, channel: u32) -> Option<GainControl> {
+    [channel + 1, kAudioObjectPropertyElementMain].into_iter().find_map(|element| {
+        let a = input_addr(kAudioDevicePropertyVolumeDecibels, element);
+        let mut settable = 0u8;
+        let usable = unsafe {
+            AudioObjectHasProperty(device, &a) != 0
+                && AudioObjectIsPropertySettable(device, &a, &mut settable) == 0
+                && settable != 0
+        };
+        if !usable {
+            return None;
+        }
+        let range: AudioValueRange = read_el(device, &input_addr(kAudioDevicePropertyVolumeRangeDecibels, element))?;
+        (range.mMaximum > range.mMinimum).then_some(GainControl {
+            device,
+            element,
+            min_db: range.mMinimum as f32,
+            max_db: range.mMaximum as f32,
+        })
+    })
+}
+
+pub fn gain_db(c: &GainControl) -> Option<f32> {
+    read_el(c.device, &input_addr(kAudioDevicePropertyVolumeDecibels, c.element))
+}
+
+/// Set the gain (clamped to its range). Returns the gain the device reports after.
+pub fn set_gain_db(c: &GainControl, db: f32) -> Result<f32, CaError> {
+    let a = input_addr(kAudioDevicePropertyVolumeDecibels, c.element);
+    let value = db.clamp(c.min_db, c.max_db);
+    let status =
+        unsafe { AudioObjectSetPropertyData(c.device, &a, 0, ptr::null(), 4, &value as *const f32 as *const c_void) };
+    check(status, "setting the input gain")?;
+    Ok(gain_db(c).unwrap_or(value))
 }
 
 pub fn destroy_aggregate(id: AudioObjectID) {

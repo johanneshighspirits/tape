@@ -185,11 +185,7 @@ pub fn format_size(bytes: u64) -> String {
         value /= 1000.0;
         unit += 1;
     }
-    if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
+    if value < 10.0 { format!("{value:.1} {}", UNITS[unit]) } else { format!("{value:.0} {}", UNITS[unit]) }
 }
 
 #[cfg(test)]
@@ -205,10 +201,19 @@ mod tests {
         fs::create_dir_all(song.join("audio")).unwrap();
         fs::create_dir_all(song.join("mixdown")).unwrap();
         let mut s = Session::new(48_000);
-        s.add_segment(0, Segment { take: 2, file: "take-0002-t1.wav".into(), start: 0, offset: 0, length: 48_000 });
+        s.add_segment(
+            0,
+            Segment { take: 2, file: "take-0002-t1.wav".into(), start: 0, offset: 0, length: 48_000, pass: 0 },
+        );
         // Take 4 is recorded over by take 5 on track 2.
-        s.add_segment(1, Segment { take: 4, file: "take-0004-t2.wav".into(), start: 100, offset: 0, length: 900 });
-        s.add_segment(1, Segment { take: 5, file: "take-0005-t2.wav".into(), start: 0, offset: 0, length: 2000 });
+        s.add_segment(
+            1,
+            Segment { take: 4, file: "take-0004-t2.wav".into(), start: 100, offset: 0, length: 900, pass: 0 },
+        );
+        s.add_segment(
+            1,
+            Segment { take: 5, file: "take-0005-t2.wav".into(), start: 0, offset: 0, length: 2000, pass: 0 },
+        );
         fs::write(song.join("session.json"), serde_json::to_vec(&s).unwrap()).unwrap();
         fs::write(song.join("audio/take-0001-t1.wav"), vec![0; 300]).unwrap(); // undone
         fs::write(song.join("audio/take-0002-t1.wav"), vec![0; 500]).unwrap(); // on tape

@@ -61,11 +61,8 @@ pub fn next_tracks_dir(dir: &Path) -> PathBuf {
 
 /// File name for a track in a DAW export: "01 El.Bass.wav", "02 Track 2.wav".
 pub fn track_file_name(track: usize, name: &str) -> String {
-    let clean: String = name
-        .trim()
-        .chars()
-        .map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c })
-        .collect();
+    let clean: String =
+        name.trim().chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
     let label = if clean.is_empty() { format!("Track {}", track + 1) } else { clean };
     format!("{:02} {label}.wav", track + 1)
 }
@@ -127,7 +124,8 @@ fn for_each_chunk(
 fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
     let wav_path = spec.out.with_extension("wav");
     let mp3_path = spec.out.with_extension("mp3");
-    let mut wav = hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?;
+    let mut wav =
+        hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?;
     let mut mp3 = match spec.kind {
         ExportKind::MixAndMp3 => Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?),
         _ => None,
@@ -232,7 +230,8 @@ impl Mp3Writer {
         b.set_mode(Mode::JointStereo).map_err(|e| fail(&e.to_string()))?;
         b.set_quality(Quality::Best).map_err(|e| fail(&e.to_string()))?;
         b.set_to_write_vbr_tag(false).map_err(|e| fail(&e.to_string()))?;
-        let tag = Id3Tag { title: title.as_bytes(), artist: &[], album: &[], album_art: &[], year: &[], comment: b"Tape" };
+        let tag =
+            Id3Tag { title: title.as_bytes(), artist: &[], album: &[], album_art: &[], year: &[], comment: b"Tape" };
         b.set_id3_tag(tag).map_err(|e| fail(&format!("{e:?}")))?;
         let encoder = b.build().map_err(|e| fail(&e.to_string()))?;
         let file = File::create(path).map_err(|e| e.to_string())?;
@@ -285,7 +284,10 @@ mod tests {
         w.finalize().unwrap();
         let mut session = Session::new(48_000);
         session.tracks[1].name = "El.Bass".into();
-        session.add_segment(1, Segment { take: 1, file: "take-0001-t2.wav".into(), start: 48_000, offset: 0, length: 48_000 });
+        session.add_segment(
+            1,
+            Segment { take: 1, file: "take-0001-t2.wav".into(), start: 48_000, offset: 0, length: 48_000, pass: 0 },
+        );
         session.song_start = Some(24_000);
         session.song_end = Some(120_000);
         let session = Arc::new(session);
@@ -324,7 +326,8 @@ mod tests {
     fn mp3_writer_makes_a_playable_file() {
         let path = std::env::temp_dir().join(format!("tape-mp3-{}.mp3", std::process::id()));
         let mut w = Mp3Writer::create(&path, 48_000, "Test").unwrap();
-        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
+        let tone: Vec<f32> =
+            (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
         for chunk in tone.chunks(CHUNK) {
             w.write(chunk, chunk).unwrap();
         }

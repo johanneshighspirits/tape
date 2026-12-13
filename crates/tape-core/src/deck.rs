@@ -19,6 +19,9 @@ pub struct Deck {
     pub master_db: f32,
     pub monitor: MonitorMode,
     pub locates: [Option<u64>; NUM_LOCATES],
+    /// Where the tape last started rolling (play or record from a stop, or a
+    /// locate while playing). Stop returns here.
+    pub play_start: Option<u64>,
     sample_rate: u32,
     wind_elapsed: u64,
     jumped: bool,
@@ -37,6 +40,7 @@ impl Deck {
             master_db: 0.0,
             monitor: MonitorMode::Auto,
             locates: [None; NUM_LOCATES],
+            play_start: None,
             sample_rate,
             wind_elapsed: 0,
             jumped: true,
@@ -56,10 +60,20 @@ impl Deck {
     pub fn handle(&mut self, cmd: &Command) -> bool {
         use TransportState::*;
         match *cmd {
-            Command::Play => self.state = Playing,
+            Command::Play => {
+                if !self.state.wants_roll() {
+                    self.play_start = Some(self.position);
+                }
+                self.state = Playing;
+            }
             Command::Stop => self.state = Stopped,
             Command::Record => match self.state {
-                Stopped | Playing if self.any_armed() => self.state = Recording,
+                Stopped | Playing if self.any_armed() => {
+                    if self.state == Stopped {
+                        self.play_start = Some(self.position);
+                    }
+                    self.state = Recording;
+                }
                 _ => {}
             },
             Command::Rewind => self.start_wind(Rewinding),
@@ -109,6 +123,7 @@ impl Deck {
             Command::SetMasterVolume(db) => self.master_db = clamp_db(db),
             Command::SetMonitor(mode) => self.monitor = mode,
             Command::UndoLastTake
+            | Command::CheckLevels
             | Command::Export(_)
             | Command::SetSongStart(_)
             | Command::SetSongEnd(_)
@@ -132,7 +147,9 @@ impl Deck {
     /// Jump to a position. Playing keeps playing from there; anything else stops.
     fn locate(&mut self, pos: u64) {
         self.position = pos.min(max_position(self.sample_rate));
-        if self.state != TransportState::Playing {
+        if self.state == TransportState::Playing {
+            self.play_start = Some(self.position);
+        } else {
             self.state = TransportState::Stopped;
         }
         self.jumped = true;
@@ -210,6 +227,7 @@ impl Deck {
             master_db: self.master_db,
             monitor: self.monitor,
             locates: self.locates,
+            play_start: self.play_start,
         }
     }
 }
@@ -240,6 +258,17 @@ mod tests {
         d.handle(&Command::SetArm { track: 2, armed: true });
         d.handle(&Command::Record);
         assert_eq!(d.state, Recording);
+    }
+
+    #[test]
+    fn several_tracks_record_at_once() {
+        let mut d = deck();
+        for track in [0, 3, 7] {
+            d.handle(&Command::SetArm { track, armed: true });
+        }
+        d.handle(&Command::Record);
+        let recording: Vec<usize> = (0..NUM_TRACKS).filter(|&t| d.should_record(t, true)).collect();
+        assert_eq!(recording, [0, 3, 7]);
     }
 
     #[test]
@@ -290,6 +319,21 @@ mod tests {
         d.handle(&Command::Record);
         d.handle(&Command::ReturnToZero);
         assert_eq!((d.position, d.state), (0, Stopped));
+    }
+
+    #[test]
+    fn play_start_is_where_the_tape_started_rolling() {
+        let mut d = deck();
+        d.position = 13_000;
+        d.handle(&Command::Play);
+        d.advance(5_123);
+        d.handle(&Command::SetArm { track: 0, armed: true });
+        d.handle(&Command::Record); // punch-in keeps the start
+        d.handle(&Command::Stop);
+        assert_eq!((d.position, d.play_start), (18_123, Some(13_000)));
+        d.handle(&Command::Play);
+        d.handle(&Command::Locate(40_000)); // a locate while playing restarts there
+        assert_eq!(d.play_start, Some(40_000));
     }
 
     #[test]

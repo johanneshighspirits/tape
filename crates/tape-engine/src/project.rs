@@ -85,6 +85,7 @@ impl Project {
                 start: shifted.max(0) as u64,
                 offset,
                 length: done.frames - offset,
+                pass: done.pass,
             },
         );
         true
@@ -180,7 +181,8 @@ mod tests {
     fn latency_compensation_shifts_and_trims() {
         let dir = temp_dir("latency");
         let (mut p, _) = Project::open_or_create(&dir, 48_000).unwrap();
-        let mut done = TakeDone { take: 1, track: 0, file: "a.wav".into(), start: 1000, frames: 500, latency: 300 };
+        let mut done =
+            TakeDone { take: 1, track: 0, file: "a.wav".into(), start: 1000, frames: 500, latency: 300, pass: 1 };
         assert!(p.add_take(&done));
         assert_eq!(p.session.tracks[0].segments[0].start, 700);
         done.take = 2;
@@ -196,7 +198,12 @@ mod tests {
         let dir = temp_dir("repair");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.wav");
-        let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(&path, spec).unwrap();
         for i in 0..1000 {
             w.write_sample(i).unwrap();

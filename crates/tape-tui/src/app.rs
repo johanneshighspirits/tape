@@ -41,16 +41,97 @@ impl SongView {
     }
 }
 
+/// The section the arrow keys move around in. Every other key works whatever
+/// has focus; focus only decides what ← → and enter do and what the legend shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Counter,
+    Mixer,
+    Transport,
+}
+
+impl Focus {
+    fn up(self) -> Self {
+        match self {
+            Focus::Transport => Focus::Mixer,
+            Focus::Mixer | Focus::Counter => Focus::Counter,
+        }
+    }
+
+    fn down(self) -> Self {
+        match self {
+            Focus::Counter => Focus::Mixer,
+            Focus::Mixer | Focus::Transport => Focus::Transport,
+        }
+    }
+}
+
+/// The transport keys, left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportKey {
+    Rewind,
+    Play,
+    Stop,
+    FastForward,
+    Record,
+    Zero,
+}
+
+impl TransportKey {
+    pub const ALL: [TransportKey; 6] = [
+        TransportKey::Rewind,
+        TransportKey::Play,
+        TransportKey::Stop,
+        TransportKey::FastForward,
+        TransportKey::Record,
+        TransportKey::Zero,
+    ];
+}
+
+/// Where the stop key sends a stopped tape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReturn {
+    /// Back to where play last started.
+    PlayStart(u64),
+    /// Then on to L.
+    L(u64),
+}
+
+impl StopReturn {
+    /// For a stopped tape: the play start first, then L, then nowhere. `l` is
+    /// the L marker (or 0).
+    pub fn next(snap: &Snapshot, l: u64) -> Option<Self> {
+        if snap.transport != TransportState::Stopped || snap.position == l {
+            return None;
+        }
+        match snap.play_start {
+            Some(p) if p != snap.position && p != l => Some(StopReturn::PlayStart(p)),
+            _ => Some(StopReturn::L(l)),
+        }
+    }
+
+    pub fn position(self) -> u64 {
+        match self {
+            StopReturn::PlayStart(p) | StopReturn::L(p) => p,
+        }
+    }
+}
+
 pub struct App {
+    /// The selected track (or MASTER): what the mixer keys change.
     pub selected: usize,
+    pub focus: Focus,
+    /// The chosen transport key (index into `TransportKey::ALL`).
+    pub key: usize,
     pub prefix: Option<Prefix>,
     pub help: bool,
     pub status: Option<(Notice, Instant)>,
-    /// Displayed meter levels (linear), with fall-back.
-    pub input_level: f32,
+    /// Displayed meter levels (linear), with fall-back. Inputs are per track
+    /// and only move for armed tracks.
+    pub input_levels: [f32; NUM_TRACKS],
     pub track_levels: [f32; NUM_TRACKS],
     pub master_levels: [f32; 2],
-    pub input_clip_until: Option<Instant>,
+    pub input_clip_until: [Option<Instant>; NUM_TRACKS],
     pub master_clip_until: Option<Instant>,
     pub quit: bool,
     /// Ctrl-C: leave Tape even when q would go back to the song list.
@@ -64,6 +145,8 @@ pub struct App {
     /// A finished rename for the engine: (track, name).
     pub renamed: Option<(usize, String)>,
     pub song: SongView,
+    /// Seconds left in a running level check.
+    pub checking: Option<f32>,
     started: Instant,
 }
 
@@ -71,13 +154,15 @@ impl App {
     pub fn new() -> Self {
         Self {
             selected: 0,
+            focus: Focus::Transport,
+            key: 1, // PLAY
             prefix: None,
             help: false,
             status: None,
-            input_level: 0.0,
+            input_levels: [0.0; NUM_TRACKS],
             track_levels: [0.0; NUM_TRACKS],
             master_levels: [0.0; 2],
-            input_clip_until: None,
+            input_clip_until: [None; NUM_TRACKS],
             master_clip_until: None,
             quit: false,
             quit_all: false,
@@ -86,6 +171,7 @@ impl App {
             naming: None,
             renamed: None,
             song: SongView::default(),
+            checking: None,
             started: Instant::now(),
         }
     }
@@ -110,24 +196,26 @@ impl App {
     pub fn update_meters(&mut self, snap: &Snapshot, meters: &Meters) {
         const FALL: f32 = 0.82;
         let now = Instant::now();
-        let input = snap.armed_track().map(|t| meters.input[t]).unwrap_or(0.0);
-        self.input_level = input.max(self.input_level * FALL);
+        for t in 0..NUM_TRACKS {
+            let input = if snap.tracks[t].armed { meters.input[t] } else { 0.0 };
+            self.input_levels[t] = input.max(self.input_levels[t] * FALL);
+            if input >= tape_core::level::CLIP_LEVEL {
+                self.input_clip_until[t] = Some(now + Duration::from_secs(2));
+            }
+        }
         for (shown, new) in self.track_levels.iter_mut().zip(meters.track) {
             *shown = new.max(*shown * FALL);
         }
         for (shown, new) in self.master_levels.iter_mut().zip(meters.master) {
             *shown = new.max(*shown * FALL);
         }
-        if input >= 0.999 {
-            self.input_clip_until = Some(now + Duration::from_secs(2));
-        }
         if meters.master.iter().any(|&m| m >= 0.999) {
             self.master_clip_until = Some(now + Duration::from_secs(2));
         }
     }
 
-    pub fn input_clipping(&self) -> bool {
-        self.input_clip_until.is_some_and(|t| Instant::now() < t)
+    pub fn input_clipping(&self, track: usize) -> bool {
+        self.input_clip_until[track].is_some_and(|t| Instant::now() < t)
     }
 
     pub fn master_clipping(&self) -> bool {
@@ -137,6 +225,7 @@ impl App {
     pub fn handle_key(&mut self, key: KeyEvent, snap: &Snapshot, info: &EngineInfo) -> Vec<Command> {
         let mut cmds = Vec::new();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
@@ -207,7 +296,8 @@ impl App {
         let track = (sel < NUM_TRACKS).then_some(sel as u8);
         let current_db = if sel == MASTER { snap.master_db } else { snap.tracks[sel].volume_db };
         let set_volume = |db: f32| {
-            let db = db.clamp(VOL_MIN_DB, VOL_MAX_DB);
+            // Tenths of a dB, so nudges never drift.
+            let db = ((db * 10.0).round() / 10.0).clamp(VOL_MIN_DB, VOL_MAX_DB);
             match track {
                 Some(track) => Command::SetVolume { track, db },
                 None => Command::SetMasterVolume(db),
@@ -216,68 +306,80 @@ impl App {
 
         match key.code {
             // Transport.
-            KeyCode::Char(' ') => cmds.push(if snap.transport == TransportState::Stopped {
-                Command::Play
-            } else {
-                Command::Stop
-            }),
-            KeyCode::Char('p') => cmds.push(Command::Play),
-            KeyCode::Char('r') => {
-                if snap.armed_track().is_none() {
-                    self.notify(Notice::Warn("Arm a track first: select it with 1–8 and press a".into()));
-                } else {
-                    cmds.push(Command::Record);
-                }
+            KeyCode::Char(' ') => {
+                cmds.push(if snap.transport == TransportState::Stopped { Command::Play } else { Command::Stop })
             }
-            KeyCode::Char('b') => cmds.push(Command::Rewind),
-            KeyCode::Char('f') => cmds.push(Command::FastForward),
-            KeyCode::Char('0') | KeyCode::Home => cmds.push(Command::ReturnToZero),
+            KeyCode::Char('p') => self.press(TransportKey::Play, snap, &mut cmds),
+            // Stop; pressed again, back to where play started; again, to L.
+            KeyCode::Char('.') => self.press(TransportKey::Stop, snap, &mut cmds),
+            KeyCode::Char('r') => self.press(TransportKey::Record, snap, &mut cmds),
+            KeyCode::Char('b') => self.press(TransportKey::Rewind, snap, &mut cmds),
+            KeyCode::Char('f') => self.press(TransportKey::FastForward, snap, &mut cmds),
+            KeyCode::Char('0') | KeyCode::Home => self.press(TransportKey::Zero, snap, &mut cmds),
             KeyCode::Char('l') => self.prefix = Some(Prefix::Locate),
             KeyCode::Char('L') => self.prefix = Some(Prefix::Store),
 
-            // Selection.
-            KeyCode::Char(c @ '1'..='8') => self.selected = (c as u8 - b'1') as usize,
-            KeyCode::Left => self.selected = (sel + MASTER) % (MASTER + 1),
-            KeyCode::Right | KeyCode::Tab => self.selected = (sel + 1) % (MASTER + 1),
+            // Faders. Shift + ↑ ↓ nudges by 0.1 dB.
+            KeyCode::Up if shift => cmds.push(set_volume(step_up(current_db, 0.1))),
+            KeyCode::Down if shift => cmds.push(set_volume(current_db - 0.1)),
+            KeyCode::Char('+' | '=') => cmds.push(set_volume(step_up(current_db, 1.0))),
+            KeyCode::Char('-') => cmds.push(set_volume(current_db - 1.0)),
 
-            // Faders.
-            KeyCode::Up => cmds.push(set_volume(step_up(current_db, 1.0))),
-            KeyCode::Down => cmds.push(set_volume(current_db - 1.0)),
+            // Sections: ↑ ↓ move between them, ← → within one, enter presses.
+            KeyCode::Up => self.focus = self.focus.up(),
+            KeyCode::Down => self.focus = self.focus.down(),
+            KeyCode::Left | KeyCode::Right => {
+                let right = key.code == KeyCode::Right;
+                match self.focus {
+                    Focus::Transport => {
+                        let last = TransportKey::ALL.len() - 1;
+                        self.key = if right { (self.key + 1).min(last) } else { self.key.saturating_sub(1) };
+                    }
+                    Focus::Mixer => {
+                        let step = if right { 1 } else { MASTER };
+                        self.selected = (sel + step) % (MASTER + 1);
+                    }
+                    Focus::Counter => {}
+                }
+            }
+            KeyCode::Enter => {
+                if self.focus == Focus::Transport {
+                    self.press(TransportKey::ALL[self.key], snap, &mut cmds);
+                }
+            }
+            KeyCode::Char(c @ '1'..='8') => {
+                self.selected = (c as u8 - b'1') as usize;
+                self.focus = Focus::Mixer;
+            }
             KeyCode::PageUp => cmds.push(set_volume(step_up(current_db, 6.0))),
             KeyCode::PageDown => cmds.push(set_volume(current_db - 6.0)),
 
             // Per-track controls.
-            KeyCode::Char(c @ ('z' | 'x' | 'c' | 'm' | 's' | 'a' | 'i' | 'I')) => match track {
-                None => self.info("That control is for tracks; select one with 1–8"),
-                Some(track) => {
-                    let ts = snap.tracks[track as usize];
-                    match c {
-                        'z' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan - 0.1) }),
-                        'x' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan + 0.1) }),
-                        'c' => cmds.push(Command::SetPan { track, pan: 0.0 }),
-                        'm' => cmds.push(Command::SetMute { track, on: !ts.mute }),
-                        's' => cmds.push(Command::SetSolo { track, on: !ts.solo }),
-                        'a' => {
-                            if ts.armed {
-                                cmds.push(Command::SetArm { track, armed: false });
-                            } else {
-                                // v1: one armed track at a time.
-                                for (other, o) in snap.tracks.iter().enumerate() {
-                                    if o.armed {
-                                        cmds.push(Command::SetArm { track: other as u8, armed: false });
-                                    }
-                                }
-                                cmds.push(Command::SetArm { track, armed: true });
+            KeyCode::Char(c @ ('z' | 'x' | 'Z' | 'X' | 'c' | 'm' | 's' | 'a' | 'i' | 'I')) => {
+                match track {
+                    None => self.info("That control is for tracks; select one with 1–8"),
+                    Some(track) => {
+                        let ts = snap.tracks[track as usize];
+                        match c {
+                            'z' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan - 0.1) }),
+                            'x' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan + 0.1) }),
+                            // Shift nudges by 1%.
+                            'Z' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan - 0.01) }),
+                            'X' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan + 0.01) }),
+                            'c' => cmds.push(Command::SetPan { track, pan: 0.0 }),
+                            'm' => cmds.push(Command::SetMute { track, on: !ts.mute }),
+                            's' => cmds.push(Command::SetSolo { track, on: !ts.solo }),
+                            // Arming is per track: arm as many as you want to record at once.
+                            'a' => cmds.push(Command::SetArm { track, armed: !ts.armed }),
+                            _ => {
+                                let n = info.input_channels.max(1) as u16;
+                                let channel = if c == 'i' { (ts.input + 1) % n } else { (ts.input + n - 1) % n };
+                                cmds.push(Command::SetInput { track, channel });
                             }
-                        }
-                        _ => {
-                            let n = info.input_channels.max(1) as u16;
-                            let channel = if c == 'i' { (ts.input + 1) % n } else { (ts.input + n - 1) % n };
-                            cmds.push(Command::SetInput { track, channel });
                         }
                     }
                 }
-            },
+            }
 
             KeyCode::Char('n') => {
                 if self.selected < MASTER {
@@ -286,6 +388,16 @@ impl App {
                     self.info("The master can't be renamed: select a track with 1–8");
                 }
             }
+            KeyCode::Char('A') => {
+                if snap.transport == TransportState::Recording {
+                    self.info("Stop recording first");
+                } else {
+                    for t in snap.armed_tracks() {
+                        cmds.push(Command::SetArm { track: t as u8, armed: false });
+                    }
+                }
+            }
+            KeyCode::Char('g') => cmds.push(Command::CheckLevels),
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
@@ -307,11 +419,38 @@ impl App {
     }
 }
 
+impl App {
+    /// A transport key, from its shortcut or chosen with ← → and enter.
+    fn press(&mut self, key: TransportKey, snap: &Snapshot, cmds: &mut Vec<Command>) {
+        match key {
+            TransportKey::Rewind => cmds.push(Command::Rewind),
+            TransportKey::Play => cmds.push(Command::Play),
+            TransportKey::Stop => {
+                if snap.transport != TransportState::Stopped {
+                    cmds.push(Command::Stop);
+                } else if let Some(to) = StopReturn::next(snap, self.song.l()) {
+                    cmds.push(Command::Locate(to.position()));
+                }
+            }
+            TransportKey::FastForward => cmds.push(Command::FastForward),
+            TransportKey::Record => {
+                if snap.any_armed() {
+                    cmds.push(Command::Record);
+                } else {
+                    self.notify(Notice::Warn("Arm a track first: select it with 1–8 and press a".into()));
+                }
+            }
+            TransportKey::Zero => cmds.push(Command::ReturnToZero),
+        }
+    }
+}
+
 /// Moving up from "off" jumps to a useful level instead of crawling up from -60.
 fn step_up(db: f32, step: f32) -> f32 {
     if db <= VOL_MIN_DB { -40.0 } else { db + step }
 }
 
+/// Whole percent, so nudges never drift.
 fn round_pan(p: f32) -> f32 {
-    ((p * 10.0).round() / 10.0).clamp(-1.0, 1.0)
+    ((p * 100.0).round() / 100.0).clamp(-1.0, 1.0)
 }

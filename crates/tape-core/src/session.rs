@@ -24,11 +24,21 @@ pub struct Segment {
     pub offset: u64,
     /// Number of frames used.
     pub length: u64,
+    /// Takes recorded in one go (several armed tracks) share a pass: the take
+    /// number of the first of them. Undo removes a whole pass. 0 in songs from
+    /// before multitrack recording, where every take is its own pass.
+    #[serde(default)]
+    pub pass: u32,
 }
 
 impl Segment {
     pub fn end(&self) -> u64 {
         self.start + self.length
+    }
+
+    /// The pass this take belongs to.
+    pub fn pass_id(&self) -> u32 {
+        if self.pass == 0 { self.take } else { self.pass }
     }
 }
 
@@ -110,13 +120,7 @@ impl Session {
         while self.tracks.len() < NUM_TRACKS {
             self.tracks.push(template.tracks[self.tracks.len()].clone());
         }
-        let max_take = self
-            .tracks
-            .iter()
-            .flat_map(|t| &t.segments)
-            .map(|s| s.take)
-            .max()
-            .unwrap_or(0);
+        let max_take = self.tracks.iter().flat_map(|t| &t.segments).map(|s| s.take).max().unwrap_or(0);
         self.next_take = self.next_take.max(max_take + 1);
     }
 
@@ -129,15 +133,19 @@ impl Session {
         self.tracks.iter().flat_map(|t| &t.segments).any(|s| s.file == file)
     }
 
-    /// Remove the most recent take. Returns the track it was on and the segment.
-    pub fn undo_last_take(&mut self) -> Option<(usize, Segment)> {
-        let (track, idx, _) = self
-            .tracks
-            .iter()
-            .enumerate()
-            .flat_map(|(t, td)| td.segments.iter().enumerate().map(move |(i, s)| (t, i, s.take)))
-            .max_by_key(|&(_, _, take)| take)?;
-        Some((track, self.tracks[track].segments.remove(idx)))
+    /// Remove the most recent pass: every take recorded in the last go, on
+    /// however many tracks. Returns (track, segment) pairs, lowest track first.
+    pub fn undo_last_pass(&mut self) -> Vec<(usize, Segment)> {
+        let Some(last) = self.tracks.iter().flat_map(|t| &t.segments).map(Segment::pass_id).max() else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        for (t, td) in self.tracks.iter_mut().enumerate() {
+            let (gone, kept) = std::mem::take(&mut td.segments).into_iter().partition(|s| s.pass_id() == last);
+            td.segments = kept;
+            removed.extend(gone.into_iter().map(|s: Segment| (t, s)));
+        }
+        removed
     }
 
     /// True when segment `index` of `track` is never heard: the segments recorded
@@ -193,12 +201,7 @@ impl Session {
 
     /// End of the last recorded audio on any track.
     pub fn end_frame(&self) -> u64 {
-        self.tracks
-            .iter()
-            .flat_map(|t| &t.segments)
-            .map(Segment::end)
-            .max()
-            .unwrap_or(0)
+        self.tracks.iter().flat_map(|t| &t.segments).map(Segment::end).max().unwrap_or(0)
     }
 
     /// The file pieces that make up `len` frames of `track` starting at `pos`,
@@ -261,7 +264,7 @@ mod tests {
     use super::*;
 
     fn seg(take: u32, start: u64, length: u64) -> Segment {
-        Segment { take, file: format!("take-{take}.wav"), start, offset: 10, length }
+        Segment { take, file: format!("take-{take}.wav"), start, offset: 10, length, pass: 0 }
     }
 
     #[test]
@@ -282,9 +285,23 @@ mod tests {
         s.add_segment(0, seg(1, 0, 10));
         s.add_segment(3, seg(2, 0, 10));
         s.add_segment(0, seg(3, 0, 10));
-        assert_eq!(s.undo_last_take().map(|(t, sg)| (t, sg.take)), Some((0, 3)));
-        assert_eq!(s.undo_last_take().map(|(t, sg)| (t, sg.take)), Some((3, 2)));
+        let undo = |s: &mut Session| s.undo_last_pass().into_iter().map(|(t, sg)| (t, sg.take)).collect::<Vec<_>>();
+        assert_eq!(undo(&mut s), [(0, 3)]);
+        assert_eq!(undo(&mut s), [(3, 2)]);
         assert_eq!(s.next_take, 4);
+    }
+
+    #[test]
+    fn undo_removes_a_whole_multitrack_pass() {
+        let mut s = Session::new(48_000);
+        s.add_segment(0, seg(1, 0, 10));
+        for (track, take) in [(1, 2), (2, 3), (5, 4)] {
+            s.add_segment(track, Segment { pass: 2, ..seg(take, 0, 10) });
+        }
+        let undone: Vec<_> = s.undo_last_pass().into_iter().map(|(t, sg)| (t, sg.take)).collect();
+        assert_eq!(undone, [(1, 2), (2, 3), (5, 4)]);
+        assert_eq!(s.undo_last_pass().len(), 1);
+        assert!(s.undo_last_pass().is_empty());
     }
 
     #[test]

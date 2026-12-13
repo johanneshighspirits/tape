@@ -166,15 +166,18 @@ impl Rt {
     }
 
     fn update_recording(&mut self, rolling: bool, n: usize) {
+        // Tracks that start together, or join while others record, form one pass.
+        let mut new_pass = !self.rec_active.iter().any(|&a| a);
         for t in 0..NUM_TRACKS {
             if self.rec_stop_pending[t] && self.rec_queue.push(RecMsg::Stop { track: t as u8 }).is_ok() {
                 self.rec_stop_pending[t] = false;
             }
             let want = self.deck.should_record(t, rolling) && self.in_channels > 0;
             if want && !self.rec_active[t] && !self.rec_stop_pending[t] {
-                let msg = RecMsg::Start { track: t as u8, position: self.deck.position };
+                let msg = RecMsg::Start { track: t as u8, position: self.deck.position, new_pass };
                 if self.rec_queue.push(msg).is_ok() {
                     self.rec_active[t] = true;
+                    new_pass = false;
                 } else {
                     self.shared.rec_overruns.fetch_add(1, Ordering::Relaxed);
                 }
@@ -274,6 +277,7 @@ impl Rt {
                     let ch = (self.deck.tracks[t].input as usize).min(self.in_channels - 1);
                     let peak = self.in_bufs[ch][..n].iter().fold(0.0f32, |m, s| m.max(s.abs()));
                     Shared::bump_peak(&self.shared.input_peak[t], peak);
+                    Shared::bump_peak(&self.shared.check_peak[t], peak);
                 }
             }
         }

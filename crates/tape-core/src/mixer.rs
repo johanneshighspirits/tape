@@ -7,19 +7,11 @@ use crate::protocol::{NUM_TRACKS, TrackState, VOL_MIN_DB};
 
 /// Convert a fader value in dB to linear gain. The fader floor means off.
 pub fn db_to_gain(db: f32) -> f32 {
-    if db <= VOL_MIN_DB {
-        0.0
-    } else {
-        10f32.powf(db / 20.0)
-    }
+    if db <= VOL_MIN_DB { 0.0 } else { 10f32.powf(db / 20.0) }
 }
 
 pub fn gain_to_db(gain: f32) -> f32 {
-    if gain <= 0.0 {
-        f32::NEG_INFINITY
-    } else {
-        20.0 * gain.log10()
-    }
+    if gain <= 0.0 { f32::NEG_INFINITY } else { 20.0 * gain.log10() }
 }
 
 /// Constant-power pan law. `pan` is -1 (left) .. 1 (right).

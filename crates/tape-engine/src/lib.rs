@@ -13,7 +13,7 @@ pub mod project;
 mod rt;
 mod shared;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tape_core::level::{self, Advice};
 use tape_core::time::{format_counter, frames_to_ms};
 use tape_core::{Command, Deck, Meters, NUM_TRACKS, Snapshot, TransportState};
 
@@ -94,6 +95,15 @@ pub struct Engine {
     aggregate: Option<AudioObjectID>,
     threads: Vec<JoinHandle<()>>,
     bounce: Option<BounceJob>,
+    /// The device recorded from (inside the aggregate, if there is one) and its
+    /// input channel count: input channels below it belong to this device.
+    input_device: AudioObjectID,
+    input_device_channels: u32,
+    /// When the running level check started.
+    level_check: Option<Instant>,
+    /// Finished takes not yet announced, so one pass gives one notice.
+    saved: Vec<TakeDone>,
+    saved_at: Instant,
     notices: VecDeque<Notice>,
     last_save_check: Instant,
     underruns_seen: u32,
@@ -252,6 +262,11 @@ impl Engine {
             aggregate,
             threads,
             bounce: None,
+            input_device: input.id,
+            input_device_channels: input.inputs,
+            level_check: None,
+            saved: Vec::new(),
+            saved_at: Instant::now(),
             notices,
             last_save_check: Instant::now(),
             underruns_seen: 0,
@@ -264,8 +279,8 @@ impl Engine {
     }
 
     fn start_audio(&mut self, device: AudioObjectID, in_ch: u32, outs: u32, out_offset: u32) -> Result<(), String> {
-        let mut hal = HalUnit::new(device, self.info.sample_rate as f64, in_ch, outs, out_offset)
-            .map_err(|e| e.to_string())?;
+        let mut hal =
+            HalUnit::new(device, self.info.sample_rate as f64, in_ch, outs, out_offset).map_err(|e| e.to_string())?;
         // SAFETY: the audio thread is not running yet.
         unsafe { (*self.rt).unit = hal.unit };
         hal.set_render_callback(rt::render, self.rt as *mut c_void).map_err(|e| e.to_string())?;
@@ -311,6 +326,7 @@ impl Engine {
     pub fn send(&mut self, cmd: Command) {
         match cmd {
             Command::UndoLastTake => self.undo_last_take(),
+            Command::CheckLevels => self.toggle_level_check(),
             Command::Export(kind) => self.start_export(kind),
             Command::SetSongStart(at) => self.set_song_start(at),
             Command::SetSongEnd(at) => self.set_song_end(at),
@@ -348,6 +364,17 @@ impl Engine {
                 Ok(done) => self.take_finished(done),
                 Err(e) => self.notices.push_back(Notice::Warn(e)),
             }
+        }
+
+        if !self.saved.is_empty() && self.saved_at.elapsed() >= Duration::from_millis(250) {
+            let takes = std::mem::take(&mut self.saved);
+            let msg = saved_notice(&takes, self.info.sample_rate);
+            self.notices.push_back(Notice::Info(msg));
+        }
+
+        if self.level_check.is_some_and(|t| t.elapsed().as_secs_f32() >= level::CHECK_SECS) {
+            self.level_check = None;
+            self.finish_level_check();
         }
 
         if self.bounce.as_ref().is_some_and(|b| b.is_done()) {
@@ -409,9 +436,8 @@ impl Engine {
         if kept {
             self.publish_session();
             let _ = self.commands.push(Command::Refresh(done.track));
-            let length = format_counter(done.frames, self.info.sample_rate);
-            self.notices
-                .push_back(Notice::Info(format!("Take {} saved on track {} ({length})", done.take, done.track + 1)));
+            self.saved.push(done);
+            self.saved_at = Instant::now();
         }
     }
 
@@ -420,20 +446,102 @@ impl Engine {
             self.notices.push_back(Notice::Warn("Stop recording before undoing".into()));
             return;
         }
-        match self.project.session.undo_last_take() {
-            Some((track, seg)) => {
-                self.save();
-                self.publish_session();
-                let _ = self.commands.push(Command::Refresh(track as u8));
-                self.notices.push_back(Notice::Info(format!(
-                    "Undid take {} on track {} (file kept: audio/{})",
-                    seg.take,
-                    track + 1,
-                    seg.file
-                )));
-            }
-            None => self.notices.push_back(Notice::Info("Nothing to undo".into())),
+        let undone = self.project.session.undo_last_pass();
+        if undone.is_empty() {
+            self.notices.push_back(Notice::Info("Nothing to undo".into()));
+            return;
         }
+        self.save();
+        self.publish_session();
+        for (track, _) in &undone {
+            let _ = self.commands.push(Command::Refresh(*track as u8));
+        }
+        let msg = match undone.as_slice() {
+            [(track, seg)] => format!("Undid take {} on track {} (file kept: audio/{})", seg.take, track + 1, seg.file),
+            _ => {
+                let takes: Vec<u32> = undone.iter().map(|(_, s)| s.take).collect();
+                let tracks: Vec<usize> = undone.iter().map(|(t, _)| *t).collect();
+                format!("Undid {} on {} (files kept in audio/)", take_range(&takes), track_list(&tracks))
+            }
+        };
+        self.notices.push_back(Notice::Info(msg));
+    }
+
+    /// Seconds left in the running level check.
+    pub fn level_check_remaining(&self) -> Option<f32> {
+        self.level_check.map(|t| (level::CHECK_SECS - t.elapsed().as_secs_f32()).max(0.0))
+    }
+
+    fn toggle_level_check(&mut self) {
+        if self.level_check.take().is_some() {
+            self.notices.push_back(Notice::Info("Level check cancelled".into()));
+            return;
+        }
+        if self.info.input_channels == 0 {
+            self.notices.push_back(Notice::Warn("This audio device has no inputs".into()));
+            return;
+        }
+        if !self.snapshot().any_armed() {
+            self.notices.push_back(Notice::Info("Arm the tracks to check first: select with 1–8, press a".into()));
+            return;
+        }
+        for p in &self.shared.check_peak {
+            Shared::take_peak(p);
+        }
+        self.level_check = Some(Instant::now());
+    }
+
+    fn finish_level_check(&mut self) {
+        let snap = self.snapshot();
+        // Tracks sharing an input are one check.
+        let mut inputs: BTreeMap<u16, f32> = BTreeMap::new();
+        let peaks: Vec<f32> = self.shared.check_peak.iter().map(Shared::take_peak).collect();
+        for t in snap.armed_tracks() {
+            let peak = inputs.entry(snap.tracks[t].input).or_default();
+            *peak = peak.max(peaks[t]);
+        }
+        if inputs.is_empty() {
+            self.notices.push_back(Notice::Info("No tracks armed: nothing was checked".into()));
+            return;
+        }
+        let mut adjusted = HashSet::new();
+        let results: Vec<(u16, GainResult)> = inputs
+            .into_iter()
+            .map(|(ch, peak)| (ch, self.apply_advice(ch, level::advise(peak), &mut adjusted)))
+            .collect();
+        let warn = results.iter().any(|(_, r)| r.needs_you());
+        let msg = match results.as_slice() {
+            [(ch, r)] => r.sentence(*ch + 1),
+            _ => {
+                let items: Vec<String> = results.iter().map(|(ch, r)| r.item(*ch + 1)).collect();
+                format!("Levels: {}", items.join(" · "))
+            }
+        };
+        self.notices.push_back(if warn { Notice::Warn(msg) } else { Notice::Info(msg) });
+    }
+
+    /// Change the input's gain on the device when macOS allows it; otherwise
+    /// (or for what is left past the end of its range) say what to turn.
+    fn apply_advice(&mut self, ch: u16, advice: Advice, adjusted: &mut HashSet<(u32, u32)>) -> GainResult {
+        let (peak, change) = match advice {
+            Advice::NoSignal => return GainResult::NoSignal,
+            Advice::Good { peak_db } => return GainResult::Good(peak_db),
+            Advice::Change { peak_db, by_db } => (Some(peak_db), by_db),
+            Advice::Clipped => (None, level::CLIP_STEP_DB),
+        };
+        let control = (u32::from(ch) < self.input_device_channels)
+            .then(|| ca::input_gain_control(self.input_device, ch as u32))
+            .flatten()
+            // A main control shared by several inputs is changed once.
+            .filter(|c| !adjusted.contains(&(c.device, c.element)));
+        let applied = control.and_then(|c| {
+            let before = ca::gain_db(&c)?;
+            let after = ca::set_gain_db(&c, before + change).ok()?;
+            adjusted.insert((c.device, c.element));
+            Some(after - before)
+        });
+        let applied = applied.filter(|a| a.abs() >= 0.25).unwrap_or(0.0);
+        GainResult::Change { peak, applied, left: change - applied }
     }
 
     fn counter(&self, frames: u64) -> String {
@@ -520,6 +628,12 @@ impl Engine {
         self.bounce = Some(bounce::start(spec, target));
     }
 
+    /// Whether the device lets Tape set input `channel`'s gain itself.
+    pub fn can_set_gain(&self, channel: u16) -> bool {
+        u32::from(channel) < self.input_device_channels
+            && ca::input_gain_control(self.input_device, channel as u32).is_some()
+    }
+
     /// The running export: its kind and where it writes.
     pub fn export_running(&self) -> Option<(tape_core::ExportKind, &str)> {
         self.bounce.as_ref().map(|b| (b.kind, b.target.as_str()))
@@ -553,8 +667,173 @@ impl Engine {
     }
 }
 
+/// What a level check did for one input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GainResult {
+    NoSignal,
+    Good(f32),
+    /// `applied` dB were set on the device; `left` dB is for you to turn.
+    /// `peak` is None when the input clipped.
+    Change {
+        peak: Option<f32>,
+        applied: f32,
+        left: f32,
+    },
+}
+
+impl GainResult {
+    /// Something the player has to do by hand.
+    fn needs_you(self) -> bool {
+        match self {
+            GainResult::NoSignal => true,
+            GainResult::Good(_) => false,
+            GainResult::Change { left, .. } => left.abs() >= 0.5,
+        }
+    }
+
+    /// The full advice for a single input `n` (1-based).
+    fn sentence(self, n: u16) -> String {
+        let amount = level::db_amount;
+        let dir = |db: f32| if db < 0.0 { "down" } else { "up" };
+        match self {
+            GainResult::NoSignal => {
+                format!("No signal on input {n}: check the cable and the gain on the interface")
+            }
+            GainResult::Good(p) => format!("Input {n} level is good (peaks {p:.1} dBFS)"),
+            GainResult::Change { peak: None, applied, left } => {
+                let done = if applied != 0.0 { format!("gain lowered {}", amount(applied)) } else { String::new() };
+                match (done.is_empty(), left.abs() >= 0.5) {
+                    (false, false) => {
+                        format!("Input {n} clipped: {done}. Play again and press g to check")
+                    }
+                    (false, true) => {
+                        format!(
+                            "Input {n} clipped: {done} (its minimum); turn the source down at least {} more",
+                            amount(left)
+                        )
+                    }
+                    _ => format!(
+                        "Input {n} clipped: decrease its gain by at least {}, then check again (g)",
+                        amount(left)
+                    ),
+                }
+            }
+            GainResult::Change { peak: Some(p), applied, left } => {
+                let why = if left < 0.0 { "to avoid clipping" } else { "for a stronger signal" };
+                if applied == 0.0 {
+                    let verb = if left < 0.0 { "Decrease" } else { "Increase" };
+                    format!("{verb} input {n} gain by {} {why} (peaks {p:.1} dBFS)", amount(left))
+                } else if left.abs() < 0.5 {
+                    let verb = if applied < 0.0 { "lowered" } else { "raised" };
+                    format!(
+                        "Input {n} gain {verb} {} (peaks were {p:.1} dBFS). Press g to check again",
+                        amount(applied)
+                    )
+                } else {
+                    let end = if applied < 0.0 { "minimum" } else { "maximum" };
+                    format!(
+                        "Input {n} gain at its {end} ({} {}); turn the source {} about {} more {why}",
+                        dir(applied),
+                        amount(applied),
+                        dir(left),
+                        amount(left)
+                    )
+                }
+            }
+        }
+    }
+
+    /// A short form for a list of several inputs.
+    fn item(self, n: u16) -> String {
+        let amount = level::db_amount;
+        let signed = |db: f32| format!("{}{}", if db < 0.0 { "−" } else { "+" }, amount(db));
+        let turn = |db: f32| format!("turn {} {}", if db < 0.0 { "down" } else { "up" }, amount(db));
+        match self {
+            GainResult::NoSignal => format!("in {n} no signal"),
+            GainResult::Good(_) => format!("in {n} good"),
+            GainResult::Change { peak, applied, left } => {
+                let clip = if peak.is_none() { " clipped," } else { "" };
+                match (applied != 0.0, left.abs() >= 0.5) {
+                    (true, false) => format!("in {n}{clip} set {}", signed(applied)),
+                    (true, true) => {
+                        format!("in {n}{clip} set {}, {} more", signed(applied), turn(left))
+                    }
+                    _ => format!("in {n}{clip} {}", turn(left)),
+                }
+            }
+        }
+    }
+}
+
+/// "take 5" or "takes 5–7".
+fn take_range(takes: &[u32]) -> String {
+    match (takes.iter().min(), takes.iter().max()) {
+        (Some(a), Some(b)) if a != b => format!("takes {a}–{b}"),
+        (Some(a), _) => format!("take {a}"),
+        _ => String::new(),
+    }
+}
+
+/// "track 2" or "tracks 1, 2, 4".
+fn track_list(tracks: &[usize]) -> String {
+    let mut t: Vec<usize> = tracks.iter().map(|t| t + 1).collect();
+    t.sort_unstable();
+    t.dedup();
+    let names: Vec<String> = t.iter().map(|t| t.to_string()).collect();
+    format!("{} {}", if t.len() == 1 { "track" } else { "tracks" }, names.join(", "))
+}
+
+fn saved_notice(takes: &[TakeDone], rate: u32) -> String {
+    let longest = takes.iter().map(|t| t.frames).max().unwrap_or(0);
+    let nums: Vec<u32> = takes.iter().map(|t| t.take).collect();
+    let tracks: Vec<usize> = takes.iter().map(|t| t.track as usize).collect();
+    let mut what = take_range(&nums);
+    what[..1].make_ascii_uppercase();
+    format!("{what} saved on {} ({})", track_list(&tracks), format_counter(longest, rate))
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_advice_reads_well() {
+        let suggest = GainResult::Change { peak: Some(-5.5), applied: 0.0, left: -4.5 };
+        assert_eq!(suggest.sentence(1), "Decrease input 1 gain by 4.5 dB to avoid clipping (peaks -5.5 dBFS)");
+        let set = GainResult::Change { peak: Some(-30.0), applied: 20.0, left: 0.0 };
+        assert_eq!(set.sentence(2), "Input 2 gain raised 20 dB (peaks were -30.0 dBFS). Press g to check again");
+        let partial = GainResult::Change { peak: Some(-2.0), applied: -3.0, left: -5.0 };
+        assert!(
+            partial.sentence(1).starts_with("Input 1 gain at its minimum (down 3 dB); turn the source down about 5 dB")
+        );
+        let clipped = GainResult::Change { peak: None, applied: 0.0, left: -6.0 };
+        assert_eq!(clipped.sentence(3), "Input 3 clipped: decrease its gain by at least 6 dB, then check again (g)");
+        assert_eq!(GainResult::Good(-9.0).item(4), "in 4 good");
+        assert_eq!(partial.item(1), "in 1 set −3 dB, turn down 5 dB more");
+        assert!(suggest.needs_you() && !set.needs_you());
+    }
+
+    #[test]
+    fn take_notices_cover_a_pass() {
+        let done = |take, track| TakeDone {
+            take,
+            track,
+            file: String::new(),
+            start: 0,
+            frames: 48_000 * 3,
+            latency: 0,
+            pass: 5,
+        };
+        assert_eq!(saved_notice(&[done(5, 0)], 48_000), "Take 5 saved on track 1 (00:03:000)");
+        assert_eq!(
+            saved_notice(&[done(5, 0), done(6, 1), done(7, 3)], 48_000),
+            "Takes 5–7 saved on tracks 1, 2, 4 (00:03:000)"
+        );
     }
 }

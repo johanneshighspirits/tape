@@ -106,11 +106,8 @@ pub fn setup(terminal: &mut DefaultTerminal, reload: ReloadCheck) -> Res<Outcome
                 continue;
             }
             let dir = expand_tilde(text);
-            let dir = if dir.is_relative() {
-                std::env::current_dir().map(|c| c.join(&dir)).unwrap_or(dir)
-            } else {
-                dir
-            };
+            let dir =
+                if dir.is_relative() { std::env::current_dir().map(|c| c.join(&dir)).unwrap_or(dir) } else { dir };
             match std::fs::create_dir_all(&dir) {
                 Ok(()) => return Ok(Outcome::Done(dir)),
                 Err(e) => error = Some(format!("Can't use {}: {e}", tilde(&dir))),
@@ -142,7 +139,7 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
         Line::raw(""),
         Line::styled(" enter use this folder · type to change it · ctrl-u clear · esc quit", Style::new().fg(DIM)),
     ];
-    f.render_widget(Paragraph::new(lines), f.area());
+    f.render_widget(Paragraph::new(lines), crate::ui::app_area(f.area()));
 }
 
 // ---------------------------------------------------------------------------
@@ -269,10 +266,9 @@ pub fn pick(
                     let verb = if method == PurgeMethod::Trash { "Moved" } else { "Deleted" };
                     let place = if method == PurgeMethod::Trash { " to the Trash" } else { "" };
                     p.status = Some(match library::purge(&song, method) {
-                        Ok((n, bytes)) => (
-                            format!("{verb} {} ({}){place} from {}", takes(n), format_size(bytes), song.name),
-                            GREEN,
-                        ),
+                        Ok((n, bytes)) => {
+                            (format!("{verb} {} ({}){place} from {}", takes(n), format_size(bytes), song.name), GREEN)
+                        }
                         Err(e) => (format!("Purge of {} stopped: {e}", song.name), RED),
                     });
                     p.rescan(None);
@@ -338,7 +334,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(f.area());
+    .areas(crate::ui::app_area(f.area()));
 
     f.render_widget(Paragraph::new(title_line(&format!("songs in {}", tilde(&p.root)))), title);
     draw_list(f, list, p);

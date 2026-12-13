@@ -91,17 +91,39 @@ pub enum Command {
     RecallLocate(u8),
 
     // Tracks and mixer.
-    SetArm { track: u8, armed: bool },
-    SetInput { track: u8, channel: u16 },
-    SetVolume { track: u8, db: f32 },
-    SetPan { track: u8, pan: f32 },
-    SetMute { track: u8, on: bool },
-    SetSolo { track: u8, on: bool },
+    SetArm {
+        track: u8,
+        armed: bool,
+    },
+    SetInput {
+        track: u8,
+        channel: u16,
+    },
+    SetVolume {
+        track: u8,
+        db: f32,
+    },
+    SetPan {
+        track: u8,
+        pan: f32,
+    },
+    SetMute {
+        track: u8,
+        on: bool,
+    },
+    SetSolo {
+        track: u8,
+        on: bool,
+    },
     SetMasterVolume(f32),
     SetMonitor(MonitorMode),
 
     // Project.
+    /// Remove the last pass: the takes recorded in the last go, on every track.
     UndoLastTake,
+    /// Listen to the armed tracks' inputs for a few seconds, then set or suggest
+    /// their gain. Sent again while running, cancels.
+    CheckLevels,
     Export(ExportKind),
     /// Set or clear (None) the L marker: where the song starts.
     SetSongStart(Option<u64>),
@@ -131,15 +153,7 @@ pub struct TrackState {
 
 impl Default for TrackState {
     fn default() -> Self {
-        Self {
-            armed: false,
-            input: 0,
-            volume_db: 0.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            recording: false,
-        }
+        Self { armed: false, input: 0, volume_db: 0.0, pan: 0.0, mute: false, solo: false, recording: false }
     }
 }
 
@@ -156,11 +170,18 @@ pub struct Snapshot {
     pub master_db: f32,
     pub monitor: MonitorMode,
     pub locates: [Option<u64>; NUM_LOCATES],
+    /// Where the tape last started rolling; the stop key returns here.
+    pub play_start: Option<u64>,
 }
 
 impl Snapshot {
-    pub fn armed_track(&self) -> Option<usize> {
-        self.tracks.iter().position(|t| t.armed)
+    /// Indexes of the armed (READY) tracks.
+    pub fn armed_tracks(&self) -> impl Iterator<Item = usize> + '_ {
+        self.tracks.iter().enumerate().filter(|(_, t)| t.armed).map(|(i, _)| i)
+    }
+
+    pub fn any_armed(&self) -> bool {
+        self.tracks.iter().any(|t| t.armed)
     }
 }
 
