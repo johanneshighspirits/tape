@@ -114,7 +114,9 @@ punch-out buttons disappear when "Remote may record" is off in settings.
 answers with a link for the band, behind a password you choose (Tape offers
 the last one, so one password can cover all of a band's songs): they listen
 on any phone, nobody else can. The link is copied and shown as a QR code. Sharing the song
-again updates the same link. The server is a small Vercel app in
+again updates the same link. Songs shared with the same password also get a
+band page listing them all (`c` in the panel copies it), so the band needs
+one link and one password. The server is a small Vercel app in
 [`web/`](web/README.md), with the songs in a private bucket you choose;
 set it up once, then connect Tape:
 

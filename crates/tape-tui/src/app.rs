@@ -25,10 +25,20 @@ pub enum ShareView {
     Uploading,
     Done {
         link: String,
+        /// The band page: every song shared with this password.
+        band: Option<String>,
         password: String,
-        copied: bool,
+        /// Which link is on the clipboard: the song's, or (c) the band page's.
+        copied: Option<Copied>,
     },
     Failed(String),
+}
+
+/// What the share panel put on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Copied {
+    Link,
+    Band,
 }
 
 /// The phone remote panel's facts, from the main loop.
@@ -426,6 +436,13 @@ impl App {
         // shows its link when done). Other keys work as usual.
         if self.share.is_some() && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
             self.share = None;
+            return cmds;
+        }
+        // c copies the band page's link (s would be taken by the transport).
+        if let Some(ShareView::Done { band: Some(band), copied, .. }) = &mut self.share
+            && key.code == KeyCode::Char('c')
+        {
+            *copied = crate::share::copy_to_clipboard(band).then_some(Copied::Band);
             return cmds;
         }
         // The phone remote panel: s turns the remote on or off; n makes or

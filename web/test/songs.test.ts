@@ -11,6 +11,7 @@ import {
   signPass,
 } from "../lib/crypto.js";
 import * as api from "../lib/songs.js";
+import { bands } from "../lib/songs.js";
 import type { Ctx, Env, Result } from "../lib/songs.js";
 import { S3Storage, type Storage } from "../lib/storage.js";
 
@@ -157,7 +158,7 @@ test("share, listen with the password, and nothing without it", async () => {
   assert.equal((await info({ method: "GET", headers, id }, ctx)).status, 401, "expired after 30 days");
 
   // Forgetting clears the cookie.
-  assert.match((await lock({ method: "POST", headers, id }, ctx)).cookie, /^tape_pass=; .*Max-Age=0/);
+  assert.match(String((await lock({ method: "POST", headers, id }, ctx)).cookie), /^tape_pass=; .*Max-Age=0/);
 });
 
 test("a new mix keeps the link and the password", async () => {
@@ -304,4 +305,79 @@ test("S3 links are signed and expire", async () => {
     "content-length;content-type;host",
     "only that size and type",
   );
+});
+
+test("one password is one band: its link lists the band's songs and its password opens them all", async () => {
+  const { ctx, later } = setup();
+  const share = async (title: string, password: string, id?: string) => {
+    const up = await upload({ method: "POST", headers: tape, body: { title, size: 3, password, id } }, ctx);
+    ctx.storage.objects.set(`songs/${up.json.id}/audio.mp3`, "mp3");
+    later(1000);
+    await ready({ method: "POST", headers: tape, id: up.json.id }, ctx);
+    return up.json as { id: string; band: string };
+  };
+  const band = (id: string, action: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}) =>
+    bands({ method: "GET", headers: {}, ...init, id, action }, ctx) as Promise<Answer>;
+
+  const a = await share("Song A", "Garage Band 74");
+  const b = await share("Song B", "garage band 74"); // case and spaces don't matter
+  const other = await share("Other", "another band");
+  assert.match(a.band, /^https:\/\/share\.example\/b\/[A-Za-z0-9_-]{22}$/);
+  assert.equal(b.band, a.band, "the same password, the same band");
+  assert.notEqual(other.band, a.band);
+  const bandId = a.band.split("/").pop()!;
+  assert.ok(!JSON.stringify([...ctx.storage.objects]).toLowerCase().includes("garage"), "no password stored");
+
+  // Locked without the band's password; unknown bands answer the same.
+  assert.equal((await band(bandId, "songs")).status, 401);
+  const unlockWith = (password: string, id = bandId) => band(id, "unlock", { method: "POST", body: { password } });
+  assert.equal((await unlockWith("another band")).status, 401);
+  assert.equal((await unlockWith("garage band 74", "C".repeat(22))).status, 401);
+  assert.equal((await band(bandId, "nonsense")).status, 404);
+
+  const ok = await unlockWith("GARAGE-BAND-74");
+  assert.equal(ok.status, 200);
+  assert.match(ok.cookie, new RegExp(`^tape_band_${bandId}=.*; Path=/api/; Max-Age=\\d+; HttpOnly; SameSite=Lax; Secure`));
+  const headers = { cookie: cookieOf(ok) };
+  const list = await band(bandId, "songs", { headers });
+  assert.equal(list.status, 200);
+  assert.deepEqual(
+    list.json.songs.map((s: { title: string }) => s.title),
+    ["Song B", "Song A"],
+    "the band's songs, newest first",
+  );
+
+  // The band's pass opens its songs, not another band's.
+  assert.equal((await info({ method: "GET", headers, id: a.id }, ctx)).status, 200);
+  assert.equal((await audio({ method: "GET", headers, id: b.id }, ctx)).status, 302);
+  assert.equal((await info({ method: "GET", headers, id: other.id }, ctx)).status, 401);
+
+  // A song shared anew with another password leaves the band.
+  await share("Song A", "another band", a.id);
+  assert.deepEqual(
+    (await band(bandId, "songs", { headers })).json.songs.map((s: { title: string }) => s.title),
+    ["Song B"],
+  );
+  assert.equal((await info({ method: "GET", headers, id: a.id }, ctx)).status, 401);
+
+  // Forgetting: on the band page, or on any song's page.
+  assert.match(String((await band(bandId, "lock", { method: "POST" })).cookie), new RegExp(`^tape_band_${bandId}=; .*Max-Age=0`));
+  const forget = await lock({ method: "POST", headers, id: b.id }, ctx);
+  assert.match(String(forget.cookie), new RegExp(`tape_band_${bandId}=; Path=/api/; Max-Age=0`));
+});
+
+test("a band's pass is checked before storage is read, and opens no song outside the band", async () => {
+  const { ctx } = setup();
+  const up = await upload({ method: "POST", headers: tape, body: { title: "S", size: 3, password: "garage band" } }, ctx);
+  const bandId = up.json.band.split("/").pop();
+  counting(ctx.storage);
+  const forged = { cookie: `tape_band_${bandId}=${encodeURIComponent("9999999999999.abcdefghijklmnop.forged")}` };
+  assert.equal((await bands({ method: "GET", headers: forged, id: bandId, action: "songs" }, ctx)).status, 401);
+  assert.equal((await info({ method: "GET", headers: forged, id: up.json.id }, ctx)).status, 401);
+  assert.equal(ctx.storage.reads, 0, "forged passes cost no storage reads");
+
+  // A song's own pass is no band pass.
+  const song = await unlock({ method: "POST", headers: {}, body: { password: "garage band" }, id: up.json.id }, ctx);
+  const swapped = { cookie: `tape_band_${bandId}=${encodeURIComponent(cookieOf(song).split("=")[1])}` };
+  assert.equal((await bands({ method: "GET", headers: swapped, id: bandId, action: "songs" }, ctx)).status, 401);
 });

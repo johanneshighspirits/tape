@@ -7,6 +7,11 @@ remember one). The page plays the mix on any phone or computer, lock-screen
 controls included. Sharing the song again puts the new mix behind the same
 link.
 
+Every song shared with the same password makes up a band, with a band page
+(`/b/<id>`, shown in Tape) that lists all its songs, newest first. Send the
+band page once: after its password it opens every song, new ones included,
+without asking again.
+
 Each Tape user runs their own copy: a free Vercel project plus a private
 storage bucket of their choice.
 
@@ -20,6 +25,12 @@ storage bucket of their choice.
 - A correct password sets a signed, HttpOnly cookie that only that song's API
   sees, for 30 days ("forget password" on the page clears it). Giving a song
   a new password signs out every device that used the old one.
+- A band's ID is derived from the password with scrypt and a salt from the
+  server's secret: unguessable, and it gives nothing away about the
+  password. The band page needs the password too. Its cookie (also signed,
+  HttpOnly, 30 days) opens only songs whose current password is the band's;
+  a song shared anew with another password leaves the band. "forget
+  password" on a song's page also forgets band passes.
 - The MP3 is only handed out after that check, as a signed bucket link that
   expires after 6 hours. Uploads use signed links that expire after 15
   minutes and take only an MP3 of the size Tape announced; only Tape has the
@@ -122,7 +133,9 @@ lib/songs.ts      the API: upload, ready, unlock, lock, info, audio, page
 lib/crypto.ts     passwords, IDs, signed cookies
 lib/storage.ts    S3-compatible storage, or a folder for development
 src/player.ts     the player page's script (built to public/player.js)
-public/           the landing page and the player page (/s/<id>)
+src/band.ts       the band page's script (built to public/band.js)
+public/           the landing page, the player page (/s/<id>) and the
+                  band page (/b/<id>)
 dev.ts            local server for development
 test/             the API's tests
 ```

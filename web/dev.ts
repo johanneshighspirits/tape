@@ -13,7 +13,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { audio, type Ctx, info, lock, page, ready, type Req, type Result, send, unlock, upload } from "./lib/songs.js";
+import { audio, bands, type Ctx, info, lock, page, ready, type Req, type Result, send, unlock, upload } from "./lib/songs.js";
 import { LocalStorage } from "./lib/storage.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -120,6 +120,8 @@ createServer(async (req, res) => {
       const m = url.pathname.match(/^\/api\/songs\/([^/]+)\/([a-z]+)$/);
       const route = m ? routes[m[2]] : undefined;
       if (m && route) return send(res, await route({ ...request, id: m[1] }, ctx));
+      const b = url.pathname.match(/^\/api\/bands\/([^/]+)\/([a-z]+)$/);
+      if (b) return send(res, await bands({ ...request, id: b[1], action: b[2] }, ctx));
       return send(res, { status: 404, json: { error: "not found" } });
     }
 
@@ -136,7 +138,8 @@ createServer(async (req, res) => {
       });
       return res.end(result.html ?? "");
     }
-    let file = url.pathname === "/" ? "/index.html" : url.pathname;
+    // /b/<id> is the band page (as vercel.json rewrites it).
+    let file = url.pathname === "/" ? "/index.html" : /^\/b\/[^/]+\/?$/.test(url.pathname) ? "/band.html" : url.pathname;
     if (!extname(file)) file += ".html";
     const path = resolve(join(root, "public", file));
     if (!path.startsWith(join(root, "public") + "/") || !existsSync(path)) {

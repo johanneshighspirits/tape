@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Songs · Tape</title>
+    <style>
+      :root {
+        --bg: #111;
+        --fg: #eee;
+        --dim: #777;
+        --key: #222;
+        --line: #444;
+        --play: #3c3;
+        --warn: #db3;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f4f4f4;
+          --fg: #111;
+          --dim: #888;
+          --key: #fff;
+          --line: #bbb;
+          --play: #191;
+          --warn: #a80;
+        }
+      }
+      [hidden] {
+        display: none !important;
+      }
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        padding-bottom: calc(16px + env(safe-area-inset-bottom));
+        min-height: 100vh;
+        min-height: 100dvh;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px ui-monospace,
+          Menlo,
+          monospace;
+        display: flex;
+        flex-direction: column;
+      }
+      main {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        max-width: 520px;
+        width: 100%;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        color: var(--dim);
+        font-size: 14px;
+        gap: 12px;
+      }
+      header b {
+        color: var(--fg);
+        font-weight: 600;
+        letter-spacing: 0.3em;
+      }
+      h1 {
+        margin: 8px 0 0;
+        font-size: 20px;
+        font-weight: 600;
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+      button {
+        font: inherit;
+        color: var(--fg);
+        background: var(--key);
+        border: 2px solid var(--line);
+        border-radius: 12px;
+        height: 96px;
+        font-size: 22px;
+        touch-action: manipulation;
+      }
+      button:active {
+        transform: scale(0.96);
+      }
+      button:disabled {
+        opacity: 0.3;
+      }
+      .link {
+        background: none;
+        border: 0;
+        height: auto;
+        font-size: 13px;
+        color: var(--dim);
+        text-decoration: underline;
+        padding: 0;
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-top: 18vh;
+      }
+      form label {
+        color: var(--dim);
+        font-size: 14px;
+        text-align: center;
+      }
+      form input {
+        font: inherit;
+        font-size: 22px;
+        text-align: center;
+        padding: 14px;
+        border-radius: 12px;
+        border: 2px solid var(--line);
+        background: var(--key);
+        color: var(--fg);
+        letter-spacing: 0.08em;
+      }
+      form button {
+        height: 64px;
+        font-size: 18px;
+      }
+      .msg {
+        text-align: center;
+        color: var(--warn);
+        min-height: 1.4em;
+        font-size: 14px;
+      }
+      .note {
+        text-align: center;
+        color: var(--dim);
+        margin-top: 18vh;
+        line-height: 1.6;
+      }
+          ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      ul a {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        padding: 18px 16px;
+        border: 2px solid var(--line);
+        border-radius: 12px;
+        background: var(--key);
+        color: var(--fg);
+        text-decoration: none;
+        font-size: 18px;
+      }
+      ul a:active {
+        transform: scale(0.98);
+      }
+      ul a span {
+        overflow-wrap: anywhere;
+      }
+      ul a small {
+        color: var(--dim);
+        font-size: 13px;
+        white-space: nowrap;
+      }
+    </style>
+    <script src="/band.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header><b>TAPE</b><button class="link" id="lock" hidden>forget password</button></header>
+
+      <h1>Songs</h1>
+
+      <form id="unlock" hidden>
+        <label for="password">These songs are protected. Enter the band's password:</label>
+        <input id="password" name="password" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required />
+        <button type="submit">Show the songs</button>
+        <div class="msg" id="unlock-msg"></div>
+      </form>
+
+      <div class="note" id="note" hidden></div>
+
+      <ul id="songs" hidden></ul>
+    </main>
+  </body>
+</html>

@@ -7,6 +7,10 @@
     {
       "source": "/s/:id",
       "destination": "/api/page?id=:id"
+    },
+    {
+      "source": "/b/:id",
+      "destination": "/band"
     }
   ],
   "functions": {

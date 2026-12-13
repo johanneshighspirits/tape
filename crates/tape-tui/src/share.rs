@@ -1,6 +1,7 @@
 //! Sharing a song as a listening link: the L–R mix as an MP3, uploaded to
 //! the user's own share server (the web app in `web/`, deployed on Vercel),
-//! which answers with a link and a password for the band.
+//! which answers with a link and a password for the band, and the band
+//! page's link: one page listing every song shared with that password.
 //!
 //! The server is set once with `tape --share-server <URL>` (the upload key is
 //! asked for, not typed on the command line). Each song remembers its link in
@@ -49,6 +50,10 @@ pub struct ShareRecord {
     pub id: String,
     pub link: String,
     pub password: String,
+    /// The band page: every song shared with this password (servers since
+    /// Tape 0.5 have one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<String>,
 }
 
 const RECORD_FILE: &str = "share.json";
@@ -108,6 +113,8 @@ impl Upload {
 struct Started {
     id: String,
     link: String,
+    #[serde(default)]
+    band: Option<String>,
     #[serde(rename = "putUrl")]
     put_url: String,
 }
@@ -204,8 +211,13 @@ fn upload(
         return Err(refused(res.status().as_u16(), &text, "finishing the upload"));
     }
 
-    let record =
-        ShareRecord { server: server.url.clone(), id: started.id, link: started.link, password: password.to_string() };
+    let record = ShareRecord {
+        server: server.url.clone(),
+        id: started.id,
+        link: started.link,
+        password: password.to_string(),
+        band: started.band,
+    };
     record.save(song_dir)?;
     Ok(record)
 }
@@ -248,6 +260,7 @@ mod tests {
             id: "i".into(),
             link: "https://s/s/i".into(),
             password: "p".into(),
+            band: Some("https://s/b/b".into()),
         };
         r.save(&dir).unwrap();
         assert_eq!(ShareRecord::load(&dir), Some(r));

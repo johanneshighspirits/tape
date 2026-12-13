@@ -4,8 +4,10 @@
 // none is given, and stored only as a scrypt hash. A correct password earns
 // a cookie that unlocks that one song for a while: an expiry, a fingerprint
 // of the password's hash and an HMAC over both and the song ID, made with the
-// server's secret. A forged cookie is refused before storage is read, and a
-// new password (a new fingerprint) locks out every device that knew the old one.
+// server's secret. The songs of a band (one password) share one hash, so a
+// band's pass, signed the same way, opens all of them. A forged cookie is
+// refused before storage is read, and a new password (a new fingerprint)
+// locks out every device that knew the old one.
 
 import { type BinaryLike, createHmac, randomBytes, type ScryptOptions, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 
@@ -17,12 +19,12 @@ function scrypt(password: BinaryLike, salt: BinaryLike, length: number, options:
 const SCRYPT = { N: 1 << 14, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const KEY_LEN = 32;
 
-/** An unguessable song ID: 128 random bits, URL-safe. */
+/** An unguessable song ID: 128 random bits, URL-safe (band IDs look the same). */
 export function newId(): string {
   return randomBytes(16).toString("base64url");
 }
 
-/** Song IDs as `newId` makes them (also keeps storage keys safe). */
+/** Song and band IDs as made here (also keeps storage keys safe). */
 export function validId(id: unknown): id is string {
   return typeof id === "string" && /^[A-Za-z0-9_-]{22}$/.test(id);
 }
@@ -65,6 +67,17 @@ let noSong: Promise<string> | undefined;
 export function noSongHash(): Promise<string> {
   noSong ??= hashPassword(randomBytes(16).toString("hex"));
   return noSong;
+}
+
+/**
+ * The band a password belongs to: every song shared with the same password
+ * is one band, listed at /b/<band ID>. Derived with scrypt and a salt from
+ * the server's secret, so the ID can't be traced back to the password, and
+ * the same password always gives the same band.
+ */
+export async function bandIdFor(secret: string, password: string): Promise<string> {
+  const salt = mac(secret, "band-salt");
+  return (await scrypt(normalize(password), salt, 16, SCRYPT)).toString("base64url");
 }
 
 export async function checkPassword(password: string, stored: string): Promise<boolean> {

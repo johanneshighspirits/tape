@@ -381,8 +381,9 @@ fn ui_loop(
             }
             app.share = Some(match result {
                 Ok(r) => app::ShareView::Done {
-                    copied: share::copy_to_clipboard(&r.link),
+                    copied: share::copy_to_clipboard(&r.link).then_some(app::Copied::Link),
                     link: r.link,
+                    band: r.band,
                     password: r.password,
                 },
                 Err(e) => app::ShareView::Failed(e),

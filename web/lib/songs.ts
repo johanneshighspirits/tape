@@ -4,9 +4,10 @@
 // tests call it directly.
 //
 // Tape (holding the upload key):
-//   POST /api/upload            { title, size, id?, password? } -> { id, link, putUrl, password? }
+//   POST /api/upload            { title, size, id?, password? } -> { id, link, band, putUrl, password? }
 //     (password: the one Tape's user chose; without it a new song gets one
-//     made here, which the answer carries)
+//     made here, which the answer carries. band: the band page's link, for
+//     every song with this password)
 //     then PUTs the MP3 to putUrl, then
 //   POST /api/songs/:id/ready   -> { ok }
 // A listener:
@@ -15,11 +16,18 @@
 //   POST /api/songs/:id/unlock  { password } -> sets the song's pass cookie
 //   GET  /api/songs/:id/info    -> { title, ready, updated, size } (needs the pass)
 //   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
-//   POST /api/songs/:id/lock    -> forgets the pass on this device
+//   POST /api/songs/:id/lock    -> forgets the pass on this device (and band passes)
+// A band (every song shared with one password):
+//   GET  /b/:id                 -> the band page: its songs, after the password
+//   POST /api/bands/:id/unlock  { password } -> sets the band's pass cookie,
+//                                  which opens each of its songs too
+//   GET  /api/bands/:id/songs   -> { songs: [{ id, title, updated }] } (needs the pass)
+//   POST /api/bands/:id/lock    -> forgets the band's pass on this device
 
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 
 import {
+  bandIdFor,
   checkPassword,
   fingerprint,
   hashPassword,
@@ -42,8 +50,10 @@ export interface Req {
   method?: string;
   headers?: IncomingHttpHeaders;
   body?: unknown;
-  /** The song ID from the route, if the route has one. */
+  /** The song or band ID from the route, if the route has one. */
   id?: string;
+  /** What a band route asks for: unlock, songs or lock. */
+  action?: string;
 }
 
 /** What a handler answers: a status with JSON, HTML or a redirect, maybe a cookie. */
@@ -52,7 +62,7 @@ export interface Result {
   json?: unknown;
   html?: string;
   location?: string;
-  cookie?: string;
+  cookie?: string | string[];
 }
 
 export interface Ctx {
@@ -74,6 +84,20 @@ export interface Meta {
   updated?: number;
   /** The size Tape announced for the upload under way. */
   expect?: number;
+  /** The band it belongs to: the one its password names (see `bandIdFor`). */
+  band?: string;
+}
+
+/**
+ * A band, kept as `bands/<id>.json`: the hash its songs share (so the band's
+ * pass opens them) and its songs, newest last. A song counts only while its
+ * own details still name the band, so a song shared anew with another
+ * password leaves.
+ */
+export interface Band {
+  hash: string;
+  created: number;
+  songs: string[];
 }
 
 /** How long a correct password unlocks a song on a device. */
@@ -95,6 +119,11 @@ function limits(env: Env) {
 
 const metaKey = (id: string) => `songs/${id}/meta.json`;
 const audioKey = (id: string) => `songs/${id}/audio.mp3`;
+const bandKey = (id: string) => `bands/${id}.json`;
+/** A band's pass cookie: one per band, as a device may know several. */
+const BAND_COOKIE = "tape_band_";
+/** What a band's pass is signed for (never a song ID, so the two can't be swapped). */
+const bandPassId = (id: string) => `band.${id}`;
 
 const fail = (status: number, error: string): Result => ({ status, json: { error } });
 
@@ -137,18 +166,37 @@ function secure(req: Req, env: Env): boolean {
   return origin(req, env).startsWith("https://");
 }
 
+/** The band passes the request carries: [band ID, cookie value]. */
+function bandCookies(req: Req): [string, string][] {
+  const found: [string, string][] = [];
+  for (const part of String(header(req, "cookie") ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    const band = k.startsWith(BAND_COOKIE) ? k.slice(BAND_COOKIE.length) : "";
+    if (validId(band)) found.push([band, decodeURIComponent(v.join("="))]);
+  }
+  return found;
+}
+
 /**
- * The song's details if the request carries a pass for it, else null. A
- * missing or forged pass is turned away before storage is touched, so
- * strangers can't run up storage requests.
+ * The song's details if the request carries a pass for it (the song's own,
+ * or its band's), else null. A missing or forged pass is turned away before
+ * storage is touched, so strangers can't run up storage requests.
  */
 async function songWithPass(req: Req, ctx: Ctx): Promise<(Meta & { hash: string }) | null> {
   const { secret } = config(ctx.env);
   if (!validId(req.id)) return null;
-  const fp = readPass(secret, req.id, cookie(req, "tape_pass"), ctx.now());
-  if (!fp) return null;
+  const now = ctx.now();
+  const own = readPass(secret, req.id, cookie(req, "tape_pass"), now);
+  const bands = bandCookies(req).flatMap(([band, value]) => {
+    const fp = readPass(secret, bandPassId(band), value, now);
+    return fp ? [{ band, fp }] : [];
+  });
+  if (!own && bands.length === 0) return null;
   const meta = await ctx.storage.getJson<Meta>(metaKey(req.id));
-  return meta?.hash && sameSecret(fp, fingerprint(secret, meta.hash)) ? { ...meta, hash: meta.hash } : null;
+  if (!meta?.hash) return null;
+  const want = fingerprint(secret, meta.hash);
+  const ok = (own && sameSecret(own, want)) || bands.some((b) => b.band === meta.band && sameSecret(b.fp, want));
+  return ok ? { ...meta, hash: meta.hash } : null;
 }
 
 /** The request's JSON body, or an empty object. */
@@ -186,21 +234,18 @@ export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   if (wanted !== undefined && !meta) return fail(404, "no such song: share it anew");
   const id = meta && validId(wanted) ? wanted : newId();
   meta ??= { created: ctx.now(), ready: false, version: 0 };
-  let made: string | undefined;
-  if (typeof chosen === "string") {
-    // A new hash only for a new password: the same one keeps every
-    // device that unlocked the song unlocked.
-    if (!meta.hash || !(await checkPassword(chosen, meta.hash))) meta.hash = await hashPassword(chosen);
-  } else if (!meta.hash) {
-    made = newPassword();
-    meta.hash = await hashPassword(made);
-  }
   // Room for it? One listing of the bucket (this mix's old size doesn't count).
   const used = (await ctx.storage.totalSize("songs/")) - (meta.size ?? 0);
   if (used + size > max.total) {
     const gb = (n: number) => (n / GiB).toFixed(1);
     return fail(507, `the share server is full (${gb(used)} of ${gb(max.total)} GB): delete old songs from the bucket`);
   }
+  // The password in effect: the one chosen, one made here for a new song,
+  // or (none given) the song's own, which keeps its band.
+  let made: string | undefined;
+  if (typeof chosen !== "string" && !meta.hash) made = newPassword();
+  const password = typeof chosen === "string" ? chosen : made;
+  if (password !== undefined) await joinBand(ctx, id, meta, password);
   meta.title = name;
   meta.expect = size;
   await ctx.storage.putJson(metaKey(id), meta);
@@ -209,13 +254,43 @@ export async function upload(req: Req, ctx: Ctx): Promise<Result> {
     "content-type": "audio/mpeg",
     "content-length": String(size),
   });
-  const json: { id: string; link: string; putUrl: string; password?: string } = {
+  const json: { id: string; link: string; band?: string; putUrl: string; password?: string } = {
     id,
     link: `${origin(req, ctx.env)}/s/${id}`,
+    band: meta.band && `${origin(req, ctx.env)}/b/${meta.band}`,
     putUrl,
   };
   if (made) json.password = made;
   return { status: 200, json };
+}
+
+/**
+ * Puts the song (details `meta`, not saved yet) in the band `password`
+ * names, taking the band's hash, and out of any band it was in before.
+ */
+async function joinBand(ctx: Ctx, id: string, meta: Meta, password: string): Promise<void> {
+  const { secret } = config(ctx.env);
+  const bandId = await bandIdFor(secret, password);
+  let band = await ctx.storage.getJson<Band>(bandKey(bandId));
+  if (!band) {
+    // A new band takes over the song's hash if the password is the song's
+    // own, so every device that unlocked the song stays unlocked.
+    const keep = meta.hash && (await checkPassword(password, meta.hash)) ? meta.hash : undefined;
+    band = { hash: keep ?? (await hashPassword(password)), created: ctx.now(), songs: [] };
+  }
+  if (meta.band && meta.band !== bandId) {
+    const old = await ctx.storage.getJson<Band>(bandKey(meta.band));
+    if (old?.songs.includes(id)) {
+      old.songs = old.songs.filter((s) => s !== id);
+      await ctx.storage.putJson(bandKey(meta.band), old);
+    }
+  }
+  meta.hash = band.hash;
+  meta.band = bandId;
+  if (!band.songs.includes(id)) {
+    band.songs.push(id);
+    await ctx.storage.putJson(bandKey(bandId), band);
+  }
 }
 
 /** POST /api/songs/:id/ready: the upload is done. */
@@ -260,18 +335,32 @@ export async function unlock(req: Req, ctx: Ctx): Promise<Result> {
   };
 }
 
-/** POST /api/songs/:id/lock: forget the password on this device. */
+/**
+ * POST /api/songs/:id/lock: forget the password on this device: the song's
+ * pass, and any band pass, which would open it again.
+ */
 export async function lock(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "POST") return fail(405, "POST only");
   if (!validId(req.id)) return fail(404, "no such song");
-  return { status: 200, json: { ok: true }, cookie: passCookie(req, ctx, "", 0) };
+  const bands = bandCookies(req).map(([band]) => bandCookie(req, ctx, band, "", 0));
+  return { status: 200, json: { ok: true }, cookie: [passCookie(req, ctx, "", 0), ...bands] };
+}
+
+function cookieAttrs(req: Req, ctx: Ctx, path: string, maxAge: number): string {
+  // Never readable by scripts.
+  const attrs = [`Path=${path}`, `Max-Age=${maxAge}`, "HttpOnly", "SameSite=Lax"];
+  if (secure(req, ctx.env)) attrs.push("Secure");
+  return attrs.join("; ");
 }
 
 function passCookie(req: Req, ctx: Ctx, value: string, maxAge: number): string {
-  // Only sent to this song's API, never readable by scripts.
-  const attrs = [`Path=/api/songs/${req.id}`, `Max-Age=${maxAge}`, "HttpOnly", "SameSite=Lax"];
-  if (secure(req, ctx.env)) attrs.push("Secure");
-  return `tape_pass=${encodeURIComponent(value)}; ${attrs.join("; ")}`;
+  // Only sent to this song's API.
+  return `tape_pass=${encodeURIComponent(value)}; ${cookieAttrs(req, ctx, `/api/songs/${req.id}`, maxAge)}`;
+}
+
+function bandCookie(req: Req, ctx: Ctx, band: string, value: string, maxAge: number): string {
+  // Sent to the band's API and to every song's (each checks it is its band).
+  return `${BAND_COOKIE}${band}=${encodeURIComponent(value)}; ${cookieAttrs(req, ctx, "/api/", maxAge)}`;
 }
 
 /** GET /api/songs/:id/info: what the player shows. */
@@ -298,6 +387,60 @@ export async function audio(req: Req, ctx: Ctx): Promise<Result> {
   if (!meta || !req.id) return fail(401, "locked");
   if (!meta.ready) return fail(404, "not uploaded yet");
   return { status: 302, location: await ctx.storage.signedUrl(audioKey(req.id), "GET", AUDIO_SECONDS) };
+}
+
+/** /api/bands/:id/:action: a band's unlock, songs and lock. */
+export async function bands(req: Req, ctx: Ctx): Promise<Result> {
+  switch (req.action) {
+    case "unlock":
+      return bandUnlock(req, ctx);
+    case "songs":
+      return bandSongs(req, ctx);
+    case "lock":
+      return bandLock(req, ctx);
+    default:
+      return fail(404, "not found");
+  }
+}
+
+/** POST /api/bands/:id/unlock: the band's password, for its pass cookie. */
+export async function bandUnlock(req: Req, ctx: Ctx): Promise<Result> {
+  if (req.method !== "POST") return fail(405, "POST only");
+  const { password } = body(req);
+  if (!validId(req.id) || typeof password !== "string" || password.length > 1024) return fail(401, "wrong password");
+  const band = await ctx.storage.getJson<Band>(bandKey(req.id));
+  // The same work and answer whether the band exists or not.
+  const ok = await checkPassword(password, band?.hash ?? (await noSongHash()));
+  if (!ok || !band) return fail(401, "wrong password");
+  const expires = ctx.now() + PASS_DAYS * 24 * 3600 * 1000;
+  const pass = signPass(config(ctx.env).secret, bandPassId(req.id), band.hash, expires);
+  return { status: 200, json: { ok: true }, cookie: bandCookie(req, ctx, req.id, pass, PASS_DAYS * 24 * 3600) };
+}
+
+/** GET /api/bands/:id/songs: the band's songs that can be played, newest first. */
+export async function bandSongs(req: Req, ctx: Ctx): Promise<Result> {
+  if (req.method !== "GET") return fail(405, "GET only");
+  const { secret } = config(ctx.env);
+  if (!validId(req.id)) return fail(401, "locked");
+  // A forged pass is turned away before storage is read.
+  const fp = readPass(secret, bandPassId(req.id), cookie(req, BAND_COOKIE + req.id), ctx.now());
+  if (!fp) return fail(401, "locked");
+  const band = await ctx.storage.getJson<Band>(bandKey(req.id));
+  if (!band || !sameSecret(fp, fingerprint(secret, band.hash))) return fail(401, "locked");
+  const metas = await Promise.all(band.songs.map((id) => ctx.storage.getJson<Meta>(metaKey(id))));
+  const songs = band.songs
+    .map((id, i) => ({ id, meta: metas[i] }))
+    .filter(({ meta }) => meta?.ready && meta.band === req.id && meta.hash === band.hash)
+    .map(({ id, meta }) => ({ id, title: meta?.title ?? "Untitled", updated: meta?.updated ?? meta?.created ?? 0 }))
+    .sort((a, b) => b.updated - a.updated);
+  return { status: 200, json: { songs } };
+}
+
+/** POST /api/bands/:id/lock: forget the band's password on this device. */
+export async function bandLock(req: Req, ctx: Ctx): Promise<Result> {
+  if (req.method !== "POST") return fail(405, "POST only");
+  if (!validId(req.id)) return fail(404, "no such band");
+  return { status: 200, json: { ok: true }, cookie: bandCookie(req, ctx, req.id, "", 0) };
 }
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -327,7 +470,7 @@ export function contextFromEnv(env: Env = process.env): Ctx {
 
 /** Writes a handler's result to a Node response (Vercel and `dev.ts`). */
 export function send(res: ServerResponse, result: Result): void {
-  const headers: Record<string, string> = { "cache-control": "no-store" };
+  const headers: Record<string, string | string[]> = { "cache-control": "no-store" };
   if (result.cookie) headers["set-cookie"] = result.cookie;
   if (result.location) headers.location = result.location;
   if (result.json !== undefined) headers["content-type"] = "application/json";
@@ -339,14 +482,17 @@ export function send(res: ServerResponse, result: Result): void {
 /** A request as Vercel's Node runtime hands it over: parsed query and body. */
 type VercelRequest = IncomingMessage & { query?: Record<string, string | string[]>; body?: unknown };
 
-/** A Vercel function for `handler`; `id` comes from the `[id]` route. */
+/** A Vercel function for `handler`; `id` and `action` come from the `[id]` and `[action]` routes. */
 export function vercel(handler: (req: Req, ctx: Ctx) => Promise<Result>) {
   return async (req: VercelRequest, res: ServerResponse): Promise<void> => {
     try {
       const ctx = contextFromEnv();
-      const q = req.query?.id;
-      const id = Array.isArray(q) ? q[0] : q;
-      send(res, await handler({ method: req.method, headers: req.headers, body: req.body, id }, ctx));
+      const param = (name: string) => {
+        const q = req.query?.[name];
+        return Array.isArray(q) ? q[0] : q;
+      };
+      const request: Req = { method: req.method, headers: req.headers, body: req.body, id: param("id"), action: param("action") };
+      send(res, await handler(request, ctx));
     } catch (e) {
       console.error(e);
       send(res, fail(500, "server error"));

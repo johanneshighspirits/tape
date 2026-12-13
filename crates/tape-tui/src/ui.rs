@@ -14,7 +14,7 @@ use tape_core::time::format_counter;
 use tape_core::{NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
-use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, StopReturn};
+use crate::app::{App, Copied, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, StopReturn};
 use crate::font;
 use crate::prefs::{Pref, Prefs, ThemeColor};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -338,21 +338,36 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             lines.push(say(format!("Mixing L–R to MP3…{pct}")));
         }
         ShareView::Uploading => lines.push(say("Uploading the mix…".into())),
-        ShareView::Done { link, password, copied } => {
+        ShareView::Done { link, band, password, copied } => {
             qr = qr_lines(link);
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled("● shared", Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
-                Span::styled(if *copied { "  (link copied)" } else { "" }, dim()),
+                Span::styled(
+                    match copied {
+                        Some(Copied::Link) => "  (link copied)",
+                        Some(Copied::Band) => "  (band page copied)",
+                        None => "",
+                    },
+                    dim(),
+                ),
             ]));
             lines.push(say(link.clone()));
             lines.push(Line::from(vec![
                 Span::raw("  password  "),
                 Span::styled(password.clone(), Style::new().add_modifier(Modifier::BOLD)),
             ]));
+            if let Some(band) = band {
+                lines.push(Line::default());
+                lines.push(say("Band page, every song with this password:".into()));
+                lines.push(say(band.clone()));
+            }
             lines.push(Line::default());
-            lines.push(note("Send both to the band. Sharing again (e s) puts the".into()));
-            lines.push(note("new mix behind the same link.".into()));
+            lines.push(note("Send the link and password to the band. Sharing again".into()));
+            lines.push(note("(e s) puts the new mix behind the same link.".into()));
+            if band.is_some() {
+                lines.push(note("c copies the band page".into()));
+            }
         }
         ShareView::Failed(e) => {
             for chunk in wrap(&format!("Not shared: {e}"), 60) {
@@ -1754,14 +1769,21 @@ mod tests {
         assert_eq!(app.share_password, "garling band");
 
         let link = "https://tape-share.example/s/AAAAAAAAAAAAAAAAAAAAAA";
-        app.share = Some(ShareView::Done { link: link.into(), password: "k7fp-q2mx-9tha".into(), copied: true });
+        let band = "https://tape-share.example/b/BBBBBBBBBBBBBBBBBBBBBB";
+        app.share = Some(ShareView::Done {
+            link: link.into(),
+            band: Some(band.into()),
+            password: "k7fp-q2mx-9tha".into(),
+            copied: Some(Copied::Link),
+        });
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
         let text: String = (0..50)
             .flat_map(|y| (0..100).map(move |x| (x, y)))
             .map(|(x, y)| buf[(x, y)].symbol().to_string())
             .collect();
-        for want in ["SHARE", link, "password  k7fp-q2mx-9tha", "(link copied)", "▀"] {
+        for want in ["SHARE", link, "password  k7fp-q2mx-9tha", "(link copied)", band, "c copies the band page", "▀"]
+        {
             assert!(text.contains(want), "{want}");
         }
         press(&mut app, KeyCode::Esc);

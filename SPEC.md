@@ -212,6 +212,12 @@ Status: draft. Open decisions are listed at the end.
   shared, else the last one used (kept in the config), so a band can have one
   password for all its songs. At least 6 characters; case, spaces and dashes
   don't matter. A new password signs out devices that knew the old one.
+- Every song shared with one password is a band: the server derives the
+  band's ID from the password (scrypt, salted with its secret) and answers
+  each upload with the band page's link (`/b/<id>`), shown in the panel
+  under the password; `c` copies it. The band page asks for the password
+  once, lists the band's songs newest first, and its cookie opens each of
+  them. Re-sharing with another password moves the song to that band.
 - The listening page (`/s/<id>`) is named after the song before the
   password (title, heading, link preview); only the mix is protected.
 - The server keeps only the password's hash; a
