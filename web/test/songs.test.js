@@ -10,7 +10,7 @@ import {
   readPass,
   signPass,
 } from "../lib/crypto.js";
-import { audio, info, lock, ready, unlock, upload } from "../lib/songs.js";
+import { audio, info, lock, page, ready, unlock, upload } from "../lib/songs.js";
 import { S3Storage } from "../lib/storage.js";
 
 const env = {
@@ -240,6 +240,24 @@ test("strangers never reach storage or the password hashing", async () => {
   assert.equal(ctx.storage.reads, 0);
   assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "x" }, id }, ctx)).status, 401);
   assert.equal(ctx.storage.reads, 1, "an unknown song: one read");
+});
+
+test("the player page is named after its song, before the password", async () => {
+  const { ctx } = setup();
+  counting(ctx.storage);
+  const template = '<title>Tape</title><h1 id="title"></h1>';
+  const body = { title: 'Blue <Song> & "Co"', size: 3 };
+  const { id } = (await upload({ method: "POST", headers: tape, body }, ctx)).json;
+  const named = await page({ method: "GET", headers: {}, id }, ctx, template);
+  assert.equal(named.status, 200);
+  assert.match(named.html, /<title>Blue &lt;Song&gt; &amp; &quot;Co&quot; · Tape<\/title>/);
+  assert.match(named.html, /<meta property="og:title" content="Blue &lt;Song&gt; &amp; &quot;Co&quot;" \/>/);
+  assert.match(named.html, /<h1 id="title">Blue &lt;Song&gt;/);
+  const unknown = await page({ method: "GET", headers: {}, id: "Z".repeat(22) }, ctx, template);
+  assert.equal(unknown.html, template, "unknown songs: the plain page");
+  const reads = ctx.storage.reads;
+  await page({ method: "GET", headers: {}, id: "../x" }, ctx, template);
+  assert.equal(ctx.storage.reads, reads, "a malformed ID reads nothing");
 });
 
 test("missing secrets stop the server instead of running unprotected", async () => {

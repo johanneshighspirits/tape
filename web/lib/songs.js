@@ -10,6 +10,8 @@
 //     then PUTs the MP3 to putUrl, then
 //   POST /api/songs/:id/ready   -> { ok }
 // A listener:
+//   GET  /s/:id                 -> the player page, named after the song
+//                                  (the name is no secret; the mix is)
 //   POST /api/songs/:id/unlock  { password } -> sets the song's pass cookie
 //   GET  /api/songs/:id/info    -> { title, ready, updated, size } (needs the pass)
 //   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
@@ -247,6 +249,26 @@ export async function audio(req, ctx) {
   return { status: 302, location: await ctx.storage.signedUrl(audioKey(req.id), "GET", AUDIO_SECONDS) };
 }
 
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+/**
+ * GET /s/:id: the player page (`template`, public/player.html) with the
+ * song's name in its title, heading and link preview, so tabs and chats
+ * show which song it is before the password is given.
+ */
+export async function page(req, ctx, template) {
+  if (req.method !== "GET" && req.method !== "HEAD") return fail(405, "GET only");
+  const meta = validId(req.id) ? await ctx.storage.getJson(metaKey(req.id)) : null;
+  if (!meta?.title) return { status: 200, html: template };
+  const name = escapeHtml(meta.title);
+  const head = `<title>${name} · Tape</title>\n    <meta property="og:title" content="${name}" />`;
+  const html = template
+    .replace("<title>Tape</title>", head)
+    .replace('<h1 id="title"></h1>', `<h1 id="title">${name}</h1>`);
+  return { status: 200, html };
+}
+
 /** The context for a real request: storage and settings from the environment. */
 export function contextFromEnv(env = process.env) {
   return { storage: storageFromEnv(env), env, now: () => Date.now() };
@@ -258,8 +280,9 @@ export function send(res, result) {
   if (result.cookie) headers["set-cookie"] = result.cookie;
   if (result.location) headers.location = result.location;
   if (result.json !== undefined) headers["content-type"] = "application/json";
+  if (result.html !== undefined) headers["content-type"] = "text/html; charset=utf-8";
   res.writeHead(result.status, headers);
-  res.end(result.json !== undefined ? JSON.stringify(result.json) : undefined);
+  res.end(result.json !== undefined ? JSON.stringify(result.json) : result.html);
 }
 
 /** A Vercel function for `handler`; `id` comes from the `[id]` route. */

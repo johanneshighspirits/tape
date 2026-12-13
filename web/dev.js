@@ -12,7 +12,7 @@ import { createServer } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { audio, info, lock, ready, send, unlock, upload } from "./lib/songs.js";
+import { audio, info, lock, page, ready, send, unlock, upload } from "./lib/songs.js";
 import { LocalStorage } from "./lib/storage.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -109,8 +109,20 @@ createServer(async (req, res) => {
       return send(res, { status: 404, json: { error: "not found" } });
     }
 
-    // Pages: /s/<id> is the player, the rest from public/ (clean URLs).
-    let file = url.pathname.startsWith("/s/") ? "/player.html" : url.pathname === "/" ? "/index.html" : url.pathname;
+    // Pages: /s/<id> is the player, named after its song; the rest from
+    // public/ (clean URLs).
+    const s = url.pathname.match(/^\/s\/([^/]+)\/?$/);
+    if (s) {
+      const template = readFileSync(join(root, "public", "player.html"), "utf8");
+      const result = await page({ method: req.method, headers: req.headers, id: s[1] }, ctx, template);
+      res.writeHead(result.status, {
+        ...vercelHeaders,
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      return res.end(result.html ?? "");
+    }
+    let file = url.pathname === "/" ? "/index.html" : url.pathname;
     if (!extname(file)) file += ".html";
     const path = resolve(join(root, "public", file));
     if (!path.startsWith(join(root, "public") + "/") || !existsSync(path)) {

@@ -1,7 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
-  "rewrites": [{ "source": "/s/:id", "destination": "/player" }],
+  "rewrites": [{ "source": "/s/:id", "destination": "/api/page?id=:id" }],
+  "functions": { "api/page.js": { "includeFiles": "public/player.html" } },
   "headers": [
     {
       "source": "/(.*)",

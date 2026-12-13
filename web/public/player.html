@@ -228,6 +228,8 @@
     <main>
       <header><b>TAPE</b><button class="link" id="lock" hidden>forget password</button></header>
 
+      <h1 id="title"></h1>
+
       <form id="unlock" hidden>
         <label for="password">This song is protected. Enter its password:</label>
         <input id="password" name="password" autocomplete="off" autocapitalize="none" spellcheck="false" required />
@@ -238,7 +240,6 @@
       <div class="note" id="note" hidden></div>
 
       <section id="player" hidden>
-        <h1 id="title"></h1>
         <div id="counter">00:00:000</div>
         <div id="state">STOPPED</div>
         <div id="timeline" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuenow="0">

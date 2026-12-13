@@ -210,6 +210,8 @@ Status: draft. Open decisions are listed at the end.
   shared, else the last one used (kept in the config), so a band can have one
   password for all its songs. At least 6 characters; case, spaces and dashes
   don't matter. A new password signs out devices that knew the old one.
+- The listening page (`/s/<id>`) is named after the song before the
+  password (title, heading, link preview); only the mix is protected.
 - The server keeps only the password's hash; a
   correct password earns a signed cookie for that song only; the MP3 lives in
   a private S3-compatible bucket and is handed out as a link that expires.

@@ -24,6 +24,9 @@ storage bucket of their choice.
   expires after 6 hours. Uploads use signed links that expire after 15
   minutes and take only an MP3 of the size Tape announced; only Tape has the
   upload key.
+- The song's name is not secret: the page shows it in its title, heading
+  and link preview before the password, so tabs and chats show which song
+  is which. Everything else needs the password.
 - Pages are `noindex` and send no referrer.
 
 Anyone with the password can of course save what they hear. The password
@@ -41,8 +44,9 @@ Little or nothing, and the server keeps it that way:
 - **Listening is free on R2**: no charge for data going out. The phone
   fetches the MP3 straight from the bucket, not through Vercel.
 - **Strangers reach nothing.** Requests without a valid pass are turned away
-  before the bucket is read and without hashing; only a password try reads
-  the bucket once (and costs about 50 ms of hashing).
+  before the bucket is read and without hashing; only opening a song's page
+  (for its name) or trying a password reads the bucket once, and a password
+  try costs about 50 ms of hashing.
 
 What is left, and how to keep it at zero:
 
@@ -50,8 +54,9 @@ What is left, and how to keep it at zero:
   monthly limits the site pauses instead. (On Pro, set a limit under
   Settings → Billing → Spend Management.)
 - **Password tries**: add a rate limit in Vercel → Firewall for
-  `/api/songs/*/unlock`, for example 20 requests a minute per IP. That stops
-  both password guessing and anyone trying to use up the Hobby limits.
+  `/api/songs/*/unlock` and `/s/*`, for example 20 requests a minute per IP.
+  That stops both password guessing and anyone trying to use up the Hobby
+  limits.
 - **R2 requests**: 1 million writes and 10 million reads a month are free;
   a share uses a handful, a play a few reads. Someone with a password
   could fetch the MP3 over and over with a script while the link is valid;
@@ -85,7 +90,7 @@ Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
    It asks for the upload key (`TAPE_UPLOAD_KEY`). `tape --share-server off`
    forgets it.
 5. **Firewall**: Vercel → Firewall → add a rate limit rule for
-   `/api/songs/*/unlock`, for example 20 requests a minute per IP (see
+   `/api/songs/*/unlock` and `/s/*`, for example 20 requests a minute per IP (see
    [What it can cost](#what-it-can-cost)).
 6. Optional: `TAPE_MAX_MIX_MB` and `TAPE_MAX_STORAGE_GB` change the storage
    limits (100 MB a mix, 9 GB in all).
@@ -105,8 +110,9 @@ and prints a development upload key. Point Tape at it with
 ## Layout
 
 ```
-api/            Vercel functions, one per route (thin wrappers)
-lib/songs.js    the API: upload, ready, unlock, lock, info, audio
+api/            Vercel functions, one per route (thin wrappers); page.js
+                fills the song's name into public/player.html for /s/<id>
+lib/songs.js    the API: upload, ready, unlock, lock, info, audio, page
 lib/crypto.js   passwords, IDs, signed cookies
 lib/storage.js  S3-compatible storage, or a folder for development
 public/         the landing page and the player (/s/<id>)
