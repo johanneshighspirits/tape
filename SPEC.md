@@ -146,6 +146,16 @@ Status: draft. Open decisions are listed at the end.
   just jump. Playing plays on after it. Stop halts it where it is, a wind key
   turns it into a normal wind, and the stop key during a locate steps on to the
   next return (play start, then L).
+- **MIDI remote (MMC).** Tape listens for MIDI Machine Control on every MIDI
+  input (an interface's MIDI in, USB controllers, network MIDI), with no setup,
+  and picks up devices plugged in later. Each command works like its key: stop
+  (stepping back through its returns like `.`), play, deferred play, pause
+  (toggles play), rewind, fast forward, record strobe and record exit (punch in
+  and out), locate to a time code, and locate to GP0–GP3 = locate points 1–4.
+  Remote record is off by default, so a stray press can't punch in; both are
+  switched in settings, which also lists the MIDI inputs heard. CoreMIDI is
+  bound by hand with calls from Mac OS X 10.0, so it runs on Yosemite.
+  `cargo run -p tape-engine --example mmc -- play` sends MMC without hardware.
 - When play starts after a jump, the transport waits a moment until the tracks are
   cued (like a capstan spinning up) before the counter starts moving.
 
@@ -339,7 +349,7 @@ Rules that keep this split possible:
 - Recording a stereo pair onto two tracks.
 - Bounce / ping-pong tracks onto a free track.
 - Varispeed (speed and pitch together, like tape).
-- MIDI controller for transport and faders.
+- MIDI controller for faders (transport is done: MMC).
 - 000–999 tape counter display mode.
 - Graphical .app front end and browser/WebAssembly front end (see Architecture).
 

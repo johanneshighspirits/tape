@@ -20,6 +20,7 @@ use tape_engine::{DeviceChoice, Engine, EngineOptions};
 use crate::app::App;
 use crate::config::Config;
 use crate::picker::Outcome;
+use tape_engine::midi::MidiInput;
 
 #[derive(Parser)]
 #[command(name = "tape", version, about = "An 8-track tape recorder for the terminal")]
@@ -153,8 +154,12 @@ fn run() -> Result<(), String> {
     cfg.save();
     ui::set_theme(&cfg.prefs);
 
+    // MIDI remote control: one input for the whole run (connecting takes a
+    // moment the first time, so it starts now, in the background).
+    let midi = MidiInput::start();
+
     let mut terminal = ratatui::init();
-    let result = session(&mut terminal, &mut cfg, cli.song.as_deref(), cli.rate, cli.dev_reload);
+    let result = session(&mut terminal, &mut cfg, &midi, cli.song.as_deref(), cli.rate, cli.dev_reload);
     ratatui::restore();
     match result {
         Ok(true) => {
@@ -171,6 +176,7 @@ fn run() -> Result<(), String> {
 fn session(
     terminal: &mut ratatui::DefaultTerminal,
     cfg: &mut Config,
+    midi: &MidiInput,
     song: Option<&Path>,
     rate: u32,
     dev_reload: bool,
@@ -225,7 +231,7 @@ fn session(
             }
             Err(e) => return Err(e),
         };
-        match ui_loop(terminal, engine, use_picker, &mut check, cfg)? {
+        match ui_loop(terminal, engine, use_picker, &mut check, cfg, midi)? {
             Outcome::Done(()) => {}
             Outcome::Quit => return Ok(false),
             Outcome::Reload => return Ok(true),
@@ -250,10 +256,12 @@ fn ui_loop(
     back_to_songs: bool,
     reload: picker::ReloadCheck,
     cfg: &mut Config,
+    midi: &MidiInput,
 ) -> Result<Outcome<()>, String> {
     let mut app = App::new();
     app.prefs = cfg.prefs;
     apply_prefs(&mut engine, &app.prefs);
+    midi.take(); // nothing from before the song opened
     app.back_to_songs = back_to_songs;
     app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
     let frame_time = Duration::from_millis(33);
@@ -266,6 +274,14 @@ fn ui_loop(
         }
         for notice in engine.poll() {
             app.notify(notice);
+        }
+        app.midi_sources = midi.sources();
+        app.midi_error = midi.error();
+        for mmc in midi.take() {
+            let snap = engine.snapshot();
+            for cmd in app.remote(mmc, &snap, engine.info()) {
+                engine.send(cmd);
+            }
         }
         let snap = engine.snapshot();
         let meters = engine.meters();

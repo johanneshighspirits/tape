@@ -9,6 +9,7 @@ mod bounce;
 pub mod ca;
 mod disk;
 pub mod library;
+pub mod midi;
 pub mod project;
 mod rt;
 mod shared;

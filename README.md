@@ -76,12 +76,24 @@ Every key works whatever section has focus, so you can set L while recording.
 | + / - | fine level ±0.1 dB (PgUp / PgDn ±6 dB); z / x / c pan (Z / X ±1%); m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
-| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed (all songs); tape saturation and monitor mode (this song) |
+| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitor mode (this song) |
 | l 1–4 / L 1–4 | go to / store locate point |
 | < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
 | u | undo the last take (every track recorded in it) |
 | e w / e m / e t | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW |
 | q | back to the song list, or quit (everything is saved) |
+
+## MIDI remote
+
+Tape follows **MIDI Machine Control (MMC)** from any MIDI input, such as the
+MIDI in on an audio interface: play, stop, pause, rewind, fast forward, locate
+to a time and locate points 1–4 (GP0–GP3). Nothing to set up; the settings page
+(`,`) lists the inputs it hears. MMC record is ignored until you turn on
+"MIDI may record" there. To try it without hardware:
+
+```bash
+cargo run -p tape-engine --example mmc -- play
+```
 
 ## Layout
 

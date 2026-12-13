@@ -9,11 +9,13 @@
 //! - [`session`]: the song model (tracks made of recorded segments).
 //! - [`time`]: tape counter formatting.
 //! - [`level`]: gain advice from a level check.
+//! - [`mmc`]: MIDI Machine Control messages (remote transport).
 //! - [`tape`]: tape saturation on playback.
 
 pub mod deck;
 pub mod level;
 pub mod mixer;
+pub mod mmc;
 pub mod protocol;
 pub mod session;
 pub mod tape;

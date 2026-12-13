@@ -87,6 +87,11 @@ pub struct Prefs {
     pub scrub_db: Option<f32>,
     /// How fast a nudge scrubs, × play speed.
     pub scrub_speed: f32,
+    /// Follow MIDI Machine Control (MMC) from MIDI inputs.
+    pub midi_remote: bool,
+    /// Let MMC record (punch in). Off by default, so a stray press on a
+    /// controller can't record over a take.
+    pub remote_record: bool,
 }
 
 impl Default for Prefs {
@@ -97,6 +102,8 @@ impl Default for Prefs {
             wind_db: Some(tape_engine::WIND_DB),
             scrub_db: Some(tape_engine::WIND_DB),
             scrub_speed: tape_core::deck::SCRUB_SPEED,
+            midi_remote: true,
+            remote_record: false,
         }
     }
 }
@@ -109,6 +116,8 @@ pub enum Pref {
     Wind,
     Scrub,
     ScrubSpeed,
+    MidiRemote,
+    RemoteRecord,
 }
 
 impl Pref {
@@ -119,6 +128,8 @@ impl Pref {
             Pref::Wind => "Wind sound",
             Pref::Scrub => "Scrub sound",
             Pref::ScrubSpeed => "Scrub speed",
+            Pref::MidiRemote => "MIDI remote (MMC)",
+            Pref::RemoteRecord => "MIDI may record",
         }
     }
 
@@ -129,6 +140,8 @@ impl Pref {
             Pref::Wind => "How loud the tape is while winding and locating.",
             Pref::Scrub => "How loud the tape is while nudging with ← → on the counter.",
             Pref::ScrubSpeed => "How fast a nudge plays the tape: slower is easier to follow.",
+            Pref::MidiRemote => "Play, stop, wind and locate from MIDI Machine Control.",
+            Pref::RemoteRecord => "Off: MMC record is ignored, so a stray press can't punch in.",
         }
     }
 }
@@ -141,6 +154,10 @@ fn step_volume(db: Option<f32>, up: bool) -> Option<f32> {
         (Some(db), false) if db - VOLUME_STEP_DB < VOLUME_MIN_DB - 0.01 => None,
         (Some(db), false) => Some(db - VOLUME_STEP_DB),
     }
+}
+
+fn on_off(on: bool) -> String {
+    if on { "on" } else { "off" }.into()
 }
 
 pub fn volume_text(db: Option<f32>) -> String {
@@ -164,6 +181,8 @@ impl Prefs {
                 let i = if up { (i + 1).min(SCRUB_SPEEDS.len() - 1) } else { i.saturating_sub(1) };
                 self.scrub_speed = SCRUB_SPEEDS[i];
             }
+            Pref::MidiRemote => self.midi_remote = !self.midi_remote,
+            Pref::RemoteRecord => self.remote_record = !self.remote_record,
         }
     }
 
@@ -174,6 +193,8 @@ impl Prefs {
             Pref::Wind => volume_text(self.wind_db),
             Pref::Scrub => volume_text(self.scrub_db),
             Pref::ScrubSpeed => format!("{}×", self.scrub_speed),
+            Pref::MidiRemote => on_off(self.midi_remote),
+            Pref::RemoteRecord => on_off(self.remote_record),
         }
     }
 }

@@ -131,32 +131,40 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
         Line::from(Span::styled(format!(" {text}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)))
     };
     lines.push(heading("PREFERENCES · all songs"));
-    let mut help = "";
+    let mut help = String::new();
     for (i, setting) in SettingsRow::ALL.iter().enumerate() {
         if *setting == SettingsRow::Tape {
             lines.push(Line::default());
             lines.push(heading("THIS SONG · saved with it"));
         }
-        let (label, value, swatch, about) = match *setting {
+        let (label, value, swatch, about): (&str, String, _, String) = match *setting {
+            SettingsRow::Pref(Pref::MidiRemote) => {
+                let about = match (&app.midi_error, app.midi_sources.as_slice()) {
+                    (Some(e), _) => e.clone(),
+                    (None, []) => "MMC from MIDI inputs. None found yet: is the interface on?".into(),
+                    (None, names) => format!("MMC from: {}", names.join(", ")),
+                };
+                (Pref::MidiRemote.label(), app.prefs.value_text(Pref::MidiRemote), None, about)
+            }
             SettingsRow::Pref(pref) => {
                 let swatch = match pref {
                     Pref::Highlight => Some(app.prefs.highlight.color()),
                     Pref::Accent => Some(app.prefs.accent.color()),
                     _ => None,
                 };
-                (pref.label(), app.prefs.value_text(pref), swatch, pref.help())
+                (pref.label(), app.prefs.value_text(pref), swatch, pref.help().into())
             }
             SettingsRow::Tape => (
                 "Tape saturation",
                 snap.tape.label().to_string(),
                 None,
-                "Off, light, hot or distorted: on playback and exports.",
+                "Off, light, hot or distorted: on playback and exports.".into(),
             ),
             SettingsRow::Monitor => (
                 "Monitor",
                 snap.monitor.label().to_string(),
                 None,
-                "What armed tracks let you hear: auto, input or off.",
+                "What armed tracks let you hear: auto, input or off.".into(),
             ),
         };
         let chosen = i == row;
@@ -1625,6 +1633,63 @@ mod tests {
             deck.wind(512); // still winding when the next press comes
         }
         assert_eq!(stops, [40, 10, 0], "locate 1, L, zero, then nothing");
+    }
+
+    #[test]
+    fn midi_machine_control_works_like_the_keys() {
+        use tape_core::Command;
+        use tape_core::mmc::Mmc;
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        deck.tracks[0].armed = true;
+        deck.locates[1] = Some(96_000);
+        let mut app = App::new();
+        app.song = crate::app::SongView { length: 900_000, start: Some(2_000), end: None };
+        let run = |app: &mut App, deck: &mut Deck, mmc| {
+            let snap = deck.snapshot(deck.state.wants_roll(), [false; NUM_TRACKS]);
+            let cmds = app.remote(mmc, &snap, &info);
+            for c in &cmds {
+                deck.handle(c);
+            }
+            while deck.state.is_winding() {
+                deck.wind(512);
+            }
+            cmds
+        };
+
+        deck.position = 48_000;
+        assert_eq!(run(&mut app, &mut deck, Mmc::Play), [Command::Play]);
+        deck.advance(4800);
+        assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Stop], "pause stops");
+        assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Locate(48_000)], "stop steps back like .");
+        assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Play], "pause again plays");
+        assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Stop]);
+
+        // Record is ignored unless allowed in settings.
+        assert!(run(&mut app, &mut deck, Mmc::RecordStrobe).is_empty());
+        app.prefs.remote_record = true;
+        assert_eq!(run(&mut app, &mut deck, Mmc::RecordStrobe), [Command::Record]);
+        assert_eq!(run(&mut app, &mut deck, Mmc::RecordExit), [Command::Play], "punch out");
+        run(&mut app, &mut deck, Mmc::Stop);
+
+        // Locate to a time code, or to locate point 2 (register GP1).
+        let t = tape_core::mmc::MmcTime { hours: 0, minutes: 0, seconds: 3, frames: 0, subframes: 0, fps: 25.0 };
+        assert_eq!(run(&mut app, &mut deck, Mmc::Locate(t)), [Command::Locate(144_000)]);
+        assert_eq!(run(&mut app, &mut deck, Mmc::LocateRegister(1)), [Command::RecallLocate(1)]);
+        assert!(run(&mut app, &mut deck, Mmc::LocateRegister(0)).is_empty(), "locate point 1 is empty");
+
+        // Turned off in settings, MIDI does nothing.
+        app.prefs.midi_remote = false;
+        assert!(run(&mut app, &mut deck, Mmc::Play).is_empty());
     }
 
     #[test]

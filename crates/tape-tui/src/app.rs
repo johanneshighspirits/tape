@@ -8,6 +8,7 @@ use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportStat
 use tape_engine::{EngineInfo, Notice};
 
 use crate::prefs::{Pref, Prefs};
+use tape_core::mmc::Mmc;
 
 /// Column index of the master strip.
 pub const MASTER: usize = NUM_TRACKS;
@@ -52,12 +53,14 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    pub const ALL: [SettingsRow; 7] = [
+    pub const ALL: [SettingsRow; 9] = [
         SettingsRow::Pref(Pref::Highlight),
         SettingsRow::Pref(Pref::Accent),
         SettingsRow::Pref(Pref::Wind),
         SettingsRow::Pref(Pref::Scrub),
         SettingsRow::Pref(Pref::ScrubSpeed),
+        SettingsRow::Pref(Pref::MidiRemote),
+        SettingsRow::Pref(Pref::RemoteRecord),
         SettingsRow::Tape,
         SettingsRow::Monitor,
     ];
@@ -147,6 +150,9 @@ pub struct App {
     /// `prefs_changed` is set.
     pub prefs: Prefs,
     pub prefs_changed: bool,
+    /// MIDI inputs listened to for MMC (from the main loop), or why not.
+    pub midi_sources: Vec<String>,
+    pub midi_error: Option<String>,
     /// Per track: where it has audio and how many takes it holds. Filled by
     /// the main loop while the track info panel is open.
     pub audio: [(Vec<(u64, u64)>, usize); NUM_TRACKS],
@@ -186,6 +192,8 @@ impl App {
             settings: None,
             prefs: Prefs::default(),
             prefs_changed: false,
+            midi_sources: Vec::new(),
+            midi_error: None,
             audio: Default::default(),
             status: None,
             input_levels: [0.0; NUM_TRACKS],
@@ -538,6 +546,70 @@ impl App {
 }
 
 impl App {
+    /// A MIDI Machine Control command from a MIDI input: the same as the
+    /// matching key, so stop steps through its returns like `.` does.
+    pub fn remote(&mut self, mmc: Mmc, snap: &Snapshot, info: &EngineInfo) -> Vec<Command> {
+        let mut cmds = Vec::new();
+        if !self.prefs.midi_remote {
+            return cmds;
+        }
+        let what = match mmc {
+            Mmc::Stop => {
+                self.press(TransportKey::Stop, snap, &mut cmds);
+                "stop"
+            }
+            Mmc::Play | Mmc::DeferredPlay => {
+                self.press(TransportKey::Play, snap, &mut cmds);
+                "play"
+            }
+            Mmc::Pause => {
+                let playing = snap.transport != TransportState::Stopped;
+                cmds.push(if playing { Command::Stop } else { Command::Play });
+                if playing { "pause" } else { "play" }
+            }
+            Mmc::FastForward => {
+                self.press(TransportKey::FastForward, snap, &mut cmds);
+                "fast forward"
+            }
+            Mmc::Rewind => {
+                self.press(TransportKey::Rewind, snap, &mut cmds);
+                "rewind"
+            }
+            Mmc::RecordStrobe if !self.prefs.remote_record => {
+                self.info("MIDI record ignored: allow it in settings (,)");
+                return cmds;
+            }
+            Mmc::RecordStrobe => {
+                self.press(TransportKey::Record, snap, &mut cmds);
+                "record"
+            }
+            Mmc::RecordExit => {
+                if snap.transport == TransportState::Recording {
+                    cmds.push(Command::Play);
+                }
+                "punch out"
+            }
+            Mmc::Locate(t) => {
+                cmds.push(Command::Locate(t.to_frames(info.sample_rate)));
+                "locate"
+            }
+            Mmc::LocateRegister(i) => match snap.locates.get(i as usize) {
+                Some(Some(_)) => {
+                    cmds.push(Command::RecallLocate(i));
+                    "locate point"
+                }
+                _ => {
+                    self.info(format!("MIDI: locate point {} is empty", i + 1));
+                    return cmds;
+                }
+            },
+        };
+        if !cmds.is_empty() {
+            self.info(format!("MIDI: {what}"));
+        }
+        cmds
+    }
+
     /// The marker before (or after) the tape: zero, L, R and the locate points.
     /// During a locate it counts from where the tape is heading, so quick
     /// presses step on through the markers.

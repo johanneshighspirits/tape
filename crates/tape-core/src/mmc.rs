@@ -1,0 +1,223 @@
+//! MIDI Machine Control (MMC): the MIDI standard for remote-controlling tape
+//! machines. Messages are System Exclusive:
+//!
+//! ```text
+//! F0 7F <device> 06 <command> [<command> ...] F7
+//! ```
+//!
+//! Commands 01–3F are one byte; 40–77 are followed by a byte count and that
+//! many data bytes. Every device ID is accepted (7F is "all call").
+
+/// A machine command Tape acts on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mmc {
+    Stop,
+    Play,
+    /// Play once a locate in progress has finished (Tape: the same as play).
+    DeferredPlay,
+    FastForward,
+    Rewind,
+    /// Punch in (from stop: record + play).
+    RecordStrobe,
+    /// Punch out, keep playing.
+    RecordExit,
+    Pause,
+    /// Go to a time code position.
+    Locate(MmcTime),
+    /// Go to a stored position: general-purpose register GP0–GP7 (0–7).
+    LocateRegister(u8),
+}
+
+/// A standard MMC time: hours, minutes, seconds, frames and 1/100 frames at
+/// the frame rate the message says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MmcTime {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+    pub frames: u8,
+    pub subframes: u8,
+    pub fps: f64,
+}
+
+impl MmcTime {
+    /// From the five standard-time bytes `hr mn sc fr ff`.
+    fn from_bytes(b: &[u8]) -> Option<Self> {
+        let [hr, mn, sc, fr, ff] = *b else { return None };
+        let fps = match (hr >> 5) & 0b11 {
+            0 => 24.0,
+            1 => 25.0,
+            2 => 29.97,
+            _ => 30.0,
+        };
+        Some(MmcTime {
+            hours: hr & 0x1F,
+            minutes: mn & 0x3F,
+            seconds: sc & 0x3F,
+            frames: fr & 0x1F,
+            subframes: ff & 0x7F,
+            fps,
+        })
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.hours as f64 * 3600.0
+            + self.minutes as f64 * 60.0
+            + self.seconds as f64
+            + (self.frames as f64 + self.subframes as f64 / 100.0) / self.fps
+    }
+
+    /// The tape position, in frames at `sample_rate`.
+    pub fn to_frames(&self, sample_rate: u32) -> u64 {
+        (self.seconds() * sample_rate as f64).round() as u64
+    }
+}
+
+const LOCATE: u8 = 0x44;
+const LOCATE_FIELD: u8 = 0x00;
+const LOCATE_TARGET: u8 = 0x01;
+/// Field names of the general-purpose registers GP0–GP7.
+const GP0: u8 = 0x08;
+const GP7: u8 = 0x0F;
+
+/// The commands in one complete SysEx message (`F0 … F7`). Anything that is
+/// not MMC, or that Tape does not use, gives nothing.
+pub fn parse(msg: &[u8]) -> Vec<Mmc> {
+    let mut out = Vec::new();
+    let body = match msg {
+        [0xF0, 0x7F, _device, 0x06, rest @ ..] => rest,
+        _ => return out,
+    };
+    let body = body.strip_suffix(&[0xF7]).unwrap_or(body);
+    let mut i = 0;
+    while i < body.len() {
+        let cmd = body[i];
+        i += 1;
+        if cmd >= 0x40 {
+            // Extended command: a count, then that many bytes.
+            let Some(&count) = body.get(i) else { break };
+            let data = body.get(i + 1..i + 1 + count as usize).unwrap_or(&[]);
+            i += 1 + count as usize;
+            if cmd == LOCATE {
+                match data {
+                    [LOCATE_TARGET, time @ ..] => {
+                        if let Some(t) = MmcTime::from_bytes(time.get(..5).unwrap_or(&[])) {
+                            out.push(Mmc::Locate(t));
+                        }
+                    }
+                    [LOCATE_FIELD, field, ..] if (GP0..=GP7).contains(field) => {
+                        out.push(Mmc::LocateRegister(field - GP0));
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        out.extend(match cmd {
+            0x01 => Some(Mmc::Stop),
+            0x02 => Some(Mmc::Play),
+            0x03 => Some(Mmc::DeferredPlay),
+            0x04 => Some(Mmc::FastForward),
+            0x05 => Some(Mmc::Rewind),
+            0x06 => Some(Mmc::RecordStrobe),
+            0x07 => Some(Mmc::RecordExit),
+            0x09 => Some(Mmc::Pause),
+            _ => None,
+        });
+    }
+    out
+}
+
+/// Collects SysEx messages from a MIDI byte stream that may split them over
+/// several packets, and turns the MMC ones into commands. Other MIDI (notes,
+/// clock, ...) passes by; realtime bytes inside a SysEx are allowed.
+#[derive(Debug, Default)]
+pub struct MmcReader {
+    sysex: Vec<u8>,
+    inside: bool,
+}
+
+/// Longest SysEx kept; MMC messages are far shorter.
+const SYSEX_MAX: usize = 256;
+
+impl MmcReader {
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Mmc>) {
+        for &b in bytes {
+            match b {
+                0xF0 => {
+                    self.sysex.clear();
+                    self.sysex.push(b);
+                    self.inside = true;
+                }
+                0xF7 if self.inside => {
+                    self.sysex.push(b);
+                    self.inside = false;
+                    out.extend(parse(&self.sysex));
+                    self.sysex.clear();
+                }
+                0xF8.. => {} // realtime: may appear anywhere
+                0x80..=0xEF | 0xF1..=0xF6 => {
+                    // Any other status byte ends a SysEx without its F7.
+                    self.inside = false;
+                    self.sysex.clear();
+                }
+                _ if self.inside && self.sysex.len() < SYSEX_MAX => self.sysex.push(b),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_commands() {
+        assert_eq!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x02, 0xF7]), [Mmc::Play]);
+        assert_eq!(parse(&[0xF0, 0x7F, 0x00, 0x06, 0x01, 0xF7]), [Mmc::Stop], "any device ID");
+        assert_eq!(
+            parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x05, 0x04, 0x09, 0xF7]),
+            [Mmc::Rewind, Mmc::FastForward, Mmc::Pause]
+        );
+        assert!(parse(&[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]).is_empty(), "not MMC");
+        assert!(parse(&[0xF0, 0x7F, 0x7F, 0x07, 0x01, 0xF7]).is_empty(), "an MMC response, not a command");
+    }
+
+    #[test]
+    fn locate_to_a_time() {
+        // 25 fps (type 1), 0h 1m 30s 12 frames 50/100.
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x06, 0x01, 0b0010_0000, 1, 30, 12, 50, 0xF7];
+        let [Mmc::Locate(t)] = parse(&msg)[..] else { panic!("{:?}", parse(&msg)) };
+        assert_eq!((t.minutes, t.seconds, t.frames, t.fps), (1, 30, 12, 25.0));
+        assert_eq!(t.to_frames(48_000), 90 * 48_000 + (12.5 / 25.0 * 48_000.0) as u64);
+    }
+
+    #[test]
+    fn locate_to_a_register() {
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x02, 0x00, 0x09, 0xF7];
+        assert_eq!(parse(&msg), [Mmc::LocateRegister(1)]);
+    }
+
+    #[test]
+    fn unknown_extended_commands_are_skipped() {
+        // 0x47 SHUTTLE with 3 data bytes, then PLAY.
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x47, 0x03, 0x10, 0x20, 0x30, 0x02, 0xF7];
+        assert_eq!(parse(&msg), [Mmc::Play]);
+        assert!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x09]).is_empty(), "cut short");
+    }
+
+    #[test]
+    fn the_reader_joins_split_packets_and_ignores_other_midi() {
+        let mut r = MmcReader::default();
+        let mut out = Vec::new();
+        r.feed(&[0x90, 60, 100, 0xF0, 0x7F, 0x7F], &mut out);
+        r.feed(&[0xF8, 0x06], &mut out); // a clock tick in the middle
+        r.feed(&[0x02, 0xF7, 0x80, 60, 0], &mut out);
+        assert_eq!(out, [Mmc::Play]);
+        // A SysEx cut off by another status byte is dropped.
+        out.clear();
+        r.feed(&[0xF0, 0x7F, 0x7F, 0x06, 0x90, 0x01, 0xF7], &mut out);
+        assert!(out.is_empty());
+    }
+}
