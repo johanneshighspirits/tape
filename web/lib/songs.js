@@ -83,7 +83,7 @@ function cookie(req, name) {
 }
 
 /** The site's address, for links: PUBLIC_URL, or the request's own host. */
-function origin(req, env) {
+export function origin(req, env) {
   if (env.PUBLIC_URL) return env.PUBLIC_URL.replace(/\/+$/, "");
   const proto = header(req, "x-forwarded-proto") ?? "https";
   return `${proto}://${header(req, "x-forwarded-host") ?? header(req, "host")}`;

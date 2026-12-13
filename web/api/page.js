@@ -1,9 +1,22 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 
-import { page, vercel } from "../lib/songs.js";
+import { origin, page, vercel } from "../lib/songs.js";
 
-// The player page, filled in with the song's name (vercel.json bundles it).
-const template = readFileSync(join(process.cwd(), "public", "player.html"), "utf8");
+// The player page, to fill in with the song's name: bundled next to this
+// function (vercel.json), or else fetched once from the site itself.
+let template;
+async function playerHtml(req, env) {
+  template ??= readFile(new URL("../public/player.html", import.meta.url), "utf8").catch(async () => {
+    const res = await fetch(`${origin(req, env)}/player`);
+    if (!res.ok) throw new Error(`player page ${res.status}`);
+    return res.text();
+  });
+  try {
+    return await template;
+  } catch (e) {
+    template = undefined; // try again next time
+    throw e;
+  }
+}
 
-export default vercel((req, ctx) => page(req, ctx, template));
+export default vercel(async (req, ctx) => page(req, ctx, await playerHtml(req, ctx.env)));
