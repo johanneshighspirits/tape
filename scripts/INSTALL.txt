@@ -2,17 +2,21 @@ Tape: installing
 ================
 
 Tape is one file, `tape`, that runs in Terminal. It works on Apple Silicon
-Macs and on Intel Macs with OS X 10.10 Yosemite or later.
+Macs and on Intel Macs from 2008 on with OS X 10.10 Yosemite or later.
 
-1. Copy it into place:
+1. Copy it into place (the first line makes the folder if it isn't there,
+   as on a fresh Yosemite):
 
-       cp tape /usr/local/bin/
+       sudo mkdir -p /usr/local/bin
+       sudo cp tape /usr/local/bin/
+       sudo chmod +x /usr/local/bin/tape
 
-   If that says "Permission denied": sudo cp tape /usr/local/bin/
+   The last line matters after a USB stick: sticks formatted FAT or exFAT
+   can drop the flag that lets a file run ("Permission denied").
    (Or keep it in ~/bin, if that folder is on your PATH.)
 
-2. If the file came by download, AirDrop or a USB stick, macOS may block it.
-   Clear the flag:
+2. If macOS refuses to open it ("can't be opened", "damaged"), clear the
+   download flag. Files copied from a USB stick usually don't have it:
 
        xattr -d com.apple.quarantine /usr/local/bin/tape
 
@@ -20,8 +24,11 @@ Macs and on Intel Macs with OS X 10.10 Yosemite or later.
 
        tape
 
-   The first time, macOS asks to let Terminal use the microphone. Allow it,
-   or Tape records silence. (System Preferences > Security & Privacy >
-   Privacy > Microphone, if you said no.)
+   On macOS 10.14 Mojave and later, the first start asks to let Terminal
+   use the microphone. Allow it, or Tape records silence. (System
+   Preferences > Security & Privacy > Privacy > Microphone, if you said
+   no.) Older systems, Yosemite included, don't ask: recording just works.
 
 The first start asks where to keep your songs (~/Music/Tape by default).
+Songs are folders: to bring songs from another Mac, copy their folders
+into that one.
