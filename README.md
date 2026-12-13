@@ -77,7 +77,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
 | , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitor mode (this song) |
-| w | phone remote: QR code to scan; `n` in it makes a Wi-Fi network if there is none |
+| w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
 | l 1–4 / L 1–4 | go to / store locate point |
 | < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
 | u | undo the last take (every track recorded in it) |
@@ -89,8 +89,8 @@ Every key works whatever section has focus, so you can set L while recording.
 Tape follows **MIDI Machine Control (MMC)** from any MIDI input, such as the
 MIDI in on an audio interface: play, stop, pause, rewind, fast forward, locate
 to a time and locate points 1–4 (GP0–GP3). Nothing to set up; the settings page
-(`,`) lists the inputs it hears. MMC record is ignored until you turn on
-"Remote may record" there. To try it without hardware:
+(`,`) lists the inputs it hears. MMC record (punch in and out) works too; turn
+off "Remote may record" there if a stray press could punch in. To try it without hardware:
 
 ```bash
 cargo run -p tape-engine --example mmc -- play
@@ -98,13 +98,15 @@ cargo run -p tape-engine --example mmc -- play
 
 ## Phone remote
 
-Press `w` for a QR code; scan it with the phone's camera to get a remote page
+Press `w` for its panel, then `s` to turn it on and show a QR code (nothing
+runs until you do; the info line shows PHONE while it's on, `s` turns it off).
+Scan it with the phone's camera to get a remote page
 with the counter, transport, RTZ, L, R and locate points. Nothing to install,
 no internet needed, but the phone and the Mac must be on the same network.
 No Wi-Fi in the studio? Press `n` in the panel to make a Wi-Fi network called
 “Tape” on the Mac, join it on the phone, then scan (macOS 10.15 and earlier;
-on newer Macs, let the Mac join the phone's hotspot instead). Record buttons
-appear only when "Remote may record" is on in settings.
+on newer Macs, let the Mac join the phone's hotspot instead). The record and
+punch-out buttons disappear when "Remote may record" is off in settings.
 
 ## Layout
 

@@ -51,7 +51,6 @@ impl WebRemote {
             .find_map(|p| TcpListener::bind((Ipv4Addr::UNSPECIFIED, p)).ok())
             .ok_or_else(|| format!("ports {}–{} are all in use", PORTS.start(), PORTS.end()))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let state = Arc::new(State {
             token: token.to_string(),
             events: Mutex::new(VecDeque::new()),
@@ -63,19 +62,18 @@ impl WebRemote {
         let thread = std::thread::Builder::new()
             .name("tape-web".into())
             .spawn(move || {
-                while !st.quit.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let st = st.clone();
-                            let _ = std::thread::Builder::new()
-                                .name("tape-web-conn".into())
-                                .spawn(move || serve(stream, &st));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(15));
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                // Sleeps in accept until a phone connects: no polling. Drop
+                // wakes it with a connection of its own.
+                for stream in listener.incoming() {
+                    if st.quit.load(Ordering::Acquire) {
+                        break;
                     }
+                    let Ok(stream) = stream else {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
+                    let st = st.clone();
+                    let _ = std::thread::Builder::new().name("tape-web-conn".into()).spawn(move || serve(stream, &st));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -110,7 +108,11 @@ impl WebRemote {
 impl Drop for WebRemote {
     fn drop(&mut self) {
         self.state.quit.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
+        // Wake the accept: if that fails, leave the thread rather than hang.
+        let woke = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(1)).is_ok();
+        if let Some(t) = self.thread.take()
+            && woke
+        {
             let _ = t.join();
         }
     }
@@ -252,6 +254,15 @@ mod tests {
         assert!(request(port, &format!("POST /cmd?c=play&k={token}")).starts_with("HTTP/1.1 204"));
         assert!(request(port, &format!("POST /cmd?k={token}&c=p2")).starts_with("HTTP/1.1 204"));
         assert_eq!(web.take(), [Remote::Play, Remote::LocatePoint(1)]);
+    }
+
+    #[test]
+    fn stopping_wakes_the_idle_server_at_once() {
+        let web = WebRemote::start(&new_token()).unwrap();
+        std::thread::sleep(Duration::from_millis(50)); // asleep in accept
+        let t = Instant::now();
+        drop(web);
+        assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
     }
 
     #[test]

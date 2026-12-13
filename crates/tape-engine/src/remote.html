@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="color-scheme" content="dark light">
 <title>Tape remote</title>
@@ -13,7 +13,7 @@
   }
   [hidden] { display: none !important; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; padding: 16px; min-height: 100vh; background: var(--bg); color: var(--fg);
+  body { margin: 0; padding: 16px; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--fg);
          font: 16px ui-monospace, Menlo, monospace; display: flex; flex-direction: column; gap: 14px;
          user-select: none; -webkit-user-select: none; }
   header { display: flex; justify-content: space-between; color: var(--dim); font-size: 14px; }
@@ -21,6 +21,8 @@
              font-variant-numeric: tabular-nums; }
   #state { text-align: center; color: var(--dim); letter-spacing: .3em; font-size: 13px; min-height: 1em; }
   .row { display: grid; gap: 10px; }
+  /* Transport at the bottom, under the thumb; locators up top. */
+  #bottom { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: env(safe-area-inset-bottom); }
   .r4 { grid-template-columns: repeat(4, 1fr); }
   .r3 { grid-template-columns: repeat(3, 1fr); }
   button { font: inherit; color: var(--fg); background: var(--key); border: 2px solid var(--line);
@@ -42,12 +44,6 @@
 <header><span id="song">TAPE</span><span>remote</span></header>
 <div id="counter">--:--:---</div>
 <div id="state"></div>
-<div class="row r4">
-  <button id="rew" class="big" data-c="rew">◀◀</button>
-  <button id="play" class="big" data-c="play">▶</button>
-  <button id="stop" class="big" data-c="stop">■</button>
-  <button id="ff" class="big" data-c="ff">▶▶</button>
-</div>
 <div class="row r3">
   <button data-c="zero">0<small>RTZ</small></button>
   <button data-c="l">L<small>START</small></button>
@@ -59,12 +55,20 @@
   <button data-c="p3" id="p3">3<small>LOCATE</small></button>
   <button data-c="p4" id="p4">4<small>LOCATE</small></button>
 </div>
+<div id="bottom">
 <div class="row r3" id="recrow" hidden>
   <button id="rec" data-c="rec">●<small>RECORD</small></button>
   <button data-c="out">○<small>PUNCH OUT</small></button>
   <span></span>
 </div>
-<div id="off">Not connected to Tape.<br>Is Tape running, with the remote panel open once (w)?<br>Same Wi-Fi as the Mac?</div>
+<div class="row r4">
+  <button id="rew" class="big" data-c="rew">◀◀</button>
+  <button id="play" class="big" data-c="play">▶</button>
+  <button id="stop" class="big" data-c="stop">■</button>
+  <button id="ff" class="big" data-c="ff">▶▶</button>
+</div>
+</div>
+<div id="off">Not connected to Tape.<br>Is Tape running, with the phone remote on (w, then s)?<br>Same Wi-Fi as the Mac?</div>
 <script>
   const key = new URLSearchParams(location.search).get("k") || "";
   const $ = (id) => document.getElementById(id);
@@ -103,7 +107,8 @@
     } catch (e) {
       if (++misses > 3) document.body.classList.add("offline");
     }
-    setTimeout(poll, 150);
+    // Hidden (screen locked, another app): ask rarely, so the Mac has less to do.
+    setTimeout(poll, document.hidden ? 2000 : 150);
   }
 
   document.querySelectorAll("button[data-c]").forEach((b) => {

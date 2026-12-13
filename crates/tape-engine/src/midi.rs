@@ -233,12 +233,13 @@ fn run(st: Arc<State>) {
     st.port.store(port, Ordering::Release);
     reconnect(&st);
     *st.run_loop.lock().unwrap_or_else(|e| e.into_inner()) = Some(CFRunLoop::get_current());
-    // Notifications (devices added or removed) arrive on this run loop. Stop()
-    // may come before the loop runs, so check the flag around it.
+    // Notifications (devices added or removed) arrive on this run loop; it
+    // sleeps until one does or until stopped (Drop keeps stopping it until
+    // this thread ends, so a stop just before the loop starts isn't lost).
     while !st.quit.load(Ordering::Acquire) {
         CFRunLoop::run_in_mode(
             unsafe { core_foundation::runloop::kCFRunLoopDefaultMode },
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(3600),
             false,
         );
     }
@@ -254,10 +255,13 @@ impl Drop for MidiInput {
     fn drop(&mut self) {
         self.state.quit.store(true, Ordering::Release);
         let running = self.state.run_loop.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        // Running: stop the loop and wait (quick). Still connecting: don't
-        // wait for it; it ends on its own once it sees `quit`.
+        // Running: stop the loop until the thread ends (quick). Still
+        // connecting: don't wait for it; it ends on its own once it sees `quit`.
         if let (Some(run_loop), Some(thread)) = (running, self.thread.take()) {
-            run_loop.stop();
+            while !thread.is_finished() {
+                run_loop.stop();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
             let _ = thread.join();
         }
     }

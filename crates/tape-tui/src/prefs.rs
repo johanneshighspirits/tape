@@ -89,8 +89,8 @@ pub struct Prefs {
     pub scrub_speed: f32,
     /// Follow MIDI Machine Control (MMC) from MIDI inputs.
     pub midi_remote: bool,
-    /// Let MMC record (punch in). Off by default, so a stray press on a
-    /// controller can't record over a take.
+    /// Let MIDI and the phone record (punch in). On by default; turn it off
+    /// so a stray press on a controller can't record over a take.
     pub remote_record: bool,
 }
 
@@ -103,7 +103,7 @@ impl Default for Prefs {
             scrub_db: Some(tape_engine::WIND_DB),
             scrub_speed: tape_core::deck::SCRUB_SPEED,
             midi_remote: true,
-            remote_record: false,
+            remote_record: true,
         }
     }
 }

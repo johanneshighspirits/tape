@@ -107,7 +107,7 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
         Layout::vertical([Constraint::Length((fixed + faders).min(middle.height)), Constraint::Fill(1)]).areas(middle);
 
     draw_title(f, title, info);
-    draw_info(f, header, snap, info);
+    draw_info(f, header, app, snap, info);
     draw_counter(f, counter, app, snap);
     draw_mixer(f, mixer, app, snap);
     f.render_widget(Paragraph::new(legend), center_width(legend_area, LEGEND_W));
@@ -253,8 +253,15 @@ fn draw_phone(f: &mut Frame, app: &App) {
         text.push(note(url.clone()));
     }
     text.push(Line::default());
-    match (&p.own_network, &p.url) {
-        (Some(name), _) => {
+    match (p.on, &p.own_network, &p.url) {
+        (false, _, _) => {
+            text.push(say("The phone remote is off: nothing runs, nothing listens.".into()));
+            text.push(say("s turns it on and shows a QR code to scan.".into()));
+            text.push(Line::default());
+            text.push(note("No Wi-Fi here? n turns it on with a Wi-Fi network".into()));
+            text.push(note("of the Mac's own (leaves the current Wi-Fi).".into()));
+        }
+        (true, Some(name), _) => {
             text.push(say(format!("Wi-Fi network “{name}” is on: join it on the phone")));
             text.push(say("first, then scan.".into()));
             if p.url.is_none() {
@@ -262,14 +269,17 @@ fn draw_phone(f: &mut Frame, app: &App) {
             }
             text.push(note("n stops it (the Mac goes back to its usual Wi-Fi)".into()));
         }
-        (None, None) => {
+        (true, None, None) => {
             text.push(say("The Mac is on no network.".into()));
             text.push(say("n makes a Wi-Fi network “Tape” for the phone.".into()));
         }
-        (None, Some(_)) => {
+        (true, None, Some(_)) => {
             text.push(note("Phone and Mac must be on the same Wi-Fi.".into()));
             text.push(note("No Wi-Fi here? n makes one (leaves the current Wi-Fi).".into()));
         }
+    }
+    if p.on {
+        text.push(note("s turns the phone remote off".into()));
     }
     if let Some(e) = &p.error {
         text.push(Line::default());
@@ -293,7 +303,7 @@ fn draw_phone(f: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(" PHONE REMOTE · w closes ");
+        .title(if p.on { " PHONE REMOTE · on · w closes " } else { " PHONE REMOTE · off · w closes " });
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -471,7 +481,7 @@ fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
     f.render_widget(Paragraph::new(line), area);
 }
 
-fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
+fn draw_info(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, info: &EngineInfo) {
     let devices = if info.input_name == info.output_name {
         truncate(&info.input_name, 28)
     } else {
@@ -479,12 +489,13 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
     };
     let line = Line::from(Span::styled(
         format!(
-            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · MON {} · TAPE {}",
+            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · MON {} · TAPE {}{}",
             info.sample_rate as f32 / 1000.0,
             info.buffer_frames,
             info.latency_ms(),
             snap.monitor.label(),
-            snap.tape.label()
+            snap.tape.label(),
+            if app.phone.on { " · PHONE" } else { "" }
         ),
         dim(),
     ));
@@ -1203,7 +1214,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("u", "undo last take, every track recorded in it (files are kept)"),
         ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
         (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
-        ("w", "phone remote: a QR code to scan; n makes a Wi-Fi network if there is none"),
+        ("w", "phone remote: s turns it on (QR code to scan); n makes a Wi-Fi network if there is none"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
@@ -1626,6 +1637,12 @@ mod tests {
 
         press(&mut app, KeyCode::Char('w'));
         assert!(app.phone_panel);
+        assert_eq!(app.phone_request, None, "opening the panel starts nothing");
+        let text = screen(&app);
+        assert!(text.contains("phone remote is off") && !text.contains("PHONE\n"));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.phone_request.take(), Some(true));
+        app.phone.on = true;
         let url = "http://192.168.10.215:7474/?k=0123456789abcdef01234567";
         app.phone.url = Some(url.into());
         let text = screen(&app);
@@ -1638,14 +1655,23 @@ mod tests {
         let light = Style::new().fg(Color::White).bg(Color::White);
         assert!(qr[0].spans.iter().all(|s| s.style == light), "quiet zone on top");
 
+        assert!(text.contains("TAPE light · PHONE"), "the info line says the remote is on");
         // n asks for the Mac's own network; with it on, n asks to stop it.
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.own_network_request.take(), Some(true));
-        app.phone = crate::app::PhoneView { own_network: Some("Tape".into()), ..Default::default() };
+        assert_eq!(app.phone_request, None, "already on");
+        app.phone = crate::app::PhoneView { on: true, own_network: Some("Tape".into()), ..Default::default() };
         let text = screen(&app);
         assert!(text.contains("“Tape” is on") && text.contains("Waiting for the Mac's address"));
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.own_network_request.take(), Some(false));
+        // From off, n turns the remote on too; s turns it off.
+        app.phone = Default::default();
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!((app.phone_request.take(), app.own_network_request.take()), (Some(true), Some(true)));
+        app.phone.on = true;
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.phone_request.take(), Some(false));
         // Transport keys still work under it; w closes it.
         assert_eq!(press(&mut app, KeyCode::Char(' ')).len(), 1);
         press(&mut app, KeyCode::Char('w'));
@@ -1834,7 +1860,9 @@ mod tests {
         assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Play], "pause again plays");
         assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Stop]);
 
-        // Record is ignored unless allowed in settings.
+        // Record works by default, and is ignored when turned off in settings.
+        assert!(app.prefs.remote_record);
+        app.prefs.remote_record = false;
         assert!(run(&mut app, &mut deck, Mmc::RecordStrobe).is_empty());
         app.prefs.remote_record = true;
         assert_eq!(run(&mut app, &mut deck, Mmc::RecordStrobe), [Command::Record]);

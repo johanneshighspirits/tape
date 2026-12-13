@@ -1,8 +1,11 @@
 //! Remote control for the whole run: MIDI Machine Control, and the phone
 //! remote (a web page, see `tape_engine::web`) with, if needed, the Mac's own
-//! Wi-Fi network. The phone remote starts the first time its panel (w) opens
-//! and then serves until Tape quits; its secret is kept in the config, so a
-//! phone that saved the page finds it again next time (if the address stays).
+//! Wi-Fi network. Nothing runs unless wanted: MIDI only while "MIDI remote"
+//! is on in settings, the phone remote only after `s` (or `n`) in its panel,
+//! until `s` again or quit. Its secret is kept in the config, so a phone that
+//! saved the page finds it again next time (if the address stays). None of
+//! this touches the audio thread: commands go through the engine's queue like
+//! keys do.
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -21,7 +24,7 @@ use crate::config::Config;
 const NETWORK_NAME: &str = "Tape";
 
 pub struct Remotes {
-    pub midi: MidiInput,
+    midi: Option<MidiInput>,
     web: Option<WebRemote>,
     own: Option<OwnNetwork>,
     error: Option<String>,
@@ -30,21 +33,32 @@ pub struct Remotes {
 }
 
 impl Remotes {
-    pub fn start() -> Self {
-        Remotes { midi: MidiInput::start(), web: None, own: None, error: None, addrs: Vec::new(), addrs_at: None }
+    /// Starts MIDI if it is on in the preferences; the phone remote waits.
+    pub fn start(midi_on: bool) -> Self {
+        Remotes {
+            midi: midi_on.then(MidiInput::start),
+            web: None,
+            own: None,
+            error: None,
+            addrs: Vec::new(),
+            addrs_at: None,
+        }
     }
 
     /// Forget commands sent before a song opened.
     pub fn clear(&self) {
-        self.midi.take();
+        if let Some(midi) = &self.midi {
+            midi.take();
+        }
         if let Some(web) = &self.web {
             web.take();
         }
     }
 
-    /// Once a frame: start or stop what the panel asks for, tell the phone
-    /// how the deck stands, fill in the panel, and return the commands that
-    /// came in.
+    /// Once a frame: start or stop what the settings and the panel ask for,
+    /// tell a connected phone how the deck stands, fill in the panel, and
+    /// return the commands that came in. With everything off this does next
+    /// to nothing.
     pub fn update(
         &mut self,
         app: &mut App,
@@ -52,27 +66,27 @@ impl Remotes {
         snap: &Snapshot,
         info: &EngineInfo,
     ) -> Vec<(RemoteFrom, Remote)> {
-        app.midi_sources = self.midi.sources();
-        app.midi_error = self.midi.error();
+        // MIDI follows its setting: the CoreMIDI client only exists while on.
+        if app.prefs.midi_remote != self.midi.is_some() {
+            self.midi = app.prefs.midi_remote.then(MidiInput::start);
+        }
+        if app.settings.is_some() {
+            app.midi_sources = self.midi.as_ref().map(|m| m.sources()).unwrap_or_default();
+            app.midi_error = self.midi.as_ref().and_then(|m| m.error());
+        }
 
-        if app.phone_panel && self.web.is_none() && self.error.is_none() {
-            let token = match &cfg.remote_token {
-                Some(t) if t.len() >= 24 => t.clone(),
-                _ => {
-                    let t = web::new_token();
-                    cfg.remote_token = Some(t.clone());
-                    cfg.save();
-                    t
-                }
-            };
-            match WebRemote::start(&token) {
-                Ok(w) => self.web = Some(w),
-                Err(e) => self.error = Some(format!("The phone remote could not start: {e}")),
+        if let Some(on) = app.phone_request.take() {
+            self.error = None;
+            if on {
+                self.start_web(cfg);
+            } else {
+                self.web = None;
+                self.own = None;
             }
         }
         if let Some(make) = app.own_network_request.take() {
-            self.error = None;
             if make {
+                self.error = None;
                 match OwnNetwork::start(NETWORK_NAME) {
                     Ok(n) => self.own = Some(n),
                     Err(e) => self.error = Some(e),
@@ -83,15 +97,20 @@ impl Remotes {
             self.addrs_at = None; // look again now
         }
 
-        let mut cmds: Vec<(RemoteFrom, Remote)> =
-            self.midi.take().into_iter().map(|m| (RemoteFrom::Midi, Remote::from_mmc(m, info.sample_rate))).collect();
+        let mut cmds: Vec<(RemoteFrom, Remote)> = Vec::new();
+        if let Some(midi) = &self.midi {
+            cmds.extend(midi.take().into_iter().map(|m| (RemoteFrom::Midi, Remote::from_mmc(m, info.sample_rate))));
+        }
         if let Some(web) = &self.web {
             cmds.extend(web.take().into_iter().map(|r| (RemoteFrom::Phone, r)));
-            web.set_status(status_json(app, snap, info));
+            if web.phone_connected() {
+                web.set_status(status_json(app, snap, info));
+            }
         }
 
+        app.phone.on = self.web.is_some();
         if app.phone_panel {
-            if self.addrs_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            if self.web.is_some() && self.addrs_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 self.addrs = web::addresses();
                 self.addrs_at = Some(Instant::now());
             }
@@ -99,6 +118,7 @@ impl Remotes {
             let own = self.own.is_some();
             let ip = self.addrs.iter().find(|(_, ip)| ip.is_link_local() == own).map(|(_, ip)| *ip);
             app.phone = PhoneView {
+                on: self.web.is_some(),
                 url: self.web.as_ref().zip(ip).map(|(w, ip)| w.url(ip)),
                 connected: self.web.as_ref().is_some_and(|w| w.phone_connected()),
                 own_network: self.own.as_ref().map(|n| n.name.clone()),
@@ -106,6 +126,28 @@ impl Remotes {
             };
         }
         cmds
+    }
+
+    fn start_web(&mut self, cfg: &mut Config) {
+        if self.web.is_some() {
+            return;
+        }
+        let token = match &cfg.remote_token {
+            Some(t) if t.len() >= 24 => t.clone(),
+            _ => {
+                let t = web::new_token();
+                cfg.remote_token = Some(t.clone());
+                cfg.save();
+                t
+            }
+        };
+        match WebRemote::start(&token) {
+            Ok(w) => {
+                self.web = Some(w);
+                self.addrs_at = None;
+            }
+            Err(e) => self.error = Some(format!("The phone remote could not start: {e}")),
+        }
     }
 }
 

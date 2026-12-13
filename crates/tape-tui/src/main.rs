@@ -155,9 +155,10 @@ fn run() -> Result<(), String> {
     cfg.save();
     ui::set_theme(&cfg.prefs);
 
-    // Remote control for the whole run: MIDI starts now (connecting takes a
-    // moment the first time, in the background); the phone remote with its panel.
-    let mut remotes = Remotes::start();
+    // Remote control for the whole run: MIDI starts now if it is on in the
+    // settings (connecting takes a moment the first time, in the background);
+    // the phone remote only when turned on in its panel.
+    let mut remotes = Remotes::start(cfg.prefs.midi_remote);
 
     let mut terminal = ratatui::init();
     let result = session(&mut terminal, &mut cfg, &mut remotes, cli.song.as_deref(), cli.rate, cli.dev_reload);

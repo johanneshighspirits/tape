@@ -13,6 +13,8 @@ use tape_core::remote::Remote;
 /// The phone remote panel's facts, from the main loop.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PhoneView {
+    /// The phone remote's server is running (only after `s` or `n`).
+    pub on: bool,
     /// The address the QR code holds; None while the Mac has no network.
     pub url: Option<String>,
     /// A phone has the page open.
@@ -185,6 +187,8 @@ pub struct App {
     pub phone: PhoneView,
     /// `n` in the panel: make (true) or stop (false) the Mac's own Wi-Fi network.
     pub own_network_request: Option<bool>,
+    /// `s` in the panel: turn the phone remote on (true) or off (false).
+    pub phone_request: Option<bool>,
     /// MIDI inputs listened to for MMC (from the main loop), or why not.
     pub midi_sources: Vec<String>,
     pub midi_error: Option<String>,
@@ -230,6 +234,7 @@ impl App {
             phone_panel: false,
             phone: PhoneView::default(),
             own_network_request: None,
+            phone_request: None,
             midi_sources: Vec::new(),
             midi_error: None,
             audio: Default::default(),
@@ -361,16 +366,25 @@ impl App {
                 _ => {}
             }
         }
-        // The phone remote panel: n makes or stops the Mac's own Wi-Fi
-        // network; w / enter / esc / q close it. Other keys work as usual.
+        // The phone remote panel: s turns the remote on or off; n makes or
+        // stops the Mac's own Wi-Fi network (and turns the remote on);
+        // w / enter / esc / q close it. Other keys work as usual.
         if self.phone_panel {
             match key.code {
                 KeyCode::Char('w' | 'q') | KeyCode::Enter | KeyCode::Esc => {
                     self.phone_panel = false;
                     return cmds;
                 }
+                KeyCode::Char('s') => {
+                    self.phone_request = Some(!self.phone.on);
+                    return cmds;
+                }
                 KeyCode::Char('n') => {
-                    self.own_network_request = Some(self.phone.own_network.is_none());
+                    let make = self.phone.own_network.is_none();
+                    if make && !self.phone.on {
+                        self.phone_request = Some(true);
+                    }
+                    self.own_network_request = Some(make);
                     return cmds;
                 }
                 _ => {}
