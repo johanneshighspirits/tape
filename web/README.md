@@ -97,24 +97,32 @@ Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
 
 ## Develop
 
+Written in TypeScript (Node 22 or later).
+
 ```bash
 npm install
-npm test          # the API's tests
-npm run dev       # http://localhost:3000, songs in .dev-storage/
+npm test            # the API's tests
+npm run typecheck   # strict type checks, server and page
+npm run dev         # http://localhost:3000, songs in .dev-storage/
 ```
 
-`npm run dev` runs the same handlers and pages without Vercel or a bucket,
-and prints a development upload key. Point Tape at it with
-`tape --share-server http://localhost:3000`.
+`npm run dev` builds the player script and runs the same handlers and pages
+without Vercel or a bucket, printing a development upload key. Point Tape at
+it with `tape --share-server http://localhost:3000`.
+
+On Vercel, `npm run build` (set in `vercel.json`) compiles the player script
+to `public/player.js`, and Vercel compiles the functions in `api/` itself.
 
 ## Layout
 
 ```
-api/            Vercel functions, one per route (thin wrappers); page.js
-                fills the song's name into public/player.html for /s/<id>
-lib/songs.js    the API: upload, ready, unlock, lock, info, audio, page
-lib/crypto.js   passwords, IDs, signed cookies
-lib/storage.js  S3-compatible storage, or a folder for development
-public/         the landing page and the player (/s/<id>)
-dev.js          local server for development
+api/              Vercel functions, one per route (thin wrappers); page.ts
+                  fills the song's name into public/player.html for /s/<id>
+lib/songs.ts      the API: upload, ready, unlock, lock, info, audio, page
+lib/crypto.ts     passwords, IDs, signed cookies
+lib/storage.ts    S3-compatible storage, or a folder for development
+src/player.ts     the player page's script (built to public/player.js)
+public/           the landing page and the player page (/s/<id>)
+dev.ts            local server for development
+test/             the API's tests
 ```

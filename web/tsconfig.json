@@ -1,0 +1,15 @@
+{
+  // The server: Vercel functions (api/), the API (lib/), the dev server and
+  // the tests. Vercel compiles the functions itself; locally `tsx` runs them
+  // and `npm run typecheck` checks them.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["api", "lib", "test", "dev.ts"]
+}

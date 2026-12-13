@@ -10,10 +10,27 @@ import {
   readPass,
   signPass,
 } from "../lib/crypto.js";
-import { audio, info, lock, page, ready, unlock, upload } from "../lib/songs.js";
-import { S3Storage } from "../lib/storage.js";
+import * as api from "../lib/songs.js";
+import type { Ctx, Env, Result } from "../lib/songs.js";
+import { S3Storage, type Storage } from "../lib/storage.js";
 
-const env = {
+/** Answers as the tests read them: fields of the JSON, the cookie, the page. */
+type Answer = Result & { json: any; cookie: string; location: string; html: string };
+const loose =
+  <A extends unknown[]>(handler: (...args: A) => Promise<Result>) =>
+  (...args: A) =>
+    handler(...args) as Promise<Answer>;
+const [upload, ready, unlock, lock, info, audio, page] = [
+  loose(api.upload),
+  loose(api.ready),
+  loose(api.unlock),
+  loose(api.lock),
+  loose(api.info),
+  loose(api.audio),
+  loose(api.page),
+] as const;
+
+const env: Env = {
   TAPE_UPLOAD_KEY: "u".repeat(32),
   TAPE_COOKIE_SECRET: "s".repeat(40),
   PUBLIC_URL: "https://share.example",
@@ -21,47 +38,49 @@ const env = {
 const tape = { authorization: `Bearer ${env.TAPE_UPLOAD_KEY}` };
 
 /** Storage in memory, with links that name what they allow. */
-class MemoryStorage {
-  objects = new Map();
-  async getJson(key) {
-    return this.objects.has(key) ? JSON.parse(this.objects.get(key)) : null;
+class MemoryStorage implements Storage {
+  objects = new Map<string, string>();
+  /** Storage reads so far (see `counting`). */
+  reads = 0;
+  async getJson<T>(key: string): Promise<T | null> {
+    const text = this.objects.get(key);
+    return text === undefined ? null : (JSON.parse(text) as T);
   }
-  async putJson(key, value) {
+  async putJson(key: string, value: unknown): Promise<void> {
     this.objects.set(key, JSON.stringify(value));
   }
-  async size(key) {
-    return this.objects.has(key) ? this.objects.get(key).length : null;
+  async size(key: string): Promise<number | null> {
+    return this.objects.get(key)?.length ?? null;
   }
-  async delete(key) {
+  async delete(key: string): Promise<void> {
     this.objects.delete(key);
   }
-  async totalSize(prefix) {
+  async totalSize(prefix: string): Promise<number> {
     let n = 0;
     for (const [k, v] of this.objects) if (k.startsWith(prefix)) n += v.length;
-    this.lists = (this.lists ?? 0) + 1;
     return n;
   }
-  async signedUrl(key, method, seconds, headers = {}) {
+  async signedUrl(key: string, method: string, seconds: number, headers: Record<string, string> = {}): Promise<string> {
     const length = headers["content-length"] ? `&length=${headers["content-length"]}` : "";
     return `https://bucket.example/${key}?method=${method}&for=${seconds}${length}`;
   }
 }
 
 /** Counts storage reads, to show which requests never touch it. */
-function counting(storage) {
+function counting(storage: MemoryStorage): MemoryStorage {
   storage.reads = 0;
   const get = storage.getJson.bind(storage);
-  storage.getJson = (key) => (storage.reads++, get(key));
+  storage.getJson = <T>(key: string) => (storage.reads++, get<T>(key));
   return storage;
 }
 
 function setup() {
   let now = 1_000_000;
-  const ctx = { storage: new MemoryStorage(), env, now: () => now };
-  return { ctx, later: (ms) => (now += ms) };
+  const ctx: Ctx & { storage: MemoryStorage } = { storage: new MemoryStorage(), env, now: () => now };
+  return { ctx, later: (ms: number) => (now += ms) };
 }
 
-const cookieOf = (res) => res.cookie.split(";")[0];
+const cookieOf = (res: Answer) => res.cookie.split(";")[0];
 
 test("passwords are strong, forgiving to type, and only kept as hashes", async () => {
   const pw = newPassword();
@@ -113,7 +132,7 @@ test("share, listen with the password, and nothing without it", async () => {
   // Locked without the password; the stored meta holds no password.
   assert.equal((await info({ method: "GET", headers: {}, id }, ctx)).status, 401);
   assert.equal((await audio({ method: "GET", headers: {}, id }, ctx)).status, 401);
-  assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`).includes(password));
+  assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`)!.includes(password));
   const wrong = await unlock({ method: "POST", headers: {}, body: { password: "aaaa-bbbb-cccc" }, id }, ctx);
   assert.equal(wrong.status, 401);
   assert.equal(wrong.cookie, undefined);
@@ -166,7 +185,7 @@ test("a new mix keeps the link and the password", async () => {
 
 test("a password of your own, kept for every mix, and changing it locks old devices out", async () => {
   const { ctx } = setup();
-  const say = (body) => upload({ method: "POST", headers: tape, body: { size: 3, ...body } }, ctx);
+  const say = (body: Record<string, unknown>) => upload({ method: "POST", headers: tape, body: { size: 3, ...body } }, ctx);
   assert.equal((await say({ title: "x", password: "ab c-d" })).status, 400, "too short");
   assert.equal((await say({ title: "x", password: 123456 })).status, 400, "not text");
   assert.equal(passwordProblem("Räksmörgås"), null, "any letters count");
@@ -177,7 +196,7 @@ test("a password of your own, kept for every mix, and changing it locks old devi
   const { id } = first.json;
   ctx.storage.objects.set(`songs/${id}/audio.mp3`, "mix");
   await ready({ method: "POST", headers: tape, id }, ctx);
-  assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`).toLowerCase().includes("garage"));
+  assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`)!.toLowerCase().includes("garage"));
 
   const ok = await unlock({ method: "POST", headers: {}, body: { password: "garageband74" }, id }, ctx);
   assert.equal(ok.status, 200, "case and spaces don't matter");
@@ -200,7 +219,7 @@ test("a password of your own, kept for every mix, and changing it locks old devi
 test("a mix over the size limit, or more than was announced, never stays", async () => {
   const { ctx } = setup();
   ctx.env = { ...env, TAPE_MAX_MIX_MB: "1", TAPE_MAX_STORAGE_GB: "1" };
-  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  const say = (body: Record<string, unknown>) => upload({ method: "POST", headers: tape, body }, ctx);
   assert.equal((await say({ title: "x" })).status, 400, "the size is required");
   assert.equal((await say({ title: "x", size: 1024 * 1024 + 1 })).status, 413);
 
@@ -215,7 +234,7 @@ test("a mix over the size limit, or more than was announced, never stays", async
 test("a full bucket takes no more songs, but a new mix may replace an old one", async () => {
   const { ctx } = setup();
   ctx.env = { ...env, TAPE_MAX_STORAGE_GB: String(1000 / 1024 ** 3) }; // 1000 bytes, the song details included
-  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  const say = (body: Record<string, unknown>) => upload({ method: "POST", headers: tape, body }, ctx);
   const first = (await say({ title: "a", size: 600 })).json;
   ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "x".repeat(600));
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);

@@ -1,18 +1,19 @@
 // A local stand-in for Vercel, for development and testing without any
 // account: the same API handlers and pages, with songs kept in a folder.
 //
-//   npm run dev        then share from Tape to http://localhost:3000
+//   npm run dev        (builds the player script, then serves)
+//                      then share from Tape to http://localhost:3000
 //
 // Settings come from the environment or `.env.local` (see `.env.example`);
 // without them it makes up development keys and prints the upload key.
 
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { audio, info, lock, page, ready, send, unlock, upload } from "./lib/songs.js";
+import { audio, type Ctx, info, lock, page, ready, type Req, type Result, send, unlock, upload } from "./lib/songs.js";
 import { LocalStorage } from "./lib/storage.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -36,19 +37,22 @@ const storage = new LocalStorage(
   env.PUBLIC_URL,
   env.TAPE_COOKIE_SECRET,
 );
-const ctx = { storage, env, now: () => Date.now() };
+const ctx: Ctx = { storage, env, now: () => Date.now() };
 
 // The same security headers as vercel.json.
-const vercelHeaders = Object.fromEntries(
-  JSON.parse(readFileSync(join(root, "vercel.json"), "utf8")).headers[0].headers.map((h) => [h.key, h.value]),
+const vercelConfig = JSON.parse(readFileSync(join(root, "vercel.json"), "utf8")) as {
+  headers: { headers: { key: string; value: string }[] }[];
+};
+const vercelHeaders: Record<string, string> = Object.fromEntries(
+  vercelConfig.headers[0].headers.map((h) => [h.key, h.value]),
 );
 delete vercelHeaders["Strict-Transport-Security"];
 
-const routes = { ready, unlock, lock, info, audio };
-const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mp3": "audio/mpeg" };
+const routes: Record<string, (req: Req, ctx: Ctx) => Promise<Result>> = { ready, unlock, lock, info, audio };
+const types: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mp3": "audio/mpeg" };
 
-async function readBody(req, limit) {
-  const chunks = [];
+async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
@@ -59,7 +63,13 @@ async function readBody(req, limit) {
 }
 
 /** A file, with byte ranges (phones seek in audio with them). */
-async function sendFile(req, res, path, type, extra = {}) {
+async function sendFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  type: string,
+  extra: Record<string, string> = {},
+): Promise<void> {
   const { size } = await stat(path);
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
   let start = 0,
@@ -77,17 +87,20 @@ async function sendFile(req, res, path, type, extra = {}) {
     "accept-ranges": "bytes",
     ...(status === 206 ? { "content-range": `bytes ${start}-${end}/${size}` } : {}),
   });
-  if (req.method === "HEAD") return res.end();
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
   createReadStream(path, { start, end }).pipe(res);
 }
 
 createServer(async (req, res) => {
-  const url = new URL(req.url, env.PUBLIC_URL);
+  const url = new URL(req.url ?? "/", env.PUBLIC_URL);
   try {
     // The bucket: signed links only, as on S3.
     if (url.pathname === "/_dev/blob") {
       const query = Object.fromEntries(url.searchParams);
-      const method = req.method === "HEAD" ? "GET" : req.method;
+      const method = req.method === "HEAD" ? "GET" : (req.method ?? "GET");
       if (!storage.checkSigned(query, method, req.headers["content-length"]))
         return send(res, { status: 403, json: { error: "bad signature" } });
       const path = storage.path(query.key);
@@ -102,10 +115,11 @@ createServer(async (req, res) => {
 
     if (url.pathname.startsWith("/api/")) {
       const raw = req.method === "POST" ? (await readBody(req, 64 * 1024)).toString("utf8") : "";
-      const request = { method: req.method, headers: req.headers, body: raw };
+      const request: Req = { method: req.method, headers: req.headers, body: raw };
       if (url.pathname === "/api/upload") return send(res, await upload(request, ctx));
       const m = url.pathname.match(/^\/api\/songs\/([^/]+)\/([a-z]+)$/);
-      if (m && routes[m[2]]) return send(res, await routes[m[2]]({ ...request, id: m[1] }, ctx));
+      const route = m ? routes[m[2]] : undefined;
+      if (m && route) return send(res, await route({ ...request, id: m[1] }, ctx));
       return send(res, { status: 404, json: { error: "not found" } });
     }
 

@@ -1,51 +1,68 @@
 // The listening page for one song: /s/<id>. Asks for the password, then
 // plays the mix. The password is checked by the server, which answers with a
 // cookie only this song's API sees; the MP3 comes as a link that expires.
+//
+// Compiled to public/player.js (npm run build), loaded as a classic script.
 
-const $ = (id) => document.getElementById(id);
+/** What /api/songs/<id>/info answers. */
+interface SongInfo {
+  title: string;
+  ready: boolean;
+  version: number;
+}
+
+type View = "unlock" | "note" | "player";
+
+/** The page's element with this id (the page always has them). */
+function $<T extends HTMLElement = HTMLElement>(elementId: string): T {
+  const el = document.getElementById(elementId);
+  if (!el) throw new Error(`#${elementId} is missing`);
+  return el as T;
+}
 const id = (location.pathname.match(/^\/s\/([A-Za-z0-9_-]{22})\/?$/) || [])[1];
-const api = (path) => `/api/songs/${id}/${path}`;
-const audio = $("audio");
+const api = (path: string) => `/api/songs/${id}/${path}`;
+const audio = $<HTMLAudioElement>("audio");
+const password = $<HTMLInputElement>("password");
 /** Where a finger on the timeline points (seconds), while it is down. */
-let dragging = null;
+let dragging: number | null = null;
 /** Stopped (not just paused): stop again goes back to the start, as on Tape. */
 let stopped = true;
 
-function show(view) {
+function show(view: View): void {
   $("unlock").hidden = view !== "unlock";
   $("note").hidden = view !== "note";
   $("player").hidden = $("bottom").hidden = view !== "player";
   $("lock").hidden = view !== "player";
 }
 
-function note(text) {
+function note(text: string): void {
   $("note").textContent = text;
   show("note");
 }
 
-function counter(sec) {
+function counter(sec: number): string {
   const ms = Math.max(0, Math.floor(sec * 1000));
   const m = Math.floor(ms / 60000),
     s = Math.floor(ms / 1000) % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}:${String(ms % 1000).padStart(3, "0")}`;
 }
 
-function clock(sec) {
+function clock(sec: number): string {
   if (!isFinite(sec)) return "–:––";
   const s = Math.floor(sec);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-async function load() {
+async function load(): Promise<void> {
   if (!id) return note("This link is not complete. Ask for it again.");
   const res = await fetch(api("info"), { cache: "no-store" });
   if (res.status === 401) {
     show("unlock");
-    $("password").focus();
+    password.focus();
     return;
   }
   if (!res.ok) return note("This song is not here (any more).");
-  const song = await res.json();
+  const song = (await res.json()) as SongInfo;
   if (!song.ready) return note("The mix is still on its way. Try again in a minute.");
   document.title = `${song.title} · Tape`;
   $("title").textContent = song.title;
@@ -59,16 +76,16 @@ async function load() {
 $("unlock").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("unlock-msg").textContent = "";
-  const button = e.submitter || $("unlock").querySelector("button");
-  button.disabled = true;
+  const button = $("unlock").querySelector("button");
+  if (button) button.disabled = true;
   try {
     const res = await fetch(api("unlock"), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ password: $("password").value }),
+      body: JSON.stringify({ password: password.value }),
     });
     if (res.ok) {
-      $("password").value = "";
+      password.value = "";
       await load();
     } else {
       $("unlock-msg").textContent =
@@ -77,7 +94,7 @@ $("unlock").addEventListener("submit", async (e) => {
   } catch {
     $("unlock-msg").textContent = "No connection.";
   } finally {
-    button.disabled = false;
+    if (button) button.disabled = false;
   }
 });
 
@@ -90,7 +107,7 @@ $("lock").addEventListener("click", async () => {
 
 // Transport.
 const toggle = () => (audio.paused ? audio.play() : audio.pause());
-const skip = (by) => {
+const skip = (by: number) => {
   audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + by));
 };
 $("play").addEventListener("click", toggle);
@@ -118,7 +135,7 @@ if ("mediaSession" in navigator) {
   ms.setActionHandler("seekforward", () => skip(10));
   try {
     ms.setActionHandler("seekto", (d) => {
-      audio.currentTime = d.seekTime;
+      if (d.seekTime !== undefined) audio.currentTime = d.seekTime;
     });
   } catch {}
 }
@@ -126,7 +143,7 @@ if ("mediaSession" in navigator) {
 // The timeline: a tap locates there; a drag shows where it will locate and
 // goes there on letting go.
 const timeline = $("timeline");
-const pointAt = (e) => {
+const pointAt = (e: PointerEvent) => {
   const r = timeline.getBoundingClientRect();
   return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (audio.duration || 0);
 };
@@ -150,7 +167,8 @@ timeline.addEventListener("pointercancel", () => {
   dragging = null;
 });
 timeline.addEventListener("keydown", (e) => {
-  const by = { ArrowLeft: -5, ArrowRight: 5, PageDown: -30, PageUp: 30 }[e.key];
+  const steps: Record<string, number> = { ArrowLeft: -5, ArrowRight: 5, PageDown: -30, PageUp: 30 };
+  const by = steps[e.key];
   if (by) {
     e.preventDefault();
     skip(by);
@@ -158,7 +176,7 @@ timeline.addEventListener("keydown", (e) => {
 });
 
 /** Counter, times and timeline at `sec`. */
-function showPosition(sec) {
+function showPosition(sec: number): void {
   const len = audio.duration || 0;
   const pct = len ? (sec / len) * 100 : 0;
   $("counter").textContent = counter(sec);
@@ -169,7 +187,7 @@ function showPosition(sec) {
   timeline.setAttribute("aria-valuetext", clock(sec));
 }
 
-function state() {
+function state(): void {
   const playing = !audio.paused && !audio.ended;
   $("play").textContent = playing ? "❚❚" : "▶";
   $("play").classList.toggle("lit", playing);
@@ -192,7 +210,7 @@ audio.addEventListener("error", () => {
   });
 });
 
-function frame() {
+function frame(): void {
   if (dragging === null && !$("player").hidden) showPosition(audio.currentTime);
   requestAnimationFrame(frame);
 }
