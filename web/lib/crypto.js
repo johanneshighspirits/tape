@@ -1,9 +1,10 @@
 // Passwords, IDs and signed cookies for shared songs.
 //
-// A song's password is made here (never chosen by hand, so it is always
-// strong) and stored only as a scrypt hash. A correct password earns a
-// cookie that unlocks that one song for a while: an HMAC over the song ID
-// and an expiry, made with the server's secret.
+// A song's password is chosen in Tape (one per band, say), or made here if
+// none is given, and stored only as a scrypt hash. A correct password earns
+// a cookie that unlocks that one song for a while: an HMAC over the song ID,
+// an expiry and the password's hash, made with the server's secret, so a
+// new password locks out every device that knew the old one.
 
 import { createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
@@ -35,8 +36,20 @@ export function newPassword() {
 }
 
 /** Spaces, case and dashes don't matter when typing the password. */
-function normalize(password) {
-  return String(password).toLowerCase().replace(/[^a-z0-9]/g, "");
+export function normalize(password) {
+  return String(password).normalize("NFC").toLowerCase().replace(/[\s-]/gu, "");
+}
+
+/** The shortest password a song may have (after `normalize`). */
+export const PASSWORD_MIN = 6;
+export const PASSWORD_MAX = 128;
+
+/** Why `password` won't do, or null if it will. */
+export function passwordProblem(password) {
+  const n = [...normalize(password)].length;
+  if (n < PASSWORD_MIN) return `the password needs at least ${PASSWORD_MIN} characters`;
+  if (n > PASSWORD_MAX) return `the password may have at most ${PASSWORD_MAX} characters`;
+  return null;
 }
 
 export async function hashPassword(password) {
@@ -64,13 +77,13 @@ function mac(secret, text) {
   return createHmac("sha256", secret).update(text).digest("base64url");
 }
 
-/** A pass for song `id`, valid until `expires` (ms since 1970). */
-export function signPass(secret, id, expires) {
-  return `${expires}.${mac(secret, `${id}.${expires}`)}`;
+/** A pass for song `id` with password hash `hash`, valid until `expires` (ms since 1970). */
+export function signPass(secret, id, hash, expires) {
+  return `${expires}.${mac(secret, `${id}.${expires}.${hash}`)}`;
 }
 
-export function checkPass(secret, id, pass, now = Date.now()) {
+export function checkPass(secret, id, hash, pass, now = Date.now()) {
   const [expires, sig] = String(pass ?? "").split(".");
-  if (!expires || !sig || !(Number(expires) > now)) return false;
-  return sameSecret(sig, mac(secret, `${id}.${expires}`));
+  if (!hash || !expires || !sig || !(Number(expires) > now)) return false;
+  return sameSecret(sig, mac(secret, `${id}.${expires}.${hash}`));
 }

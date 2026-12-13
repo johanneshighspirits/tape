@@ -13,6 +13,9 @@ use tape_core::remote::Remote;
 /// Sharing a song as a listening link (e s): what its panel shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShareView {
+    /// Typing the password for the band (filled in with the song's own, or
+    /// the last one used); `error` says why the last try won't do.
+    Password { input: String, error: Option<String> },
     /// Mixing L–R to an MP3.
     Mixing,
     /// Sending it to the share server.
@@ -200,6 +203,9 @@ pub struct App {
     pub share_server: bool,
     /// The share panel (e s), while open.
     pub share: Option<ShareView>,
+    /// The password to share with: the last one chosen (the main loop fills
+    /// it in from the config and uploads with it).
+    pub share_password: String,
     /// The phone remote panel (w) is open.
     pub phone_panel: bool,
     /// What the panel shows, filled in by the main loop.
@@ -252,6 +258,7 @@ impl App {
             prefs_changed: false,
             share_server: false,
             share: None,
+            share_password: String::new(),
             phone_panel: false,
             phone: PhoneView::default(),
             own_network_request: None,
@@ -346,6 +353,28 @@ impl App {
                 }
                 KeyCode::Char('u') if ctrl => name.clear(),
                 KeyCode::Char(c) if !ctrl && !c.is_control() && name.chars().count() < NAME_MAX => name.push(c),
+                _ => {}
+            }
+            return cmds;
+        }
+        if let Some(ShareView::Password { input, error }) = &mut self.share {
+            match key.code {
+                KeyCode::Enter => match crate::share::password_problem(input) {
+                    Some(why) => *error = Some(why),
+                    None => {
+                        self.share_password = input.trim().to_string();
+                        self.share = Some(ShareView::Mixing);
+                        cmds.push(Command::Export(ExportKind::Share));
+                    }
+                },
+                KeyCode::Esc => self.share = None,
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char('u') if ctrl => input.clear(),
+                KeyCode::Char(c) if !ctrl && !c.is_control() && input.chars().count() < crate::share::PASSWORD_MAX => {
+                    input.push(c)
+                }
                 _ => {}
             }
             return cmds;
@@ -449,11 +478,15 @@ impl App {
                         return cmds;
                     }
                     KeyCode::Char('s') => {
-                        cmds.push(Command::Export(ExportKind::Share));
+                        // The song's own password if it was shared before,
+                        // else the last one used: one per band, typically.
+                        let input = crate::share::ShareRecord::load(&info.project_dir)
+                            .map(|r| r.password)
+                            .unwrap_or_else(|| self.share_password.clone());
                         self.track_info = false;
                         self.settings = None;
                         self.phone_panel = false;
-                        self.share = Some(ShareView::Mixing);
+                        self.share = Some(ShareView::Password { input, error: None });
                         return cmds;
                     }
                     _ => return cmds,

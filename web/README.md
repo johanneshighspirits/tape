@@ -1,10 +1,11 @@
 # Tape share
 
 Password-protected listening links for songs mixed in Tape. In a song, `e s`
-mixes L–R to an MP3, uploads it here and shows a link and a password to send
-to the band. The page plays the mix on any phone or computer, lock-screen
+mixes L–R to an MP3, uploads it here and shows a link to send to the band,
+behind a password you choose in Tape (keep one per band, so they only
+remember one). The page plays the mix on any phone or computer, lock-screen
 controls included. Sharing the song again puts the new mix behind the same
-link and password.
+link.
 
 Each Tape user runs their own copy: a free Vercel project plus a private
 storage bucket of their choice.
@@ -12,10 +13,13 @@ storage bucket of their choice.
 ## How songs are protected
 
 - The bucket is private. Nothing in it has a public address.
-- Each song has a random 128-bit ID and its own password, made by the server
-  (12 characters, about 60 bits), stored only as a scrypt hash.
+- Each song has a random 128-bit ID, so its link can't be guessed, and a
+  password: the one chosen in Tape (6 characters or more; case, spaces and
+  dashes don't matter), or 12 random characters if Tape sends none. Only a
+  scrypt hash of it is stored.
 - A correct password sets a signed, HttpOnly cookie that only that song's API
-  sees, for 30 days ("forget password" on the page clears it).
+  sees, for 30 days ("forget password" on the page clears it). Giving a song
+  a new password signs out every device that used the old one.
 - The MP3 is only handed out after that check, as a signed bucket link that
   expires after 6 hours. Uploads use signed links that expire after 15
   minutes, and only Tape has the upload key.

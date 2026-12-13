@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { checkPass, checkPassword, hashPassword, newPassword, signPass } from "../lib/crypto.js";
+import { checkPass, checkPassword, hashPassword, newPassword, passwordProblem, signPass } from "../lib/crypto.js";
 import { audio, info, lock, ready, unlock, upload } from "../lib/songs.js";
 import { S3Storage } from "../lib/storage.js";
 
@@ -45,12 +45,13 @@ test("passwords are strong, forgiving to type, and only kept as hashes", async (
 });
 
 test("a pass opens one song until it expires", () => {
-  const pass = signPass("secret", "song-a", 2000);
-  assert.ok(checkPass("secret", "song-a", pass, 1000));
-  assert.ok(!checkPass("secret", "song-b", pass, 1000), "another song");
-  assert.ok(!checkPass("secret", "song-a", pass, 2001), "expired");
-  assert.ok(!checkPass("other", "song-a", pass, 1000), "another server");
-  assert.ok(!checkPass("secret", "song-a", `9999999.${pass.split(".")[1]}`, 1000), "longer expiry");
+  const pass = signPass("secret", "song-a", "hash1", 2000);
+  assert.ok(checkPass("secret", "song-a", "hash1", pass, 1000));
+  assert.ok(!checkPass("secret", "song-b", "hash1", pass, 1000), "another song");
+  assert.ok(!checkPass("secret", "song-a", "hash2", pass, 1000), "another password");
+  assert.ok(!checkPass("secret", "song-a", "hash1", pass, 2001), "expired");
+  assert.ok(!checkPass("other", "song-a", "hash1", pass, 1000), "another server");
+  assert.ok(!checkPass("secret", "song-a", "hash1", `9999999.${pass.split(".")[1]}`, 1000), "longer expiry");
 });
 
 test("only Tape, with the upload key, can upload", async () => {
@@ -125,6 +126,36 @@ test("a new mix keeps the link and the password", async () => {
 
   const gone = await upload({ method: "POST", headers: tape, body: { title: "x", id: "B".repeat(22) } }, ctx);
   assert.equal(gone.status, 404, "an unknown id isn't made up");
+});
+
+test("a password of your own, kept for every mix, and changing it locks old devices out", async () => {
+  const { ctx } = setup();
+  const say = (body) => upload({ method: "POST", headers: tape, body }, ctx);
+  assert.equal((await say({ title: "x", password: "ab c-d" })).status, 400, "too short");
+  assert.equal((await say({ title: "x", password: 123456 })).status, 400, "not text");
+  assert.equal(passwordProblem("Räksmörgås"), null, "any letters count");
+
+  const first = await say({ title: "Song", password: "Garage Band 74" });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.password, undefined, "Tape knows it already");
+  const { id } = first.json;
+  ctx.storage.objects.set(`songs/${id}/audio.mp3`, "mix");
+  await ready({ method: "POST", headers: tape, id }, ctx);
+  assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`).toLowerCase().includes("garage"));
+
+  const ok = await unlock({ method: "POST", headers: {}, body: { password: "garageband74" }, id }, ctx);
+  assert.equal(ok.status, 200, "case and spaces don't matter");
+  const headers = { cookie: cookieOf(ok) };
+
+  // The same password again: devices stay unlocked.
+  await say({ title: "Song (mix 2)", id, password: "GARAGE BAND 74" });
+  assert.equal((await info({ method: "GET", headers, id }, ctx)).status, 200);
+
+  // A new password: the old one and its devices are out.
+  await say({ title: "Song (mix 3)", id, password: "new secret" });
+  assert.equal((await info({ method: "GET", headers, id }, ctx)).status, 401);
+  assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "garage band 74" }, id }, ctx)).status, 401);
+  assert.equal((await unlock({ method: "POST", headers: {}, body: { password: "newsecret" }, id }, ctx)).status, 200);
 });
 
 test("missing secrets stop the server instead of running unprotected", async () => {

@@ -318,6 +318,21 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
     let mut lines = vec![Line::default()];
     let mut qr = Vec::new();
     match share {
+        ShareView::Password { input, error } => {
+            lines.push(say("Password for the band:".into()));
+            lines.push(Line::from(vec![
+                Span::raw("  > "),
+                Span::styled(input.clone(), Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled("▏", Style::new().fg(accent())),
+            ]));
+            if let Some(e) = error {
+                lines.push(Line::from(Span::styled(format!("  {e}"), Style::new().fg(YELLOW))));
+            }
+            lines.push(Line::default());
+            lines.push(note("Keep one password for all of a band's songs, so they".into()));
+            lines.push(note("only remember one. Case, spaces and dashes don't matter.".into()));
+            lines.push(note("enter mixes and shares · esc cancels".into()));
+        }
         ShareView::Mixing => {
             let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
             lines.push(say(format!("Mixing L–R to MP3…{pct}")));
@@ -337,7 +352,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             ]));
             lines.push(Line::default());
             lines.push(note("Send both to the band. Sharing again (e s) puts the".into()));
-            lines.push(note("new mix behind the same link and password.".into()));
+            lines.push(note("new mix behind the same link.".into()));
         }
         ShareView::Failed(e) => {
             for chunk in wrap(&format!("Not shared: {e}"), 60) {
@@ -1700,14 +1715,29 @@ mod tests {
         assert!(matches!(app.status_text(), Some(Notice::Info(t)) if t.contains("--share-server")));
         assert_eq!(app.share, None);
 
+        // First the password: the last one used, ready to keep or change.
         app.share_server = true;
+        app.share_password = "garage".into();
         press(&mut app, KeyCode::Char('e'));
-        assert_eq!(press(&mut app, KeyCode::Char('s')), [Command::Export(ExportKind::Share)]);
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "nothing mixed before the password");
+        assert_eq!(app.share, Some(ShareView::Password { input: "garage".into(), error: None }));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        assert!(press(&mut app, KeyCode::Enter).is_empty(), "too short");
+        assert!(matches!(&app.share, Some(ShareView::Password { error: Some(_), .. })));
+        for c in "ling band".chars() {
+            press(&mut app, KeyCode::Char(c)); // typing, not commands: s, l, n...
+        }
+        let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        assert!(format!("{:?}", term.backend().buffer()).contains("garling band"));
+        assert_eq!(press(&mut app, KeyCode::Enter), [Command::Export(ExportKind::Share)]);
         assert_eq!(app.share, Some(ShareView::Mixing));
+        assert_eq!(app.share_password, "garling band");
 
         let link = "https://tape-share.example/s/AAAAAAAAAAAAAAAAAAAAAA";
         app.share = Some(ShareView::Done { link: link.into(), password: "k7fp-q2mx-9tha".into(), copied: true });
-        let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
         let text: String = (0..50)

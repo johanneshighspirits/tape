@@ -5,8 +5,10 @@
 //! The server is set once with `tape --share-server <URL>` (the upload key is
 //! asked for, not typed on the command line). Each song remembers its link in
 //! `share.json` in its folder, so sharing it again replaces the mix behind the
-//! same link and password. Uploads run on a thread of their own, never near
-//! the audio thread.
+//! same link. The password is the user's own, asked for each time with the
+//! song's password (or else the last one used) filled in, so a band can keep
+//! one password for all its songs. Uploads run on a thread of their own,
+//! never near the audio thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -19,6 +21,25 @@ use serde::{Deserialize, Serialize};
 pub struct ShareServer {
     pub url: String,
     pub key: String,
+    /// The password last shared with, offered for the next song.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_password: Option<String>,
+}
+
+/// The shortest password (counting what matters: not spaces or dashes).
+pub const PASSWORD_MIN: usize = 6;
+pub const PASSWORD_MAX: usize = 128;
+
+/// Why `password` won't do, if it won't. The server checks the same.
+pub fn password_problem(password: &str) -> Option<String> {
+    let n = password.chars().filter(|c| !c.is_whitespace() && *c != '-').count();
+    if n < PASSWORD_MIN {
+        Some(format!("at least {PASSWORD_MIN} characters, please (spaces and dashes don't count)"))
+    } else if n > PASSWORD_MAX {
+        Some(format!("at most {PASSWORD_MAX} characters"))
+    } else {
+        None
+    }
 }
 
 /// A song's link, kept in its folder as `share.json`.
@@ -60,13 +81,14 @@ pub struct Upload {
 }
 
 impl Upload {
-    /// Upload `mp3` for the song in `song_dir`, on a thread of its own.
-    pub fn start(server: ShareServer, song_dir: PathBuf, mp3: PathBuf, title: String) -> Upload {
+    /// Upload `mp3` for the song in `song_dir` behind `password`, on a
+    /// thread of its own.
+    pub fn start(server: ShareServer, song_dir: PathBuf, mp3: PathBuf, title: String, password: String) -> Upload {
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("tape-share".into())
             .spawn(move || {
-                let _ = tx.send(upload(&server, &song_dir, &mp3, &title));
+                let _ = tx.send(upload(&server, &song_dir, &mp3, &title, &password));
             })
             .expect("spawn share thread");
         Upload { rx }
@@ -88,7 +110,6 @@ struct Started {
     link: String,
     #[serde(rename = "putUrl")]
     put_url: String,
-    password: Option<String>,
 }
 
 fn agent() -> ureq::Agent {
@@ -122,13 +143,18 @@ fn refused(status: u16, what: &str) -> String {
     }
 }
 
-fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str) -> Result<ShareRecord, String> {
+/// The server's own reason for a 400, if it gave one.
+fn reason(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text).ok()?.get("error")?.as_str().map(String::from)
+}
+
+fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str, password: &str) -> Result<ShareRecord, String> {
     let agent = agent();
     let auth = format!("Bearer {}", server.key);
     let known = ShareRecord::load(song_dir).filter(|r| r.server == server.url);
 
     let start = |id: Option<&str>| -> Result<(u16, String), String> {
-        let mut body = serde_json::json!({ "title": title });
+        let mut body = serde_json::json!({ "title": title, "password": password });
         if let Some(id) = id {
             body["id"] = id.into();
         }
@@ -143,20 +169,16 @@ fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str) -> Res
     };
     // A song the server no longer has (deleted there) gets a new link.
     let (mut status, mut text) = start(known.as_ref().map(|r| r.id.as_str()))?;
-    let mut known = known;
     if status == 404 && known.is_some() {
-        known = None;
         (status, text) = start(None)?;
+    }
+    if status == 400 && let Some(why) = reason(&text) {
+        return Err(why);
     }
     if status != 200 {
         return Err(refused(status, "starting the upload"));
     }
     let started: Started = serde_json::from_str(&text).map_err(|e| format!("odd answer from the server: {e}"))?;
-    let password = match (started.password, &known) {
-        (Some(p), _) => p,
-        (None, Some(r)) => r.password.clone(),
-        (None, None) => return Err("the server kept an old password Tape doesn't know".into()),
-    };
 
     let bytes = std::fs::read(mp3).map_err(|e| format!("reading the MP3: {e}"))?;
     let res = agent
@@ -177,7 +199,12 @@ fn upload(server: &ShareServer, song_dir: &Path, mp3: &Path, title: &str) -> Res
         return Err(refused(res.status().as_u16(), "finishing the upload"));
     }
 
-    let record = ShareRecord { server: server.url.clone(), id: started.id, link: started.link, password };
+    let record = ShareRecord {
+        server: server.url.clone(),
+        id: started.id,
+        link: started.link,
+        password: password.to_string(),
+    };
     record.save(song_dir)?;
     Ok(record)
 }
@@ -200,6 +227,14 @@ mod tests {
         assert_eq!(normalize_url("tape-share.vercel.app/").unwrap(), "https://tape-share.vercel.app");
         assert_eq!(normalize_url("http://localhost:3000").unwrap(), "http://localhost:3000");
         assert!(normalize_url("http://example.com").is_err(), "no plain http on the internet");
+    }
+
+    #[test]
+    fn passwords_need_six_characters_that_count() {
+        assert!(password_problem("ab cd-e").is_some());
+        assert_eq!(password_problem("garage band"), None);
+        assert_eq!(password_problem("räksmörgås"), None);
+        assert!(password_problem(&"x".repeat(PASSWORD_MAX + 1)).is_some());
     }
 
     #[test]

@@ -151,7 +151,8 @@ fn setup_share(cfg: &mut Config, url: &str) -> Result<(), String> {
     if key.len() < 24 {
         return Err("that key is too short: the server's TAPE_UPLOAD_KEY has 24 characters or more".into());
     }
-    cfg.share = Some(share::ShareServer { url, key });
+    let last_password = cfg.share.take().and_then(|s| s.last_password);
+    cfg.share = Some(share::ShareServer { url, key, last_password });
     cfg.save();
     println!("Saved. In a song, e s shares L–R as a link with a password.");
     Ok(())
@@ -334,6 +335,7 @@ fn ui_loop(
     let frame_time = Duration::from_millis(33);
     let mut reloading = false;
     app.share_server = cfg.share.is_some();
+    app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
     let mut upload: Option<share::Upload> = None;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
@@ -362,7 +364,8 @@ fn ui_loop(
         if let Some(mp3) = engine.take_shared_mp3() {
             if let Some(server) = cfg.share.clone() {
                 let info = engine.info();
-                upload = Some(share::Upload::start(server, info.project_dir.clone(), mp3, info.project_name.clone()));
+                let (dir, title) = (info.project_dir.clone(), info.project_name.clone());
+                upload = Some(share::Upload::start(server, dir, mp3, title, app.share_password.clone()));
                 app.share = Some(app::ShareView::Uploading);
             }
         } else if app.share == Some(app::ShareView::Mixing) && engine.export_running().is_none() {
@@ -370,6 +373,12 @@ fn ui_loop(
         }
         if let Some(result) = upload.as_ref().and_then(|u| u.poll()) {
             upload = None;
+            if let (Ok(r), Some(server)) = (&result, cfg.share.as_mut())
+                && server.last_password.as_ref() != Some(&r.password)
+            {
+                server.last_password = Some(r.password.clone());
+                cfg.save();
+            }
             app.share = Some(match result {
                 Ok(r) => app::ShareView::Done {
                     copied: share::copy_to_clipboard(&r.link),

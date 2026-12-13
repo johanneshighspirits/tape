@@ -111,8 +111,9 @@ punch-out buttons disappear when "Remote may record" is off in settings.
 ## Share a song
 
 `e s` mixes L–R to an MP3 and uploads it to your own share server, which
-answers with a link and a password for the band: they listen on any phone,
-nobody else can. The link is copied and shown as a QR code. Sharing the song
+answers with a link for the band, behind a password you choose (Tape offers
+the last one, so one password can cover all of a band's songs): they listen
+on any phone, nobody else can. The link is copied and shown as a QR code. Sharing the song
 again updates the same link. The server is a small Vercel app in
 [`web/`](web/README.md), with the songs in a private bucket you choose;
 set it up once, then connect Tape:
