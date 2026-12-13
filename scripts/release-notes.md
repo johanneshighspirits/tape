@@ -1,3 +1,9 @@
+## What's new in 0.5.0
+
+- **Band pages.** Every song you share with the same password belongs to one band, with a page listing all its songs, newest first. The band types the password once there, and every song plays without asking again, including songs you share later. The share panel shows the band page under the password, and `c` copies it. Songs you shared before join their band the next time you share them (`e s`).
+- **The listening page hides the password as you type it.**
+- The share server is now written in TypeScript (the server update is already live).
+
 ## What's new in 0.4.0
 
 - **Fine level and pan with ⇧⌥.** In the mixer ⇧⌥↑ ⇧⌥↓ change the level by 0.1 dB and ⇧⌥← ⇧⌥→ the pan by 1, beside ⇧↑ ⇧↓ (1 dB) and ⇧← ⇧→ (10). PgUp/PgDn and `c` (center pan) are gone; `+` and `-` still trim the level by 0.1 dB.
