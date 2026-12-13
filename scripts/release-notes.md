@@ -1,3 +1,10 @@
+## What's new in 0.3.1
+
+- **Works with the updated share server**, which now limits storage so it stays within the free tier (100 MB a mix, 9 GB in all) and refuses strangers before they cost anything. Tape 0.3.0 can't share to it: update.
+- When the server refuses an upload, Tape shows why (too large, server full, password too short).
+- Tape's config file, which holds the upload key, is now readable by your user only.
+- The listening page: stop keeps the position (stop again goes back to the start), and the timeline can be tapped or dragged to locate.
+
 ## What's new in 0.3.0
 
 - **Share a song as a listening link.** `e s` mixes L–R to a 320 kbps MP3, uploads it and shows a link (also as a QR code, and copied) for the band to listen on any phone, with lock-screen controls. Sharing the song again puts the new mix behind the same link.
