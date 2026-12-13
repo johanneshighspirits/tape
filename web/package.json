@@ -1,0 +1,15 @@
+{
+  "name": "tape-share",
+  "private": true,
+  "description": "Password-protected listening links for songs mixed in Tape",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "node dev.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  }
+}

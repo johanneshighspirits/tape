@@ -18,6 +18,8 @@ pub struct Config {
     pub prefs: crate::prefs::Prefs,
     /// The phone remote's secret, made the first time it starts.
     pub remote_token: Option<String>,
+    /// Where songs are shared as listening links (`tape --share-server`).
+    pub share: Option<crate::share::ShareServer>,
 }
 
 impl Default for Config {
@@ -30,6 +32,7 @@ impl Default for Config {
             latency_adjust_ms: 0.0,
             prefs: Default::default(),
             remote_token: None,
+            share: None,
         }
     }
 }

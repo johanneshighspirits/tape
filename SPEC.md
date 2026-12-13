@@ -200,6 +200,25 @@ Status: draft. Open decisions are listed at the end.
   when dropped into a DAW at the same point. Tracks with no audio between L and R
   are left out. Samples are written exactly as recorded.
 
+### Sharing
+
+- `e s` shares the song as a listening link: L–R mixed to a 320 kbps MP3
+  (tape processing included, no WAV), uploaded to the user's own share server
+  (`web/`, a Vercel app) on a thread of its own. The panel shows progress,
+  then the link (also as a QR code, and copied) and the song's password.
+- The server makes the password (12 characters) and keeps only its hash; a
+  correct password earns a signed cookie for that song only; the MP3 lives in
+  a private S3-compatible bucket and is handed out as a link that expires.
+  Tape uploads straight to the bucket with a signed link, so size limits of
+  serverless functions don't apply.
+- The song remembers its link in `share.json`: sharing again puts the new mix
+  behind the same link and password. A song the server no longer has gets a
+  new link.
+- `tape --share-server URL` sets the server and asks for its upload key
+  (hidden); `off` forgets it. HTTPS uses rustls with its own root
+  certificates, so old macOS with an outdated certificate store works too.
+- Tape doesn't quit while an upload is running.
+
 ### Projects
 - One folder per song: track audio files plus a small JSON session file
   (sample rate, mixer state, locate points, take history).

@@ -10,6 +10,21 @@ use tape_engine::{EngineInfo, Notice};
 use crate::prefs::{Pref, Prefs};
 use tape_core::remote::Remote;
 
+/// Sharing a song as a listening link (e s): what its panel shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShareView {
+    /// Mixing L–R to an MP3.
+    Mixing,
+    /// Sending it to the share server.
+    Uploading,
+    Done {
+        link: String,
+        password: String,
+        copied: bool,
+    },
+    Failed(String),
+}
+
 /// The phone remote panel's facts, from the main loop.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PhoneView {
@@ -181,6 +196,10 @@ pub struct App {
     /// `prefs_changed` is set.
     pub prefs: Prefs,
     pub prefs_changed: bool,
+    /// A share server is set up (`tape --share-server`).
+    pub share_server: bool,
+    /// The share panel (e s), while open.
+    pub share: Option<ShareView>,
     /// The phone remote panel (w) is open.
     pub phone_panel: bool,
     /// What the panel shows, filled in by the main loop.
@@ -231,6 +250,8 @@ impl App {
             settings: None,
             prefs: Prefs::default(),
             prefs_changed: false,
+            share_server: false,
+            share: None,
             phone_panel: false,
             phone: PhoneView::default(),
             own_network_request: None,
@@ -265,7 +286,7 @@ impl App {
         self.status = Some((n, Instant::now()));
     }
 
-    fn info(&mut self, text: impl Into<String>) {
+    pub fn info(&mut self, text: impl Into<String>) {
         self.notify(Notice::Info(text.into()));
     }
 
@@ -366,6 +387,12 @@ impl App {
                 _ => {}
             }
         }
+        // The share panel: esc / enter / q close it (an upload goes on and
+        // shows its link when done). Other keys work as usual.
+        if self.share.is_some() && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+            self.share = None;
+            return cmds;
+        }
         // The phone remote panel: s turns the remote on or off; n makes or
         // stops the Mac's own Wi-Fi network (and turns the remote on);
         // w / enter / esc / q close it. Other keys work as usual.
@@ -417,6 +444,18 @@ impl App {
                     KeyCode::Char('w') => ExportKind::Mix,
                     KeyCode::Char('m') => ExportKind::MixAndMp3,
                     KeyCode::Char('t') => ExportKind::Tracks,
+                    KeyCode::Char('s') if !self.share_server => {
+                        self.info("Set up sharing first: run tape --share-server <your server's address>");
+                        return cmds;
+                    }
+                    KeyCode::Char('s') => {
+                        cmds.push(Command::Export(ExportKind::Share));
+                        self.track_info = false;
+                        self.settings = None;
+                        self.phone_panel = false;
+                        self.share = Some(ShareView::Mixing);
+                        return cmds;
+                    }
                     _ => return cmds,
                 };
                 cmds.push(Command::Export(kind));

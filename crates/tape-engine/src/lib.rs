@@ -99,6 +99,10 @@ pub struct Engine {
     aggregate: Option<AudioObjectID>,
     threads: Vec<JoinHandle<()>>,
     bounce: Option<BounceJob>,
+    /// Where the running share export writes its MP3.
+    share_out: Option<std::path::PathBuf>,
+    /// A finished share export's MP3, until the front end takes it.
+    shared_mp3: Option<std::path::PathBuf>,
     /// The device recorded from (inside the aggregate, if there is one) and its
     /// input channel count: input channels below it belong to this device.
     input_device: AudioObjectID,
@@ -276,6 +280,8 @@ impl Engine {
             aggregate,
             threads,
             bounce: None,
+            share_out: None,
+            shared_mp3: None,
             input_device: input.id,
             input_device_channels: input.inputs,
             level_check: None,
@@ -405,7 +411,9 @@ impl Engine {
 
         if self.bounce.as_ref().is_some_and(|b| b.is_done()) {
             let mut job = self.bounce.take().expect("checked");
+            let share = self.share_out.take();
             match job.join() {
+                Ok(_) if share.is_some() => self.shared_mp3 = share,
                 Ok(what) => self.notices.push_back(Notice::Info(format!("Exported {what}"))),
                 Err(e) => self.notices.push_back(Notice::Warn(format!("Export failed: {e}"))),
             }
@@ -631,7 +639,7 @@ impl Engine {
             return;
         }
         let (out, target) = match kind {
-            ExportKind::Mix | ExportKind::MixAndMp3 => {
+            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Share => {
                 let base = bounce::next_mixdown_base(&self.project.mixdown_dir());
                 let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 (base, format!("mixdown/{name}"))
@@ -648,9 +656,10 @@ impl Engine {
             snap: self.snapshot(),
             audio_dir: self.project.audio_dir(),
             range,
-            out,
+            out: out.clone(),
             title: self.project.name(),
         };
+        self.share_out = (kind == ExportKind::Share).then(|| out.with_extension("mp3"));
         self.bounce = Some(bounce::start(spec, target));
     }
 
@@ -658,6 +667,11 @@ impl Engine {
     pub fn can_set_gain(&self, channel: u16) -> bool {
         u32::from(channel) < self.input_device_channels
             && ca::input_gain_control(self.input_device, channel as u32).is_some()
+    }
+
+    /// A share export's MP3, once, when it is done: for the front end to upload.
+    pub fn take_shared_mp3(&mut self) -> Option<std::path::PathBuf> {
+        self.shared_mp3.take()
     }
 
     /// The running export: its kind and where it writes.

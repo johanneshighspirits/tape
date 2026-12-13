@@ -16,3 +16,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tape-core = { path = "../tape-core" }
 tape-engine = { path = "../tape-engine" }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# HTTPS for sharing: rustls with ring and its own root certificates, so it
+# works on old macOS whose certificate store is out of date.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

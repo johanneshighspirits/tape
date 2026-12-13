@@ -1,0 +1,4 @@
+node_modules/
+.dev-storage/
+.env.local
+.vercel/

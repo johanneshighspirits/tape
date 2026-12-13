@@ -9,6 +9,7 @@ mod font;
 mod picker;
 mod prefs;
 mod remotes;
+mod share;
 mod ui;
 
 use std::path::{Path, PathBuf};
@@ -53,6 +54,12 @@ struct Cli {
     /// Sample rate for a new song. Existing songs keep their own rate.
     #[arg(long, value_name = "HZ", default_value_t = 48_000)]
     rate: u32,
+
+    /// Set up sharing songs as listening links (e s): your share server's
+    /// address, such as https://my-tape.vercel.app; asks for its upload key.
+    /// "off" forgets it.
+    #[arg(long, value_name = "URL")]
+    share_server: Option<String>,
 
     /// Extra latency compensation in milliseconds (positive moves overdubs earlier).
     #[arg(long, value_name = "MS", allow_hyphen_values = true)]
@@ -127,6 +134,61 @@ fn resolve_song(arg: &Path, songs_dir: &Path) -> PathBuf {
     if text.contains('/') || text == "." || text == ".." { config::expand_tilde(&text) } else { songs_dir.join(arg) }
 }
 
+/// `--share-server`: remember the server and its upload key.
+fn setup_share(cfg: &mut Config, url: &str) -> Result<(), String> {
+    if url == "off" {
+        cfg.share = None;
+        cfg.save();
+        println!("Sharing is off.");
+        return Ok(());
+    }
+    let url = share::normalize_url(url)?;
+    println!("Share server: {url}");
+    print!("Upload key (TAPE_UPLOAD_KEY in the server's settings): ");
+    std::io::Write::flush(&mut std::io::stdout()).ok();
+    let key = read_secret()?;
+    println!();
+    if key.len() < 24 {
+        return Err("that key is too short: the server's TAPE_UPLOAD_KEY has 24 characters or more".into());
+    }
+    cfg.share = Some(share::ShareServer { url, key });
+    cfg.save();
+    println!("Saved. In a song, e s shares L–R as a link with a password.");
+    Ok(())
+}
+
+/// A line from the terminal without showing it (or from a pipe as it is).
+fn read_secret() -> Result<String, String> {
+    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::terminal;
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        return Ok(line.trim().to_string());
+    }
+    terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    let mut key = String::new();
+    let result = loop {
+        match event::read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Enter => break Ok(key.trim().to_string()),
+                KeyCode::Esc => break Err("cancelled".to_string()),
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break Err("cancelled".into()),
+                KeyCode::Backspace => {
+                    key.pop();
+                }
+                KeyCode::Char(c) => key.push(c),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    terminal::disable_raw_mode().ok();
+    result
+}
+
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
     if cli.list_devices {
@@ -135,6 +197,9 @@ fn run() -> Result<(), String> {
 
     // Device choices are remembered between runs; flags override and are saved.
     let mut cfg = Config::load();
+    if let Some(url) = &cli.share_server {
+        return setup_share(&mut cfg, url);
+    }
     if cli.input.is_some() {
         cfg.input = cli.input.filter(|n| n != "default");
     }
@@ -268,6 +333,8 @@ fn ui_loop(
     app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
     let frame_time = Duration::from_millis(33);
     let mut reloading = false;
+    app.share_server = cfg.share.is_some();
+    let mut upload: Option<share::Upload> = None;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
         if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
@@ -291,6 +358,27 @@ fn ui_loop(
         app.checking = engine.level_check_remaining();
         let (start, end) = engine.song_marks();
         app.song = app::SongView { length: ui::song_length(&snap, engine.song_length()), start, end };
+        // Sharing (e s): the export's MP3 goes up on a thread of its own.
+        if let Some(mp3) = engine.take_shared_mp3() {
+            if let Some(server) = cfg.share.clone() {
+                let info = engine.info();
+                upload = Some(share::Upload::start(server, info.project_dir.clone(), mp3, info.project_name.clone()));
+                app.share = Some(app::ShareView::Uploading);
+            }
+        } else if app.share == Some(app::ShareView::Mixing) && engine.export_running().is_none() {
+            app.share = Some(app::ShareView::Failed("nothing was exported (see the message below)".into()));
+        }
+        if let Some(result) = upload.as_ref().and_then(|u| u.poll()) {
+            upload = None;
+            app.share = Some(match result {
+                Ok(r) => app::ShareView::Done {
+                    copied: share::copy_to_clipboard(&r.link),
+                    link: r.link,
+                    password: r.password,
+                },
+                Err(e) => app::ShareView::Failed(e),
+            });
+        }
         if app.track_info {
             app.audio = std::array::from_fn(|t| engine.track_audio(t));
         }
@@ -305,6 +393,10 @@ fn ui_loop(
                     let snap = engine.snapshot();
                     for cmd in app.handle_key(key, &snap, engine.info()) {
                         engine.send(cmd);
+                    }
+                    if app.quit && upload.is_some() {
+                        app.quit = false;
+                        app.info("Wait a moment: the mix is still uploading");
                     }
                     if let Some((track, name)) = app.renamed.take() {
                         engine.rename_track(track, &name);

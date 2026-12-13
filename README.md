@@ -81,7 +81,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | l 1–4 / L 1–4 | go to / store locate point |
 | < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
 | u | undo the last take (every track recorded in it) |
-| e w / e m / e t | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW |
+| e w / e m / e t / e s | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW / share link (MP3 to your server) |
 | q | back to the song list, or quit (everything is saved) |
 
 ## MIDI remote
@@ -108,12 +108,26 @@ No Wi-Fi in the studio? Press `n` in the panel to make a Wi-Fi network called
 on newer Macs, let the Mac join the phone's hotspot instead). The record and
 punch-out buttons disappear when "Remote may record" is off in settings.
 
+## Share a song
+
+`e s` mixes L–R to an MP3 and uploads it to your own share server, which
+answers with a link and a password for the band: they listen on any phone,
+nobody else can. The link is copied and shown as a QR code. Sharing the song
+again updates the same link. The server is a small Vercel app in
+[`web/`](web/README.md), with the songs in a private bucket you choose;
+set it up once, then connect Tape:
+
+```bash
+tape --share-server https://<your-project>.vercel.app
+```
+
 ## Layout
 
 ```
 crates/tape-core     platform-independent: protocol, transport, mixer, song model
 crates/tape-engine   macOS host: Core Audio, disk streaming, WAV files
 crates/tape-tui      the terminal front end (binary: tape)
+web                  share server: listening links (Vercel)
 ```
 
 ## Build for another Mac

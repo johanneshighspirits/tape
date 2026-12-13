@@ -14,7 +14,7 @@ use tape_core::time::format_counter;
 use tape_core::{NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
-use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, StopReturn};
+use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, StopReturn};
 use crate::font;
 use crate::prefs::{Pref, Prefs, ThemeColor};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -120,6 +120,9 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     }
     if app.phone_panel {
         draw_phone(f, app);
+    }
+    if let Some(share) = &app.share {
+        draw_share(f, share, export);
     }
     if app.help {
         draw_help(f, app);
@@ -305,6 +308,67 @@ fn draw_phone(f: &mut Frame, app: &App) {
         .border_style(Style::new().fg(accent()))
         .title(if p.on { " PHONE REMOTE · on · w closes " } else { " PHONE REMOTE · off · w closes " });
     f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Sharing a song (e s): progress, then the link with its QR code and the
+/// password to send to the band.
+fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
+    let say = |t: String| Line::from(Span::raw(format!("  {t}")));
+    let note = |t: String| Line::from(Span::styled(format!("  {t}"), dim()));
+    let mut lines = vec![Line::default()];
+    let mut qr = Vec::new();
+    match share {
+        ShareView::Mixing => {
+            let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
+            lines.push(say(format!("Mixing L–R to MP3…{pct}")));
+        }
+        ShareView::Uploading => lines.push(say("Uploading the mix…".into())),
+        ShareView::Done { link, password, copied } => {
+            qr = qr_lines(link);
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("● shared", Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
+                Span::styled(if *copied { "  (link copied)" } else { "" }, dim()),
+            ]));
+            lines.push(say(link.clone()));
+            lines.push(Line::from(vec![
+                Span::raw("  password  "),
+                Span::styled(password.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            ]));
+            lines.push(Line::default());
+            lines.push(note("Send both to the band. Sharing again (e s) puts the".into()));
+            lines.push(note("new mix behind the same link and password.".into()));
+        }
+        ShareView::Failed(e) => {
+            for chunk in wrap(&format!("Not shared: {e}"), 60) {
+                lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
+            }
+            lines.push(Line::default());
+            lines.push(note("e s tries again".into()));
+        }
+    }
+    lines.push(Line::default());
+
+    let area = app_area(f.area());
+    let qr_w = qr.first().map_or(0, |l| l.width()) as u16;
+    let w = (qr_w + 4).max(66).min(area.width);
+    let pad = (w.saturating_sub(2 + qr_w) / 2) as usize;
+    let mut all: Vec<Line> = qr
+        .into_iter()
+        .map(|mut l| {
+            l.spans.insert(0, Span::raw(" ".repeat(pad)));
+            l
+        })
+        .collect();
+    all.extend(lines);
+    let h = (all.len() as u16 + 2).min(area.height);
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent()))
+        .title(" SHARE · listening link · esc closes ");
+    f.render_widget(Paragraph::new(all).block(block), rect);
 }
 
 /// Splits `text` into lines of at most `width` characters, at spaces.
@@ -1148,7 +1212,9 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         let text = match p {
             Prefix::Locate => "LOCATE: 1–4 go to a locate point · < go to L · > go to R",
             Prefix::Store => "STORE: press 1–4 to store the current position",
-            Prefix::Export => "EXPORT L–R: w mix (WAV) · m mix (WAV + MP3) · t tracks for a DAW · esc cancel",
+            Prefix::Export => {
+                "EXPORT L–R: w mix (WAV) · m mix (WAV + MP3) · t tracks for a DAW · s share link · esc cancel"
+            }
         };
         Span::styled(format!("  {text}"), Style::new().fg(accent()))
     } else if let Some(left) = app.checking {
@@ -1212,7 +1278,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
-        ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
+        ("e", "export L–R: mix WAV, mix WAV + MP3, tracks for a DAW, or s: a share link (MP3)"),
         (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
         ("w", "phone remote: s turns it on (QR code to scan); n makes a Wi-Fi network if there is none"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
@@ -1606,6 +1672,53 @@ mod tests {
         assert!(app.track_info);
         press(&mut app, KeyCode::Esc);
         assert!(!app.track_info);
+    }
+
+    #[test]
+    fn e_s_shares_a_link_with_its_password() {
+        use crate::app::ShareView;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::{Command, ExportKind};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let deck = Deck::new(48_000);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE), &snap, &info);
+
+        // Without a server: a hint, no export.
+        press(&mut app, KeyCode::Char('e'));
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+        assert!(matches!(app.status_text(), Some(Notice::Info(t)) if t.contains("--share-server")));
+        assert_eq!(app.share, None);
+
+        app.share_server = true;
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(press(&mut app, KeyCode::Char('s')), [Command::Export(ExportKind::Share)]);
+        assert_eq!(app.share, Some(ShareView::Mixing));
+
+        let link = "https://tape-share.example/s/AAAAAAAAAAAAAAAAAAAAAA";
+        app.share = Some(ShareView::Done { link: link.into(), password: "k7fp-q2mx-9tha".into(), copied: true });
+        let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..50)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_string())
+            .collect();
+        for want in ["SHARE", link, "password  k7fp-q2mx-9tha", "(link copied)", "▀"] {
+            assert!(text.contains(want), "{want}");
+        }
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.share, None);
     }
 
     #[test]

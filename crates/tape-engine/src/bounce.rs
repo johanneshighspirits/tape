@@ -129,7 +129,7 @@ pub fn start(spec: ExportSpec, target: String) -> BounceJob {
     let handle = std::thread::Builder::new()
         .name("tape-export".into())
         .spawn(move || match spec.kind {
-            ExportKind::Mix | ExportKind::MixAndMp3 => render_mix(&spec, &p, &c),
+            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Share => render_mix(&spec, &p, &c),
             ExportKind::Tracks => render_tracks(&spec, &p, &c),
         })
         .expect("spawn export thread");
@@ -166,10 +166,17 @@ fn for_each_chunk(
 fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
     let wav_path = spec.out.with_extension("wav");
     let mp3_path = spec.out.with_extension("mp3");
-    let mut wav =
-        hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?;
+    // A share is the MP3 alone; the others always have the WAV.
+    let mut wav = match spec.kind {
+        ExportKind::Share => None,
+        _ => Some(
+            hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?,
+        ),
+    };
     let mut mp3 = match spec.kind {
-        ExportKind::MixAndMp3 => Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?),
+        ExportKind::MixAndMp3 | ExportKind::Share => {
+            Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?)
+        }
         _ => None,
     };
     let mut reader = TapeReader::new(&spec.audio_dir, &spec.session, spec.snap.tape);
@@ -183,9 +190,11 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
         }
         let sources: [&[f32]; NUM_TRACKS] = std::array::from_fn(|t| &tracks[t][..n]);
         mixer.process(&spec.snap.tracks, spec.snap.master_db, &sources, &mut l[..n], &mut r[..n]);
-        for i in 0..n {
-            wav.write_sample(to_24(l[i])).map_err(|e| e.to_string())?;
-            wav.write_sample(to_24(r[i])).map_err(|e| e.to_string())?;
+        if let Some(wav) = &mut wav {
+            for i in 0..n {
+                wav.write_sample(to_24(l[i])).map_err(|e| e.to_string())?;
+                wav.write_sample(to_24(r[i])).map_err(|e| e.to_string())?;
+            }
         }
         if let Some(mp3) = &mut mp3 {
             for x in l[..n].iter_mut().chain(r[..n].iter_mut()) {
@@ -202,14 +211,19 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
         let _ = std::fs::remove_file(&mp3_path);
         return Err(e);
     }
-    wav.finalize().map_err(|e| e.to_string())?;
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    match mp3 {
-        Some(mp3) => {
-            mp3.finish()?;
-            Ok(format!("mixdown/{} and {}", name(&wav_path), name(&mp3_path)))
+    if let Some(mp3) = mp3 {
+        mp3.finish()?;
+    }
+    match wav {
+        Some(wav) => {
+            wav.finalize().map_err(|e| e.to_string())?;
+            match spec.kind {
+                ExportKind::MixAndMp3 => Ok(format!("mixdown/{} and {}", name(&wav_path), name(&mp3_path))),
+                _ => Ok(format!("mixdown/{}", name(&wav_path))),
+            }
         }
-        None => Ok(format!("mixdown/{}", name(&wav_path))),
+        None => Ok(format!("mixdown/{}", name(&mp3_path))),
     }
 }
 
