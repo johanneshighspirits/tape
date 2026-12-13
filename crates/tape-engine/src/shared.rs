@@ -24,6 +24,11 @@ pub struct Shared {
     /// so the reader can make the wind sound.
     pub wind_pos: AtomicU64,
     pub wind_speed: AtomicU32,
+    /// The wind is a nudge (scrub), which has its own volume.
+    pub wind_scrub: AtomicBool,
+    /// Wind and scrub sound volumes (f32 bits, linear gain; 0 is off).
+    pub wind_gain: AtomicU32,
+    pub scrub_gain: AtomicU32,
 
     /// Problems worth showing to the user.
     pub play_underruns: AtomicU32,
@@ -46,6 +51,9 @@ impl Shared {
             check_peak: [const { AtomicU32::new(0) }; NUM_TRACKS],
             wind_pos: AtomicU64::new(0),
             wind_speed: AtomicU32::new(0),
+            wind_scrub: AtomicBool::new(false),
+            wind_gain: AtomicU32::new(crate::disk::db_to_gain(crate::disk::WIND_DB).to_bits()),
+            scrub_gain: AtomicU32::new(crate::disk::db_to_gain(crate::disk::WIND_DB).to_bits()),
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
             missing_files: AtomicU32::new(0),

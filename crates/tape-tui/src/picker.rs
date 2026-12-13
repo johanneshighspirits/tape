@@ -14,7 +14,7 @@ use tape_core::time::counter_parts;
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
 use crate::config::{default_songs_dir, expand_tilde, tilde};
-use crate::ui::{ACCENT, BLUE, GREEN, RED, YELLOW, dim, lit};
+use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, lit};
 
 type Res<T> = Result<T, String>;
 
@@ -52,9 +52,9 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 
 fn title_line(right: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(" TAPE ", lit(BLUE)),
+        Span::styled(" TAPE ", lit(highlight())),
         Span::raw("  "),
-        Span::styled(right.to_string(), Style::new().fg(ACCENT)),
+        Span::styled(right.to_string(), Style::new().fg(accent())),
     ])
 }
 
@@ -80,7 +80,7 @@ impl Input {
         Line::from(vec![
             Span::styled(prompt.to_string(), dim()),
             Span::styled(self.0.clone(), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled("▏", Style::new().fg(ACCENT)),
+            Span::styled("▏", Style::new().fg(accent())),
         ])
     }
 }
@@ -429,7 +429,7 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
         .column_spacing(2)
         .highlight_symbol(" ▸ ")
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
-        .row_highlight_style(lit(BLUE));
+        .row_highlight_style(lit(highlight()));
     let area = Rect { width: area.width.min(100), ..area };
     f.render_stateful_widget(table, area, &mut p.table);
 }
@@ -480,7 +480,9 @@ mod tests {
         let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         assert!(row.contains("first-takes"));
         assert!(
-            [1, 20, 60].iter().all(|&x| buf[(x, y)].fg == BLUE && buf[(x, y)].modifier.contains(Modifier::REVERSED))
+            [1, 20, 60]
+                .iter()
+                .all(|&x| buf[(x, y)].fg == highlight() && buf[(x, y)].modifier.contains(Modifier::REVERSED))
         );
     }
 

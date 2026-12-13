@@ -7,6 +7,7 @@ mod compat;
 mod config;
 mod font;
 mod picker;
+mod prefs;
 mod ui;
 
 use std::path::{Path, PathBuf};
@@ -150,6 +151,7 @@ fn run() -> Result<(), String> {
         cfg.songs_dir = Some(std::fs::canonicalize(&dir).unwrap_or(dir));
     }
     cfg.save();
+    ui::set_theme(&cfg.prefs);
 
     let mut terminal = ratatui::init();
     let result = session(&mut terminal, &mut cfg, cli.song.as_deref(), cli.rate, cli.dev_reload);
@@ -223,13 +225,21 @@ fn session(
             }
             Err(e) => return Err(e),
         };
-        match ui_loop(terminal, engine, use_picker, &mut check)? {
+        match ui_loop(terminal, engine, use_picker, &mut check, cfg)? {
             Outcome::Done(()) => {}
             Outcome::Quit => return Ok(false),
             Outcome::Reload => return Ok(true),
         }
         last = Some(dir);
     }
+}
+
+/// Put the preferences to work: colors in the UI, sound and scrub speed in
+/// the engine.
+fn apply_prefs(engine: &mut Engine, prefs: &prefs::Prefs) {
+    ui::set_theme(prefs);
+    engine.set_wind_volume(prefs.wind_db, prefs.scrub_db);
+    engine.send(tape_core::Command::SetScrubSpeed(prefs.scrub_speed));
 }
 
 /// Runs one song until the user leaves it: Done for back to the song list,
@@ -239,8 +249,11 @@ fn ui_loop(
     mut engine: Engine,
     back_to_songs: bool,
     reload: picker::ReloadCheck,
+    cfg: &mut Config,
 ) -> Result<Outcome<()>, String> {
     let mut app = App::new();
+    app.prefs = cfg.prefs;
+    apply_prefs(&mut engine, &app.prefs);
     app.back_to_songs = back_to_songs;
     app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
     let frame_time = Duration::from_millis(33);
@@ -279,6 +292,11 @@ fn ui_loop(
                     if let Some((track, name)) = app.renamed.take() {
                         engine.rename_track(track, &name);
                         app.names[track] = engine.track_name(track).to_string();
+                    }
+                    if std::mem::take(&mut app.prefs_changed) {
+                        apply_prefs(&mut engine, &app.prefs);
+                        cfg.prefs = app.prefs;
+                        cfg.save();
                     }
                 }
                 if !event::poll(Duration::ZERO).map_err(|e| e.to_string())? {

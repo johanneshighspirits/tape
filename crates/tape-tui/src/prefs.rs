@@ -1,0 +1,221 @@
+//! Preferences: how Tape looks and sounds on this machine, for every song.
+//! Saved with the rest of the config. (What belongs to a song, like its tape
+//! saturation, is saved in the song.)
+
+use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
+
+/// One of the terminal theme's colors (or its own text color), so the choice
+/// still follows the theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeColor {
+    Blue,
+    Cyan,
+    Magenta,
+    Green,
+    Yellow,
+    Red,
+    Text,
+}
+
+impl ThemeColor {
+    const ALL: [ThemeColor; 7] = [
+        ThemeColor::Blue,
+        ThemeColor::Cyan,
+        ThemeColor::Magenta,
+        ThemeColor::Green,
+        ThemeColor::Yellow,
+        ThemeColor::Red,
+        ThemeColor::Text,
+    ];
+
+    pub fn color(self) -> Color {
+        match self {
+            ThemeColor::Blue => Color::Blue,
+            ThemeColor::Cyan => Color::Cyan,
+            ThemeColor::Magenta => Color::Magenta,
+            ThemeColor::Green => Color::Green,
+            ThemeColor::Yellow => Color::Yellow,
+            ThemeColor::Red => Color::Red,
+            ThemeColor::Text => Color::Reset,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeColor::Blue => "blue",
+            ThemeColor::Cyan => "cyan",
+            ThemeColor::Magenta => "magenta",
+            ThemeColor::Green => "green",
+            ThemeColor::Yellow => "yellow",
+            ThemeColor::Red => "red",
+            ThemeColor::Text => "text",
+        }
+    }
+
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_index(i: u8) -> Self {
+        Self::ALL.get(i as usize).copied().unwrap_or(ThemeColor::Blue)
+    }
+
+    fn step(self, forward: bool) -> Self {
+        let n = Self::ALL.len() as u8;
+        Self::from_index((self.index() + if forward { 1 } else { n - 1 }) % n)
+    }
+}
+
+/// Wind and scrub volumes: off, then −30 to 0 dB.
+const VOLUME_MIN_DB: f32 = -30.0;
+const VOLUME_STEP_DB: f32 = 2.0;
+/// Scrub speeds to choose from (× play speed).
+const SCRUB_SPEEDS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Focus borders, selection, the chosen track.
+    pub highlight: ThemeColor,
+    /// The counter, titles and other accents.
+    pub accent: ThemeColor,
+    /// Wind sound while rewinding / forwarding and locating, dB; None is off.
+    pub wind_db: Option<f32>,
+    /// Scrub sound while nudging, dB; None is off.
+    pub scrub_db: Option<f32>,
+    /// How fast a nudge scrubs, × play speed.
+    pub scrub_speed: f32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            highlight: ThemeColor::Blue,
+            accent: ThemeColor::Cyan,
+            wind_db: Some(tape_engine::WIND_DB),
+            scrub_db: Some(tape_engine::WIND_DB),
+            scrub_speed: tape_core::deck::SCRUB_SPEED,
+        }
+    }
+}
+
+/// The rows of the settings page that are preferences, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pref {
+    Highlight,
+    Accent,
+    Wind,
+    Scrub,
+    ScrubSpeed,
+}
+
+impl Pref {
+    pub fn label(self) -> &'static str {
+        match self {
+            Pref::Highlight => "Highlight color",
+            Pref::Accent => "Counter color",
+            Pref::Wind => "Wind sound",
+            Pref::Scrub => "Scrub sound",
+            Pref::ScrubSpeed => "Scrub speed",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Pref::Highlight => "Focus borders, the selected track and chosen items.",
+            Pref::Accent => "The counter, titles and other accents.",
+            Pref::Wind => "How loud the tape is while winding and locating.",
+            Pref::Scrub => "How loud the tape is while nudging with ← → on the counter.",
+            Pref::ScrubSpeed => "How fast a nudge plays the tape: slower is easier to follow.",
+        }
+    }
+}
+
+fn step_volume(db: Option<f32>, up: bool) -> Option<f32> {
+    match (db, up) {
+        (None, true) => Some(VOLUME_MIN_DB),
+        (None, false) => None,
+        (Some(db), true) => Some((db + VOLUME_STEP_DB).min(0.0)),
+        (Some(db), false) if db - VOLUME_STEP_DB < VOLUME_MIN_DB - 0.01 => None,
+        (Some(db), false) => Some(db - VOLUME_STEP_DB),
+    }
+}
+
+pub fn volume_text(db: Option<f32>) -> String {
+    match db {
+        None => "off".into(),
+        Some(db) if db.abs() < 0.05 => "0 dB".into(),
+        Some(db) => format!("−{:.0} dB", -db),
+    }
+}
+
+impl Prefs {
+    /// Change a preference one step (← →).
+    pub fn step(&mut self, pref: Pref, up: bool) {
+        match pref {
+            Pref::Highlight => self.highlight = self.highlight.step(up),
+            Pref::Accent => self.accent = self.accent.step(up),
+            Pref::Wind => self.wind_db = step_volume(self.wind_db, up),
+            Pref::Scrub => self.scrub_db = step_volume(self.scrub_db, up),
+            Pref::ScrubSpeed => {
+                let i = SCRUB_SPEEDS.iter().position(|&s| s >= self.scrub_speed - 0.01).unwrap_or(2);
+                let i = if up { (i + 1).min(SCRUB_SPEEDS.len() - 1) } else { i.saturating_sub(1) };
+                self.scrub_speed = SCRUB_SPEEDS[i];
+            }
+        }
+    }
+
+    pub fn value_text(&self, pref: Pref) -> String {
+        match pref {
+            Pref::Highlight => self.highlight.label().into(),
+            Pref::Accent => self.accent.label().into(),
+            Pref::Wind => volume_text(self.wind_db),
+            Pref::Scrub => volume_text(self.scrub_db),
+            Pref::ScrubSpeed => format!("{}×", self.scrub_speed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes_step_down_to_off_and_back() {
+        let mut p = Prefs::default();
+        assert_eq!(p.wind_db, Some(-10.0));
+        for _ in 0..11 {
+            p.step(Pref::Wind, false);
+        }
+        assert_eq!(p.wind_db, None, "below −30 dB is off");
+        p.step(Pref::Wind, true);
+        assert_eq!(p.wind_db, Some(-30.0));
+        for _ in 0..20 {
+            p.step(Pref::Wind, true);
+        }
+        assert_eq!(p.wind_db, Some(0.0), "no louder than 0 dB");
+        assert_eq!(volume_text(Some(-12.0)), "−12 dB");
+    }
+
+    #[test]
+    fn colors_and_speeds_cycle() {
+        let mut p = Prefs::default();
+        p.step(Pref::Highlight, false);
+        assert_eq!(p.highlight, ThemeColor::Text, "wraps round");
+        p.step(Pref::ScrubSpeed, true);
+        assert_eq!(p.value_text(Pref::ScrubSpeed), "3×");
+        p.step(Pref::ScrubSpeed, false);
+        p.step(Pref::ScrubSpeed, false);
+        assert_eq!(p.value_text(Pref::ScrubSpeed), "1.5×");
+    }
+
+    #[test]
+    fn missing_prefs_get_defaults() {
+        let p: Prefs = serde_json::from_str(r#"{"highlight":"magenta"}"#).unwrap();
+        assert_eq!(p.highlight, ThemeColor::Magenta);
+        assert_eq!(p.accent, ThemeColor::Cyan);
+        assert_eq!(p.scrub_speed, 2.0);
+    }
+}

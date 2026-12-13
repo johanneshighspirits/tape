@@ -33,6 +33,7 @@ use crate::rt::Rt;
 use crate::shared::Shared;
 
 pub use crate::ca::list_devices;
+pub use crate::disk::WIND_DB;
 
 /// Which audio device to use.
 #[derive(Debug, Clone, Default)]
@@ -330,6 +331,12 @@ impl Engine {
     pub fn track_audio(&self, track: usize) -> (Vec<(u64, u64)>, usize) {
         let session = &self.project.session;
         (session.audio_regions(track), session.tracks[track].segments.len())
+    }
+
+    /// Wind and scrub sound volumes in dB; None turns the sound off.
+    pub fn set_wind_volume(&self, wind_db: Option<f32>, scrub_db: Option<f32>) {
+        self.shared.wind_gain.store(disk::db_to_gain(wind_db).to_bits(), Ordering::Relaxed);
+        self.shared.scrub_gain.store(disk::db_to_gain(scrub_db).to_bits(), Ordering::Relaxed);
     }
 
     /// The L and R markers as set (None: automatic).

@@ -14,16 +14,34 @@ use tape_core::time::format_counter;
 use tape_core::{NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
-use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, StopReturn};
+use crate::app::{App, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, StopReturn};
 use crate::font;
+use crate::prefs::{Pref, Prefs, ThemeColor};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 // Colors come from the terminal's own theme: only the 16 ANSI colors (which
 // every theme defines), the theme's default text and background, and
 // attributes. Lit things (selection, latched keys, REC) are drawn in reverse
 // video, so their text is the theme's background on the theme's color. Red,
 // yellow and green keep their meaning: recording, warnings and levels.
-pub(crate) const ACCENT: Color = Color::Cyan;
-pub(crate) const BLUE: Color = Color::Blue;
+/// The two colors the user picks (settings): highlight for focus and
+/// selection, accent for the counter and titles. Set once at start and on
+/// change; read on every draw.
+static HIGHLIGHT: AtomicU8 = AtomicU8::new(0);
+static ACCENT: AtomicU8 = AtomicU8::new(1);
+
+pub(crate) fn set_theme(prefs: &Prefs) {
+    HIGHLIGHT.store(prefs.highlight.index(), Ordering::Relaxed);
+    ACCENT.store(prefs.accent.index(), Ordering::Relaxed);
+}
+
+pub(crate) fn highlight() -> Color {
+    ThemeColor::from_index(HIGHLIGHT.load(Ordering::Relaxed)).color()
+}
+
+pub(crate) fn accent() -> Color {
+    ThemeColor::from_index(ACCENT.load(Ordering::Relaxed)).color()
+}
 pub(crate) const RED: Color = Color::Red;
 pub(crate) const GREEN: Color = Color::Green;
 pub(crate) const YELLOW: Color = Color::Yellow;
@@ -97,9 +115,82 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     if app.track_info {
         draw_track_info(f, app, snap, info);
     }
+    if let Some(row) = app.settings {
+        draw_settings(f, app, snap, row);
+    }
     if app.help {
         draw_help(f, app);
     }
+}
+
+/// The settings page (`,`): preferences for every song, then this song's.
+fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
+    const LABEL: usize = 20;
+    let mut lines = vec![Line::default()];
+    let heading = |text: &str| {
+        Line::from(Span::styled(format!(" {text}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)))
+    };
+    lines.push(heading("PREFERENCES · all songs"));
+    let mut help = "";
+    for (i, setting) in SettingsRow::ALL.iter().enumerate() {
+        if *setting == SettingsRow::Tape {
+            lines.push(Line::default());
+            lines.push(heading("THIS SONG · saved with it"));
+        }
+        let (label, value, swatch, about) = match *setting {
+            SettingsRow::Pref(pref) => {
+                let swatch = match pref {
+                    Pref::Highlight => Some(app.prefs.highlight.color()),
+                    Pref::Accent => Some(app.prefs.accent.color()),
+                    _ => None,
+                };
+                (pref.label(), app.prefs.value_text(pref), swatch, pref.help())
+            }
+            SettingsRow::Tape => (
+                "Tape saturation",
+                snap.tape.label().to_string(),
+                None,
+                "Off, light, hot or distorted: on playback and exports.",
+            ),
+            SettingsRow::Monitor => (
+                "Monitor",
+                snap.monitor.label().to_string(),
+                None,
+                "What armed tracks let you hear: auto, input or off.",
+            ),
+        };
+        let chosen = i == row;
+        if chosen {
+            help = about;
+        }
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled(format!(" {label:<LABEL$}"), if chosen { lit(highlight()) } else { Style::new() }),
+            Span::raw("  "),
+        ];
+        let arrow = |a: &'static str| Span::styled(a, if chosen { Style::new() } else { dim() });
+        spans.push(arrow("◂ "));
+        spans.push(Span::styled(format!("{value:<9}"), Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(arrow(" ▸"));
+        if let Some(color) = swatch {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled("    ", lit(color)));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(format!("  {help}"), dim())));
+
+    let area = app_area(f.area());
+    let w = 66.min(area.width);
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent()))
+        .title(" SETTINGS · ↑ ↓ choose · ← → change · esc closes ");
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Fits a timeline of `[0, end)` into `width` columns: which columns hold audio.
@@ -140,9 +231,9 @@ fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo)
         let (regions, _) = &app.audio[t];
         let selected = t == app.selected;
         let label = format!(" {} {:<7} ", t + 1, app.names[t]);
-        let mut spans = vec![Span::styled(label, if selected { lit(ACCENT) } else { Style::new() })];
+        let mut spans = vec![Span::styled(label, if selected { lit(accent()) } else { Style::new() })];
         spans.push(Span::styled("▕", dim()));
-        let fill = if selected { Style::new().fg(ACCENT) } else { Style::new() };
+        let fill = if selected { Style::new().fg(accent()) } else { Style::new() };
         for has in timeline(regions, end, bar) {
             spans.push(if has { Span::styled("█", fill) } else { Span::styled("·", dim()) });
         }
@@ -166,7 +257,7 @@ fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo)
     }
     marks[timeline_col(app.song.l(), end, bar)] = ("L", dim());
     marks[timeline_col(app.song.r(), end, bar)] = ("R", dim());
-    marks[timeline_col(snap.position, end, bar)] = ("▲", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+    marks[timeline_col(snap.position, end, bar)] = ("▲", Style::new().fg(accent()).add_modifier(Modifier::BOLD));
     let mut spans = vec![Span::raw(" ".repeat(LABEL + 1))];
     spans.extend(marks.into_iter().map(|(c, s)| Span::styled(c, s)));
     lines.push(Line::from(spans));
@@ -244,7 +335,7 @@ fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo)
     f.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT))
+        .border_style(Style::new().fg(accent()))
         .title(" TRACK INFO · ↑ ↓ track · enter / esc closes ");
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
@@ -255,8 +346,8 @@ fn truncate(s: &str, max: usize) -> String {
 
 fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
     let line = Line::from(vec![
-        Span::styled(" TAPE ", lit(BLUE)),
-        Span::styled(format!("  {}", info.project_name), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(" TAPE ", lit(highlight())),
+        Span::styled(format!("  {}", info.project_name), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
@@ -283,7 +374,7 @@ fn draw_info(f: &mut Frame, area: Rect, snap: &Snapshot, info: &EngineInfo) {
 
 /// The box around a section: blue while it has focus.
 fn section(app: &App, focus: Focus) -> Block<'static> {
-    let style = if app.focus == focus { Style::new().fg(BLUE) } else { dim() };
+    let style = if app.focus == focus { Style::new().fg(highlight()) } else { dim() };
     Block::bordered().border_type(BorderType::Rounded).border_style(style)
 }
 
@@ -295,7 +386,7 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let song = &app.song;
     let time = |frames: u64| format_counter(frames, snap.sample_rate);
     let mark = |set: bool| {
-        if set { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { dim() }
+        if set { Style::new().fg(accent()).add_modifier(Modifier::BOLD) } else { dim() }
     };
     block = block
         .title_bottom(
@@ -311,7 +402,7 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         .title_bottom(
             Line::from(vec![
                 Span::styled(" LENGTH ", dim()),
-                Span::styled(time(song.length), Style::new().fg(ACCENT).add_modifier(Modifier::DIM)),
+                Span::styled(time(song.length), Style::new().fg(accent()).add_modifier(Modifier::DIM)),
                 Span::raw(" "),
             ])
             .alignment(Alignment::Right),
@@ -330,10 +421,10 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         // Compact: one line, letter-spaced.
         let spaced: String = text.chars().map(|c| format!("{c} ")).collect();
         let line = Line::from(vec![
-            Span::styled(spaced[..12].to_string(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(spaced[..12].to_string(), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
             Span::styled(
                 spaced[12..].to_string(),
-                Style::new().fg(ACCENT).add_modifier(Modifier::DIM).add_modifier(Modifier::BOLD),
+                Style::new().fg(accent()).add_modifier(Modifier::DIM).add_modifier(Modifier::BOLD),
             ),
         ])
         .alignment(Alignment::Center);
@@ -347,8 +438,11 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
             let mut spans = vec![Span::raw(" ".repeat(pad))];
             for (i, part) in row {
                 // Milliseconds (after the second colon) dimmed.
-                let style =
-                    if i >= 6 { Style::new().fg(ACCENT).add_modifier(Modifier::DIM) } else { Style::new().fg(ACCENT) };
+                let style = if i >= 6 {
+                    Style::new().fg(accent()).add_modifier(Modifier::DIM)
+                } else {
+                    Style::new().fg(accent())
+                };
                 spans.push(Span::styled(part, style));
             }
             Line::from(spans)
@@ -466,7 +560,7 @@ fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, ac
     let mid = (width - 1) / 2;
     if row == fader_row(db, rows) {
         let style = if selected {
-            lit(BLUE)
+            lit(highlight())
         } else if active {
             Style::new().add_modifier(Modifier::BOLD)
         } else {
@@ -505,7 +599,7 @@ fn scale_labels(rows: usize) -> Vec<Option<&'static str>> {
 fn pan_bar(pan: f32, selected: bool) -> Vec<Span<'static>> {
     const W: usize = 7;
     let idx = ((pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * (W - 1) as f32).round() as usize;
-    let mark = if selected { ACCENT } else { Color::Reset };
+    let mark = if selected { accent() } else { Color::Reset };
     (0..W)
         .map(|i| {
             if i == idx {
@@ -555,19 +649,19 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             ("space", "play / stop"),
             ("p", "play, punch out"),
             (".", "stop ▸ start ▸ L"),
-            ("r", "record, punch in"),
+            ("r  *", "record, punch in"),
             ("b  f", "rewind / forward"),
-            ("0", "return to zero"),
+            ("0", "stop; stopped: zero"),
             ("g", "level check"),
             ("u", "undo last take"),
             ("e", "export L–R"),
         ],
         Focus::Mixer => vec![
             ("← → 1–8", "choose a track"),
-            ("+  -", "level ±1 dB"),
-            ("⇧↑ ⇧↓", "level ±0.1 dB"),
+            ("⇧↑ ⇧↓", "level ±1 dB"),
+            ("⇧← ⇧→", "pan ±10%"),
+            ("+  -", "level ±0.1 dB"),
             ("PgUp/Dn", "level ±6 dB"),
-            ("z  x", "pan (Z X: 1%)"),
             ("c", "center pan"),
             ("m  s", "mute / solo"),
             ("a  A", "arm / disarm all"),
@@ -577,15 +671,16 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             ("enter", "track info"),
         ],
         Focus::Counter => vec![
+            ("← →", "nudge ½ second"),
+            ("⇧← ⇧→", "prev / next marker"),
             ("<  >", "set/clear L, R"),
             ("l <  l >", "go to L / R"),
-            ("0", "return to zero"),
             ("L 1–4", "store locate"),
             ("l 1–4", "go to locate"),
-            (".", "stop ▸ start ▸ L"),
+            ("0", "stop; stopped: zero"),
             ("u", "undo last take"),
             ("e", "export L–R"),
-            ("t", "tape saturation"),
+            (",", "settings"),
             ("q", quit),
         ],
     };
@@ -620,11 +715,11 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
     for col in 0..=MASTER {
         let style = if col == app.selected && focused {
-            lit(BLUE)
+            lit(highlight())
         } else if col == app.selected {
             Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::new().fg(accent()).add_modifier(Modifier::BOLD)
         };
         row.push(if col == MASTER { master_cell("MASTER", style) } else { cell((col + 1).to_string(), style) });
     }
@@ -878,11 +973,11 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
     // (label, shortcut shown under the key, look)
     let [h_rew, h_play, h_stop, h_ff, h_rec, h_rtz] = shortcut_hints(snap, app.song.l());
     let keys = [
-        ("◀◀  REW", h_rew, when(s == Rewinding, Look::Solid(ACCENT))),
+        ("◀◀  REW", h_rew, when(s == Rewinding, Look::Solid(accent()))),
         ("▶  PLAY", h_play, play),
         // Stopped: lit in the theme's own text color.
         ("■  STOP", h_stop, when(s == Stopped, Look::Solid(Color::Reset))),
-        ("▶▶  FF", h_ff, when(s == FastForwarding, Look::Solid(ACCENT))),
+        ("▶▶  FF", h_ff, when(s == FastForwarding, Look::Solid(accent()))),
         ("●  REC", h_rec, rec),
         ("0  RTZ", h_rtz, off),
     ];
@@ -916,7 +1011,7 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
                 "  NAME track {}: up to {NAME_MAX} characters · enter save (empty clears) · esc cancel",
                 app.selected + 1
             ),
-            Style::new().fg(ACCENT),
+            Style::new().fg(accent()),
         )
     } else if let Some(p) = app.prefix {
         let text = match p {
@@ -924,14 +1019,14 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
             Prefix::Store => "STORE: press 1–4 to store the current position",
             Prefix::Export => "EXPORT L–R: w mix (WAV) · m mix (WAV + MP3) · t tracks for a DAW · esc cancel",
         };
-        Span::styled(format!("  {text}"), Style::new().fg(ACCENT))
+        Span::styled(format!("  {text}"), Style::new().fg(accent()))
     } else if let Some(left) = app.checking {
         Span::styled(
             format!("  LEVEL CHECK {:.0} s · play as hard as in a real take · g cancels", left.ceil()),
-            Style::new().fg(ACCENT),
+            Style::new().fg(accent()),
         )
     } else if let Some(progress) = export {
-        Span::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(ACCENT))
+        Span::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(accent()))
     } else {
         match app.status_text() {
             Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new()),
@@ -955,15 +1050,17 @@ fn draw_help(f: &mut Frame, app: &App) {
     let keys: &[(&str, &str)] = &[
         ("MOVING AROUND", ""),
         ("↑ ↓", "switch section: counter / mixer / transport"),
-        ("← →", "choose a track (in the mixer)"),
+        ("← →", "mixer: choose a track · counter: nudge the tape ½ second"),
+        ("⇧ + arrows", "change the value: mixer ⇧↑↓ level, ⇧←→ pan;"),
+        ("", "counter ⇧←→ previous / next marker (0, L, R, locate points)"),
         ("", ""),
         ("TRANSPORT", ""),
         ("space", "play / stop"),
         ("p", "play (also punches out of record)"),
         (".", "stop; again: back to where play started; again: to L"),
-        ("r", "record (from stop: record+play; while playing: punch in)"),
+        ("r  *", "record (from stop: record+play; while playing: punch in)"),
         ("b  f", "rewind / fast forward (latching, stop with space)"),
-        ("0", "return to zero"),
+        ("0", "stop; when stopped, return to zero (also Home)"),
         ("l 1–4", "go to locate point"),
         ("L 1–4", "store locate point"),
         ("<  >", "set L / R (song start / end) here; again clears"),
@@ -971,8 +1068,8 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("TRACKS & MIXER", ""),
         ("1–8", "select track (← → in the mixer; past 8 is master)"),
-        ("+  -", "level ±1 dB   (shift ↑ ↓ ±0.1 dB, PgUp/PgDn ±6 dB)"),
-        ("z  x  c", "pan left / right 10% / center   (Z X: 1%)"),
+        ("⇧↑ ⇧↓", "level ±1 dB   (+ - ±0.1 dB, PgUp/PgDn ±6 dB)"),
+        ("⇧← ⇧→", "pan left / right 10%   (z x the same, Z X 1%, c center)"),
         ("m  s", "mute / solo"),
         ("a", "arm / disarm; arm several tracks to record them together"),
         ("A", "disarm all tracks"),
@@ -985,14 +1082,14 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
         ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
-        ("t", "tape: off → light → hot → distorted (for the whole song)"),
+        (",", "settings: colors, wind & scrub sound, scrub speed, tape, monitor"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
         .iter()
         .map(|(k, d)| {
             if d.is_empty() {
-                Line::from(Span::styled(format!(" {k}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)))
+                Line::from(Span::styled(format!(" {k}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)))
             } else {
                 Line::from(vec![
                     Span::styled(format!("  {k:<11}"), Style::new().add_modifier(Modifier::BOLD)),
@@ -1008,7 +1105,7 @@ fn draw_help(f: &mut Frame, app: &App) {
     f.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT))
+        .border_style(Style::new().fg(accent()))
         .title(" keys · any key closes ");
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
@@ -1201,8 +1298,9 @@ mod tests {
         assert_eq!(app.handle_key(key('a'), &snap, &info), vec![Command::SetArm { track: 1, armed: false }]);
         assert_eq!(app.handle_key(key('A'), &snap, &info).len(), 3, "A disarms all");
         assert_eq!(app.handle_key(key('g'), &snap, &info), vec![Command::CheckLevels]);
+        app.focus = crate::app::Focus::Mixer;
         let shift_up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
-        assert_eq!(app.handle_key(shift_up, &snap, &info), vec![Command::SetVolume { track: 1, db: 0.1 }]);
+        assert_eq!(app.handle_key(shift_up, &snap, &info), vec![Command::SetVolume { track: 1, db: 1.0 }]);
         let shift_z = KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT);
         assert_eq!(app.handle_key(shift_z, &snap, &info), vec![Command::SetPan { track: 1, pan: -0.01 }]);
         assert_eq!(pan_text(-0.01), "L1");
@@ -1249,12 +1347,15 @@ mod tests {
         press(&mut app, KeyCode::Up);
         assert_eq!((app.focus, app.selected), (Focus::Mixer, 0));
         press(&mut app, KeyCode::Right);
-        assert_eq!(press(&mut app, KeyCode::Char('+')), [Command::SetVolume { track: 1, db: 1.0 }]);
-        assert_eq!(press(&mut app, KeyCode::Char('-')), [Command::SetVolume { track: 1, db: -1.0 }]);
-        // Up again: the counter, and no further.
-        press(&mut app, KeyCode::Up);
+        assert_eq!(press(&mut app, KeyCode::Char('+')), [Command::SetVolume { track: 1, db: 0.1 }]);
+        assert_eq!(press(&mut app, KeyCode::Char('-')), [Command::SetVolume { track: 1, db: -0.1 }]);
+        // Up again: the counter; once more wraps round to the transport.
         press(&mut app, KeyCode::Up);
         assert_eq!(app.focus, Focus::Counter);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.focus, Focus::Transport, "up wraps round");
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.focus, Focus::Counter, "and down wraps back");
         let screen = |app: &App| {
             let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
             term.draw(|f| draw(f, app, &snap, &info, None)).unwrap();
@@ -1265,10 +1366,9 @@ mod tests {
         // Number keys select a track and focus the mixer.
         press(&mut app, KeyCode::Char('3'));
         assert_eq!((app.focus, app.selected), (Focus::Mixer, 2));
-        assert!(screen(&app).iter().any(|l| l.contains("+  -    level ±1 dB")));
+        assert!(screen(&app).iter().any(|l| l.contains("⇧↑ ⇧↓   level ±1 dB")));
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Down);
-        assert_eq!(app.focus, Focus::Transport, "down stops at the transport");
+        assert_eq!(app.focus, Focus::Transport);
         assert!(screen(&app).iter().any(|l| l.contains("space   play / stop")));
 
         // Keys work whatever has focus, also while recording.
@@ -1377,9 +1477,67 @@ mod tests {
     }
 
     #[test]
-    fn t_cycles_the_tape_and_the_header_shows_it() {
+    fn settings_page_changes_prefs_and_song_settings() {
+        use crate::prefs::{Pref, ThemeColor};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        use tape_core::{Command, TapeMode};
+        use tape_core::{Command, MonitorMode, TapeMode};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let deck = Deck::new(48_000);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
+
+        press(&mut app, KeyCode::Char(','));
+        assert_eq!(app.settings, Some(0));
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..40)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_string())
+            .collect();
+        for want in ["SETTINGS", "PREFERENCES · all songs", "Highlight color", "Scrub speed", "THIS SONG", "light"] {
+            assert!(text.contains(want), "{want}");
+        }
+
+        // A preference: changed in the app, flagged for the main loop to save.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.prefs.highlight, ThemeColor::Cyan);
+        assert!(app.prefs_changed);
+        // ↑ wraps to the last row (monitor), then the tape row above it.
+        press(&mut app, KeyCode::Up);
+        assert_eq!(press(&mut app, KeyCode::Left), [Command::SetMonitor(MonitorMode::Off)]);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(press(&mut app, KeyCode::Right), [Command::SetTape(TapeMode::Hot)]);
+        assert_eq!(press(&mut app, KeyCode::Left), [Command::SetTape(TapeMode::Off)]);
+        // Other keys still work with it open; esc closes it.
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), [Command::Play]);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.settings, None);
+        let _ = Pref::Wind;
+
+        // The header shows the song's tape setting.
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &App::new(), &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let header: String = (0..100).map(|x| buf[(x, 1)].symbol().to_string()).collect();
+        assert!(header.contains("TAPE light"), "{header}");
+    }
+
+    #[test]
+    fn shift_arrows_change_the_value_under_them() {
+        use crate::app::Focus;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
         let info = EngineInfo {
             project_name: "s".into(),
             project_dir: "s".into(),
@@ -1391,24 +1549,82 @@ mod tests {
             latency_frames: 0,
         };
         let mut deck = Deck::new(48_000);
-        assert_eq!(deck.tape, TapeMode::Light, "light by default");
-        let mut app = App::new();
-        let mut cycle = |deck: &mut Deck| {
-            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
-            let cmds = app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE), &snap, &info);
-            deck.handle(&cmds[0]);
-            cmds
-        };
-        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Hot)]);
-        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Distorted)]);
-        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Off)]);
-        assert_eq!(cycle(&mut deck), [Command::SetTape(TapeMode::Light)]);
+        deck.tracks[2].volume_db = -3.0;
+        deck.tracks[2].pan = 0.2;
+        deck.locates[1] = Some(48_000 * 30);
+        deck.position = 48_000 * 20;
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
-        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
-        term.draw(|f| draw(f, &App::new(), &snap, &info, None)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let header: String = (0..100).map(|x| buf[(x, 1)].symbol().to_string()).collect();
-        assert!(header.contains("TAPE light"), "{header}");
+        let mut app = App::new();
+        app.song = crate::app::SongView { length: 48_000 * 60, start: Some(48_000 * 10), end: None };
+        let key = |app: &mut App, code, mods| app.handle_key(KeyEvent::new(code, mods), &snap, &info);
+        let (shift, none) = (KeyModifiers::SHIFT, KeyModifiers::NONE);
+
+        // Mixer: ⇧↑ ⇧↓ level, ⇧← ⇧→ pan; plain arrows still move around.
+        app.focus = Focus::Mixer;
+        app.selected = 2;
+        assert_eq!(key(&mut app, KeyCode::Up, shift), [Command::SetVolume { track: 2, db: -2.0 }]);
+        assert_eq!(key(&mut app, KeyCode::Down, shift), [Command::SetVolume { track: 2, db: -4.0 }]);
+        assert_eq!(key(&mut app, KeyCode::Left, shift), [Command::SetPan { track: 2, pan: 0.1 }]);
+        assert_eq!(key(&mut app, KeyCode::Right, shift), [Command::SetPan { track: 2, pan: 0.3 }]);
+        assert_eq!(app.selected, 2, "shift doesn't change the track");
+
+        // Counter: ← → nudge half a second, ⇧← ⇧→ previous / next marker.
+        app.focus = Focus::Counter;
+        assert_eq!(key(&mut app, KeyCode::Left, none), [Command::Nudge(-24_000)]);
+        assert_eq!(key(&mut app, KeyCode::Right, none), [Command::Nudge(24_000)]);
+        assert_eq!(key(&mut app, KeyCode::Left, shift), [Command::Locate(48_000 * 10)], "back to L");
+        assert_eq!(key(&mut app, KeyCode::Right, shift), [Command::Locate(48_000 * 30)], "on to locate 2");
+        // Elsewhere, shift + arrows change nothing.
+        app.focus = Focus::Transport;
+        assert!(key(&mut app, KeyCode::Up, shift).is_empty());
+
+        // * records, 0 stops; stopped, 0 goes to zero.
+        deck.tracks[0].armed = true;
+        let armed = deck.snapshot(false, [false; NUM_TRACKS]);
+        let press = |app: &mut App, c, snap: &Snapshot| {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), snap, &info)
+        };
+        assert_eq!(press(&mut app, '*', &armed), [Command::Record]);
+        deck.handle(&Command::Play);
+        let playing = deck.snapshot(true, [false; NUM_TRACKS]);
+        assert_eq!(press(&mut app, '0', &playing), [Command::Stop]);
+        assert_eq!(press(&mut app, '0', &snap), [Command::ReturnToZero]);
+    }
+
+    #[test]
+    fn marker_steps_go_on_from_where_a_locate_is_heading() {
+        use crate::app::Focus;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        deck.locates[0] = Some(48_000 * 40);
+        deck.position = 48_000 * 50;
+        let mut app = App::new();
+        app.song = crate::app::SongView { length: 48_000 * 60, start: Some(48_000 * 10), end: None };
+        app.focus = Focus::Counter;
+        let back = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+            for c in app.handle_key(back, &snap, &info) {
+                if let Command::Locate(to) = c {
+                    stops.push(to / 48_000);
+                }
+                deck.handle(&c);
+            }
+            deck.wind(512); // still winding when the next press comes
+        }
+        assert_eq!(stops, [40, 10, 0], "locate 1, L, zero, then nothing");
     }
 
     #[test]

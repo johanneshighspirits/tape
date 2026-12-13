@@ -4,8 +4,10 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TapeMode, TransportState, VOL_MAX_DB, VOL_MIN_DB};
+use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
+
+use crate::prefs::{Pref, Prefs};
 
 /// Column index of the master strip.
 pub const MASTER: usize = NUM_TRACKS;
@@ -41,6 +43,26 @@ impl SongView {
     }
 }
 
+/// A row of the settings page: a preference (all songs) or a song setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRow {
+    Pref(Pref),
+    Tape,
+    Monitor,
+}
+
+impl SettingsRow {
+    pub const ALL: [SettingsRow; 7] = [
+        SettingsRow::Pref(Pref::Highlight),
+        SettingsRow::Pref(Pref::Accent),
+        SettingsRow::Pref(Pref::Wind),
+        SettingsRow::Pref(Pref::Scrub),
+        SettingsRow::Pref(Pref::ScrubSpeed),
+        SettingsRow::Tape,
+        SettingsRow::Monitor,
+    ];
+}
+
 /// The section the arrow keys move around in. Every other key works whatever
 /// has focus; focus only decides what ← → do and what the legend shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,17 +75,20 @@ pub enum Focus {
 }
 
 impl Focus {
+    /// ↑ ↓ go round: counter, mixer, transport, and back to the counter.
     fn up(self) -> Self {
         match self {
             Focus::Transport => Focus::Mixer,
-            Focus::Mixer | Focus::Counter => Focus::Counter,
+            Focus::Mixer => Focus::Counter,
+            Focus::Counter => Focus::Transport,
         }
     }
 
     fn down(self) -> Self {
         match self {
             Focus::Counter => Focus::Mixer,
-            Focus::Mixer | Focus::Transport => Focus::Transport,
+            Focus::Mixer => Focus::Transport,
+            Focus::Transport => Focus::Counter,
         }
     }
 }
@@ -116,6 +141,12 @@ pub struct App {
     pub help: bool,
     /// The track info panel is open (enter): where the tracks have audio.
     pub track_info: bool,
+    /// The settings page is open, on this row (see `SettingsRow`).
+    pub settings: Option<usize>,
+    /// Preferences (all songs). The main loop applies and saves them when
+    /// `prefs_changed` is set.
+    pub prefs: Prefs,
+    pub prefs_changed: bool,
     /// Per track: where it has audio and how many takes it holds. Filled by
     /// the main loop while the track info panel is open.
     pub audio: [(Vec<(u64, u64)>, usize); NUM_TRACKS],
@@ -152,6 +183,9 @@ impl App {
             prefix: None,
             help: false,
             track_info: false,
+            settings: None,
+            prefs: Prefs::default(),
+            prefs_changed: false,
             audio: Default::default(),
             status: None,
             input_levels: [0.0; NUM_TRACKS],
@@ -248,6 +282,39 @@ impl App {
             self.help = false;
             return cmds;
         }
+        // The settings page: ↑ ↓ choose a row, ← → change it, esc / , / q /
+        // enter close it. Every other key works as usual underneath (play to
+        // hear a change).
+        if let Some(row) = self.settings {
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char(',' | 'q') => {
+                    self.settings = None;
+                    return cmds;
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    let n = SettingsRow::ALL.len();
+                    self.settings = Some(if key.code == KeyCode::Up { (row + n - 1) % n } else { (row + 1) % n });
+                    return cmds;
+                }
+                KeyCode::Left | KeyCode::Right => {
+                    let up = key.code == KeyCode::Right;
+                    match SettingsRow::ALL[row] {
+                        SettingsRow::Pref(pref) => {
+                            self.prefs.step(pref, up);
+                            self.prefs_changed = true;
+                        }
+                        SettingsRow::Tape => {
+                            cmds.push(Command::SetTape(if up { snap.tape.next() } else { snap.tape.prev() }))
+                        }
+                        SettingsRow::Monitor => {
+                            cmds.push(Command::SetMonitor(if up { snap.monitor.next() } else { snap.monitor.prev() }))
+                        }
+                    }
+                    return cmds;
+                }
+                _ => {}
+            }
+        }
         // The track info panel: ↑ ↓ choose the track, enter / esc / q close it.
         // Every other key works as usual underneath.
         if self.track_info {
@@ -328,25 +395,64 @@ impl App {
             KeyCode::Char('p') => self.press(TransportKey::Play, snap, &mut cmds),
             // Stop; pressed again, back to where play started; again, to L.
             KeyCode::Char('.') => self.press(TransportKey::Stop, snap, &mut cmds),
-            KeyCode::Char('r') => self.press(TransportKey::Record, snap, &mut cmds),
+            KeyCode::Char('r' | '*') => self.press(TransportKey::Record, snap, &mut cmds),
             KeyCode::Char('b') => self.press(TransportKey::Rewind, snap, &mut cmds),
             KeyCode::Char('f') => self.press(TransportKey::FastForward, snap, &mut cmds),
-            KeyCode::Char('0') | KeyCode::Home => self.press(TransportKey::Zero, snap, &mut cmds),
+            // 0 stops; when already stopped, back to zero.
+            KeyCode::Char('0') => match snap.transport {
+                TransportState::Stopped => self.press(TransportKey::Zero, snap, &mut cmds),
+                _ => cmds.push(Command::Stop),
+            },
+            KeyCode::Home => self.press(TransportKey::Zero, snap, &mut cmds),
             KeyCode::Char('l') => self.prefix = Some(Prefix::Locate),
             KeyCode::Char('L') => self.prefix = Some(Prefix::Store),
 
-            // Faders. Shift + ↑ ↓ nudges by 0.1 dB.
-            KeyCode::Up if shift => cmds.push(set_volume(step_up(current_db, 0.1))),
-            KeyCode::Down if shift => cmds.push(set_volume(current_db - 0.1)),
-            KeyCode::Char('+' | '=') => cmds.push(set_volume(step_up(current_db, 1.0))),
-            KeyCode::Char('-') => cmds.push(set_volume(current_db - 1.0)),
+            // Arrows move around; shift + arrows change the value under them.
+            // Mixer: ⇧↑ ⇧↓ level ±1 dB, ⇧← ⇧→ pan ±10%.
+            KeyCode::Up | KeyCode::Down if shift => {
+                if self.focus == Focus::Mixer {
+                    let up = key.code == KeyCode::Up;
+                    cmds.push(set_volume(if up { step_up(current_db, 1.0) } else { current_db - 1.0 }));
+                }
+            }
+            KeyCode::Left | KeyCode::Right if shift => {
+                let right = key.code == KeyCode::Right;
+                match self.focus {
+                    Focus::Mixer => match track {
+                        Some(track) => {
+                            let pan = snap.tracks[track as usize].pan + if right { 0.1 } else { -0.1 };
+                            cmds.push(Command::SetPan { track, pan: round_pan(pan) });
+                        }
+                        None => self.info("The master has no pan"),
+                    },
+                    // Counter: ⇧← ⇧→ previous / next marker.
+                    Focus::Counter => {
+                        if let Some(to) = self.next_marker(snap, right) {
+                            cmds.push(Command::Locate(to));
+                        }
+                    }
+                    Focus::Transport => {}
+                }
+            }
+            // Fine level trim, from anywhere.
+            KeyCode::Char('+' | '=') => cmds.push(set_volume(step_up(current_db, 0.1))),
+            KeyCode::Char('-') => cmds.push(set_volume(current_db - 0.1)),
 
-            // Sections: ↑ ↓ move between counter, mixer and transport; ← → choose a track.
+            // Sections: ↑ ↓ move between counter, mixer and transport; ← →
+            // choose a track in the mixer and nudge the tape on the counter.
             KeyCode::Up => self.focus = self.focus.up(),
             KeyCode::Down => self.focus = self.focus.down(),
             KeyCode::Left | KeyCode::Right if self.focus == Focus::Mixer => {
                 let step = if key.code == KeyCode::Right { 1 } else { MASTER };
                 self.selected = (sel + step) % (MASTER + 1);
+            }
+            KeyCode::Left | KeyCode::Right if self.focus == Focus::Counter => {
+                if snap.transport == TransportState::Recording {
+                    self.info("Stop recording first");
+                } else {
+                    let half = info.sample_rate as i64 / 2;
+                    cmds.push(Command::Nudge(if key.code == KeyCode::Right { half } else { -half }));
+                }
             }
             KeyCode::Char(c @ '1'..='8') => {
                 self.selected = (c as u8 - b'1') as usize;
@@ -400,15 +506,9 @@ impl App {
             }
             KeyCode::Char('g') => cmds.push(Command::CheckLevels),
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
-            KeyCode::Char('t') => {
-                let mode = snap.tape.next();
-                cmds.push(Command::SetTape(mode));
-                self.info(match mode {
-                    TapeMode::Off => "Tape off: the tracks play clean",
-                    TapeMode::Light => "Tape light: a touch of warmth",
-                    TapeMode::Hot => "Tape hot: more glue and warmth, still subtle",
-                    TapeMode::Distorted => "Tape distorted: driven hard, audible saturation and squash",
-                });
+            KeyCode::Char(',') => {
+                self.track_info = false;
+                self.settings = Some(0);
             }
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
@@ -438,6 +538,15 @@ impl App {
 }
 
 impl App {
+    /// The marker before (or after) the tape: zero, L, R and the locate points.
+    /// During a locate it counts from where the tape is heading, so quick
+    /// presses step on through the markers.
+    fn next_marker(&self, snap: &Snapshot, forward: bool) -> Option<u64> {
+        let here = snap.locate_to.map_or(snap.position, |(to, _)| to);
+        let marks = [Some(0), Some(self.song.l()), Some(self.song.r())].into_iter().chain(snap.locates).flatten();
+        if forward { marks.filter(|&m| m > here).min() } else { marks.filter(|&m| m < here).max() }
+    }
+
     /// A transport key, pressed with its shortcut.
     fn press(&mut self, key: TransportKey, snap: &Snapshot, cmds: &mut Vec<Command>) {
         match key {

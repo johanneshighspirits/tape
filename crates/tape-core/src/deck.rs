@@ -19,6 +19,11 @@ const LOCATE_MIN_SECS: f64 = 0.3;
 const LOCATE_JUMP_SECS: f64 = 0.05;
 /// The locate takes 1/this of the distance (in seconds of tape), within the limits.
 const LOCATE_SPEEDUP: f64 = 20.0;
+/// A nudge moves the tape at a steady speed (× play speed), slow enough that
+/// the wind sound lets you hear where a beat starts, like scrubbing. This is
+/// the default; the scrub speed preference sets it.
+pub const SCRUB_SPEED: f32 = 2.0;
+const SCRUB_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=8.0;
 
 /// A locate in progress: the tape winds from `from` to `to`, speeding up and
 /// slowing down, over `frames` frames of real time.
@@ -30,6 +35,8 @@ struct Shuttle {
     elapsed: u64,
     /// Playing again on arrival, or stopped.
     resume: TransportState,
+    /// Speed up and brake (a locate), or move at one speed (a nudge).
+    eased: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +53,7 @@ pub struct Deck {
     pub play_start: Option<u64>,
     sample_rate: u32,
     wind_elapsed: u64,
+    scrub_speed: f32,
     shuttle: Option<Shuttle>,
     jumped: bool,
 }
@@ -67,6 +75,7 @@ impl Deck {
             play_start: None,
             sample_rate,
             wind_elapsed: 0,
+            scrub_speed: SCRUB_SPEED,
             shuttle: None,
             jumped: true,
         }
@@ -109,6 +118,7 @@ impl Deck {
             Command::FastForward => self.start_wind(FastForwarding),
             Command::ReturnToZero => self.locate(0),
             Command::Locate(pos) => self.locate(pos),
+            Command::Nudge(by) => self.nudge(by),
             Command::StoreLocate(i) => {
                 if let Some(slot) = self.locates.get_mut(i as usize) {
                     *slot = Some(self.position);
@@ -152,6 +162,11 @@ impl Deck {
             Command::SetMasterVolume(db) => self.master_db = clamp_db(db),
             Command::SetMonitor(mode) => self.monitor = mode,
             Command::SetTape(mode) => self.tape = mode,
+            Command::SetScrubSpeed(speed) => {
+                if speed.is_finite() {
+                    self.scrub_speed = speed.clamp(*SCRUB_SPEED_RANGE.start(), *SCRUB_SPEED_RANGE.end());
+                }
+            }
             Command::UndoLastTake
             | Command::CheckLevels
             | Command::Export(_)
@@ -198,9 +213,47 @@ impl Deck {
             return;
         }
         let duration = (secs / LOCATE_SPEEDUP).clamp(LOCATE_MIN_SECS, LOCATE_MAX_SECS);
-        self.shuttle =
-            Some(Shuttle { from: self.position, to: pos, frames: (duration * rate) as u64, elapsed: 0, resume });
+        self.shuttle = Some(Shuttle {
+            from: self.position,
+            to: pos,
+            frames: (duration * rate) as u64,
+            elapsed: 0,
+            resume,
+            eased: true,
+        });
         self.state = if pos < self.position { TransportState::Rewinding } else { TransportState::FastForwarding };
+    }
+
+    /// Move the tape a little, at a steady slow speed so the wind sound plays
+    /// the music as it passes. Another nudge on the way adds to it; a locate on
+    /// the way is cut short and nudged from where it was heading. Playing plays
+    /// on from the new spot.
+    fn nudge(&mut self, by: i64) {
+        if self.state == TransportState::Recording {
+            return;
+        }
+        let (from, base, resume) = match self.shuttle.take() {
+            Some(s) => (self.position, s.to, s.resume),
+            None if self.state == TransportState::Playing => (self.position, self.position, TransportState::Playing),
+            None => (self.position, self.position, TransportState::Stopped),
+        };
+        let to = base.saturating_add_signed(by).min(max_position(self.sample_rate));
+        if resume == TransportState::Playing {
+            self.play_start = Some(to);
+        }
+        self.jumped = true;
+        if to == from {
+            self.state = resume;
+            return;
+        }
+        let frames = (to.abs_diff(from) as f64 / self.scrub_speed as f64) as u64;
+        self.shuttle = Some(Shuttle { from, to, frames, elapsed: 0, resume, eased: false });
+        self.state = if to < from { TransportState::Rewinding } else { TransportState::FastForwarding };
+    }
+
+    /// True while a nudge is scrubbing the tape.
+    pub fn scrubbing(&self) -> bool {
+        self.shuttle.is_some_and(|s| !s.eased)
     }
 
     /// True while a locate is winding the tape.
@@ -219,9 +272,9 @@ impl Deck {
         if let Some(s) = &mut self.shuttle {
             s.elapsed += frames as u64;
             let t = (s.elapsed as f64 / s.frames.max(1) as f64).min(1.0);
-            // Ease in and out, like reels speeding up and braking.
-            let eased = t * t * (3.0 - 2.0 * t);
-            self.position = (s.from as f64 + (s.to as f64 - s.from as f64) * eased).round() as u64;
+            // A locate eases in and out, like reels speeding up and braking.
+            let k = if s.eased { t * t * (3.0 - 2.0 * t) } else { t };
+            self.position = (s.from as f64 + (s.to as f64 - s.from as f64) * k).round() as u64;
             if t >= 1.0 {
                 self.position = s.to;
                 self.state = s.resume;
@@ -427,6 +480,32 @@ mod tests {
         assert!(frames <= 48_000 * 3 / 10 + 512, "{frames}");
         d.handle(&Command::Locate(48_000 * 2 + 100));
         assert_eq!((d.position, d.state), (48_000 * 2 + 100, Stopped));
+    }
+
+    #[test]
+    fn nudges_scrub_slowly_but_not_while_recording() {
+        let mut d = deck();
+        d.position = 48_000;
+        d.handle(&Command::Nudge(-24_000));
+        assert_eq!(d.state, Rewinding, "it winds, so the wind sound plays");
+        d.wind(4800);
+        assert_eq!(d.position, 48_000 - 9600, "at a steady 2× speed");
+        assert!(d.scrubbing());
+        // A second nudge on the way adds to the first.
+        d.handle(&Command::Nudge(-24_000));
+        settle(&mut d);
+        assert_eq!((d.position, d.state), (0, Stopped));
+        d.handle(&Command::Nudge(-48_000));
+        assert_eq!((d.position, d.state), (0, Stopped), "stops at the start");
+        d.handle(&Command::Play);
+        d.handle(&Command::Nudge(24_000));
+        assert_eq!(d.play_start, Some(24_000));
+        settle(&mut d);
+        assert_eq!((d.position, d.state), (24_000, Playing));
+        d.handle(&Command::SetArm { track: 0, armed: true });
+        d.handle(&Command::Record);
+        d.handle(&Command::Nudge(24_000));
+        assert_eq!(d.position, 24_000, "no nudging a take");
     }
 
     #[test]

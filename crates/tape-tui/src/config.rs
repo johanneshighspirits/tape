@@ -1,4 +1,5 @@
-//! Per-machine settings: the songs folder and which devices to use. Stored in
+//! Per-machine settings: the songs folder, which devices to use and the
+//! preferences from the settings page. Stored in
 //! ~/Library/Application Support/Tape/config.json.
 
 use std::path::PathBuf;
@@ -14,11 +15,19 @@ pub struct Config {
     pub output: Option<String>,
     pub buffer: u32,
     pub latency_adjust_ms: f32,
+    pub prefs: crate::prefs::Prefs,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { songs_dir: None, input: None, output: None, buffer: 128, latency_adjust_ms: 0.0 }
+        Self {
+            songs_dir: None,
+            input: None,
+            output: None,
+            buffer: 128,
+            latency_adjust_ms: 0.0,
+            prefs: Default::default(),
+        }
     }
 }
 

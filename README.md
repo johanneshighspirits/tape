@@ -45,24 +45,25 @@ Every key works whatever section has focus, so you can set L while recording.
 
 | key | does |
 |---|---|
-| ↑ ↓ | section: counter / mixer / transport |
-| ← → | choose a track (in the mixer) |
+| ↑ ↓ | section: counter / mixer / transport (wraps round) |
+| ← → | mixer: choose a track · counter: nudge the tape ½ second, audibly, like scrubbing |
+| ⇧ + arrows | change the value under them: mixer ⇧↑ ⇧↓ level ±1 dB, ⇧← ⇧→ pan ±10%; counter ⇧← ⇧→ previous / next marker (zero, L, R, locate points) |
 | space | play / stop |
-| r | record (from stop: record + play; while playing: punch in) |
+| r / * | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
 | . | stop; pressed again: back to where play started; again: to L |
 | b / f | rewind / fast forward (latching; you hear the tape go by, quietly) |
-| 0 | return to zero (locating winds there in at most a second) |
+| 0 | stop; when stopped, return to zero (locating winds there in at most a second; also Home) |
 | 1–8 | select track (and focus the mixer); in the mixer → past 8 selects master |
 | a | arm / disarm the track (red lamp blinks); arm several to record them together |
 | A | disarm all tracks |
 | g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
-| + / - | level ±1 dB (shift ↑ / ↓ ±0.1 dB, PgUp / PgDn ±6 dB); z / x / c pan (Z / X ±1%); m mute; s solo |
+| + / - | fine level ±0.1 dB (PgUp / PgDn ±6 dB); z / x / c pan (Z / X ±1%); m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
-| t | tape saturation for the whole song: off / light / hot / distorted (default light) |
+| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed (all songs); tape saturation and monitor mode (this song) |
 | l 1–4 / L 1–4 | go to / store locate point |
 | < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
 | u | undo the last take (every track recorded in it) |

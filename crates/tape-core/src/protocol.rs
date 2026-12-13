@@ -53,6 +53,9 @@ impl MonitorMode {
             Self::Off => Self::Auto,
         }
     }
+    pub fn prev(self) -> Self {
+        self.next().next()
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -85,6 +88,9 @@ impl TapeMode {
             Self::Hot => Self::Distorted,
             Self::Distorted => Self::Off,
         }
+    }
+    pub fn prev(self) -> Self {
+        self.next().next().next()
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -121,6 +127,9 @@ pub enum Command {
     ReturnToZero,
     /// Jump to an absolute position in frames.
     Locate(u64),
+    /// Move the tape by this many frames at once (no wind), e.g. to step back
+    /// half a second. Ignored while recording.
+    Nudge(i64),
     StoreLocate(u8),
     RecallLocate(u8),
 
@@ -152,6 +161,8 @@ pub enum Command {
     SetMasterVolume(f32),
     SetMonitor(MonitorMode),
     SetTape(TapeMode),
+    /// How fast a nudge scrubs (× play speed). A preference, not saved in songs.
+    SetScrubSpeed(f32),
 
     // Project.
     /// Remove the last pass: the takes recorded in the last go, on every track.

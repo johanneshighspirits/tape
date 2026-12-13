@@ -362,6 +362,7 @@ impl Rt {
             self.deck.wind(frames);
             let speed = (self.deck.position as f64 - before as f64) / frames.max(1) as f64;
             self.shared.wind_pos.store(self.deck.position, Ordering::Relaxed);
+            self.shared.wind_scrub.store(self.deck.scrubbing(), Ordering::Relaxed);
             self.shared.wind_speed.store((speed as f32).to_bits(), Ordering::Release);
         } else {
             self.shared.wind_speed.store(0, Ordering::Release);

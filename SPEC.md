@@ -25,14 +25,28 @@ Status: draft. Open decisions are listed at the end.
   and whether the counter is on audio ("recording here replaces it") or free
   tape (and until when). ↑ ↓ change track, Enter / Esc close; every other key
   works with it open.
-- **Sections and a keys legend.** ↑ ↓ move focus between the counter, the mixer
-  and the transport (focus starts on the transport); ← → choose a track in the
-  mixer. A legend under the mixer always lists the focused section's keys. The
+- **Settings page (`,`).** ↑ ↓ choose a row, ← → change it, Esc closes; other
+  keys keep working, so you can play while changing the tape. Preferences are
+  for all songs and saved in the config (`~/Library/Application
+  Support/Tape/config.json`): highlight color and counter color (one of the
+  theme's ANSI colors or its text color), wind sound and scrub sound volume
+  (off, −30 to 0 dB, default −10), scrub speed (1× to 6×, default 2×). Song
+  settings are saved in the song: tape saturation and monitor mode.
+- **Sections and a keys legend.** ↑ ↓ move focus round the counter, the mixer
+  and the transport, wrapping at both ends (focus starts on the transport); ← →
+  choose a track in the mixer and nudge the tape ½ second on the counter. A
+  nudge winds at a steady 2× with the wind sound (brighter when slow), like
+  scrubbing, so you hear where a beat starts; nudges add up. Shift +
+  arrows change the value under them: in the mixer ⇧↑ ⇧↓ level ±1 dB and ⇧← ⇧→
+  pan ±10%; on the counter ⇧← ⇧→ locate to the previous / next marker (zero,
+  L, R, locate points; during a locate it counts from where the tape is heading,
+  so quick presses step on). A legend under the mixer always lists the focused section's keys. The
   counter and mixer boxes turn blue with focus; the transport has no box, and
   its keys are pressed with their shortcuts, shown under each key.
   Focus never disables a key: every shortcut works anywhere, at any time (set
   L while recording, etc.).
-  Levels are on + / - (shift ↑ ↓ nudges 0.1 dB).
+  `+` / `-` trim the level ±0.1 dB. `*` records and `0` stops (stopped: return
+  to zero), so the numeric keypad works as a transport.
 - **Works with built-in audio and with external interfaces.** The built-in mic and
   output handle quick demos; the main target is a multichannel interface
   (for example a MOTU 8pre).
@@ -86,8 +100,8 @@ Status: draft. Open decisions are listed at the end.
 - Per track: volume, pan, mute, solo.
 - Master stereo bus with volume.
 - Constant-power pan law (−3 dB at center).
-- **Tape saturation** for the whole song, `t` cycles off → light → hot →
-  distorted (saved in
+- **Tape saturation** for the whole song, on the settings page: off → light →
+  hot → distorted (saved in
   the song; new and older songs start on light). Each track's playback goes
   through it before the fader, so how hard a take hits the tape depends on its
   recorded level, as on a real machine; the files stay clean. The model
@@ -121,7 +135,8 @@ Status: draft. Open decisions are listed at the end.
   and speeds up to about 30× while held latched.
 - **Wind sound.** While winding you hear the tape go by, as with the heads
   against the tape on a studio machine: the music around the moving position,
-  sped up (higher pitch the faster it goes), muffled and about 10 dB down,
+  sped up (higher pitch the faster it goes, from 2× for a nudge to 12×),
+  muffled more the faster it goes, and about 10 dB down,
   through the faders, mutes and pan. The reader thread makes short grains of it
   ahead of the audio thread; tracks without audio there stay silent.
 - **Locating winds there, quickly.** Return to zero, locate points, L and R and
