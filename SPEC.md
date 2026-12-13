@@ -152,10 +152,23 @@ Status: draft. Open decisions are listed at the end.
   (stepping back through its returns like `.`), play, deferred play, pause
   (toggles play), rewind, fast forward, record strobe and record exit (punch in
   and out), locate to a time code, and locate to GP0–GP3 = locate points 1–4.
-  Remote record is off by default, so a stray press can't punch in; both are
+  Remote record (MIDI and phone) is off by default, so a stray press can't punch in; both are
   switched in settings, which also lists the MIDI inputs heard. CoreMIDI is
   bound by hand with calls from Mac OS X 10.0, so it runs on Yosemite.
   `cargo run -p tape-engine --example mmc -- play` sends MMC without hardware.
+- **Phone remote.** `w` opens a panel with a QR code; the phone's camera opens
+  a page served by Tape itself (no app, no internet) with the counter, play,
+  stop, wind, RTZ, L, R, locate points 1–4, and record / punch out when remote
+  record is allowed. The page polls the status a few times a second and runs
+  the counter smoothly in between. The server starts the first time the panel
+  opens and serves until Tape quits, on port 7474 (or the next free one up to
+  7484). Every request but the page needs a secret that is in the QR code; it
+  is kept in the config, so a saved page keeps working while the address stays.
+  Phone and Mac must share a network. Without Wi-Fi, `n` in the panel makes the
+  Mac's own open Wi-Fi network “Tape” (computer-to-computer, self-assigned
+  169.254 addresses): macOS 10.15 and earlier only; on newer macOS the panel
+  says so and suggests letting the Mac join the phone's hotspot. Stopping it
+  (`n` again, or quitting) lets the Mac rejoin its usual Wi-Fi.
 - When play starts after a jump, the transport waits a moment until the tracks are
   cued (like a capstan spinning up) before the counter starts moving.
 

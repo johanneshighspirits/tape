@@ -118,6 +118,9 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     if let Some(row) = app.settings {
         draw_settings(f, app, snap, row);
     }
+    if app.phone_panel {
+        draw_phone(f, app);
+    }
     if app.help {
         draw_help(f, app);
     }
@@ -199,6 +202,114 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
         .border_style(Style::new().fg(accent()))
         .title(" SETTINGS · ↑ ↓ choose · ← → change · esc closes ");
     f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// A QR code as text: two rows of modules per line with half blocks, dark on
+/// light with a quiet zone, in plain black and white so cameras read it in
+/// any terminal theme.
+pub fn qr_lines(text: &str) -> Vec<Line<'static>> {
+    use qrcode::{Color as Module, EcLevel, QrCode};
+    let Ok(code) = QrCode::with_error_correction_level(text, EcLevel::L) else { return Vec::new() };
+    const QUIET: usize = 2;
+    let w = code.width();
+    let size = w + 2 * QUIET;
+    let modules = code.to_colors();
+    let dark = |x: usize, y: usize| {
+        x >= QUIET
+            && y >= QUIET
+            && x < w + QUIET
+            && y < w + QUIET
+            && modules[(y - QUIET) * w + x - QUIET] == Module::Dark
+    };
+    let shade = |d: bool| if d { Color::Black } else { Color::White };
+    (0..size.div_ceil(2))
+        .map(|row| {
+            let spans: Vec<Span> = (0..size)
+                .map(|x| {
+                    let (top, bottom) = (dark(x, 2 * row), dark(x, 2 * row + 1));
+                    Span::styled("▀", Style::new().fg(shade(top)).bg(shade(bottom)))
+                })
+                .collect();
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// The phone remote (w): a QR code with the remote's address, and help to
+/// get the phone onto the same network, or onto the Mac's own.
+fn draw_phone(f: &mut Frame, app: &App) {
+    let p = &app.phone;
+    let qr = p.url.as_deref().map(qr_lines).unwrap_or_default();
+    let qr_w = qr.first().map_or(0, |l| l.width()) as u16;
+    let mut text: Vec<Line> = vec![Line::default()];
+    let say = |t: String| Line::from(Span::raw(format!("  {t}")));
+    let note = |t: String| Line::from(Span::styled(format!("  {t}"), dim()));
+    if p.connected {
+        text.push(Line::from(Span::styled("  ● phone connected", Style::new().fg(GREEN).add_modifier(Modifier::BOLD))));
+    } else if p.url.is_some() {
+        text.push(say("Scan with the phone's camera:".into()));
+    }
+    if let Some(url) = &p.url {
+        text.push(note(url.clone()));
+    }
+    text.push(Line::default());
+    match (&p.own_network, &p.url) {
+        (Some(name), _) => {
+            text.push(say(format!("Wi-Fi network “{name}” is on: join it on the phone")));
+            text.push(say("first, then scan.".into()));
+            if p.url.is_none() {
+                text.push(note("Waiting for the Mac's address on it…".into()));
+            }
+            text.push(note("n stops it (the Mac goes back to its usual Wi-Fi)".into()));
+        }
+        (None, None) => {
+            text.push(say("The Mac is on no network.".into()));
+            text.push(say("n makes a Wi-Fi network “Tape” for the phone.".into()));
+        }
+        (None, Some(_)) => {
+            text.push(note("Phone and Mac must be on the same Wi-Fi.".into()));
+            text.push(note("No Wi-Fi here? n makes one (leaves the current Wi-Fi).".into()));
+        }
+    }
+    if let Some(e) = &p.error {
+        text.push(Line::default());
+        for chunk in wrap(e, 60) {
+            text.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
+        }
+    }
+
+    let area = app_area(f.area());
+    let w = (qr_w + 4).max(66).min(area.width);
+    let mut lines: Vec<Line> = Vec::new();
+    let pad = (w.saturating_sub(2 + qr_w) / 2) as usize;
+    for mut l in qr {
+        l.spans.insert(0, Span::raw(" ".repeat(pad)));
+        lines.push(l);
+    }
+    lines.extend(text);
+    let h = (lines.len() as u16 + 2).min(area.height);
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent()))
+        .title(" PHONE REMOTE · w closes ");
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Splits `text` into lines of at most `width` characters, at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match out.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => out.push(word.to_string()),
+        }
+    }
+    out
 }
 
 /// Fits a timeline of `[0, end)` into `width` columns: which columns hold audio.
@@ -689,6 +800,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             ("u", "undo last take"),
             ("e", "export L–R"),
             (",", "settings"),
+            ("w", "phone remote"),
             ("q", quit),
         ],
     };
@@ -1090,7 +1202,8 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
         ("e", "export L–R: mix WAV, mix WAV + MP3, or tracks for a DAW"),
-        (",", "settings: colors, wind & scrub sound, scrub speed, tape, monitor"),
+        (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
+        ("w", "phone remote: a QR code to scan; n makes a Wi-Fi network if there is none"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
@@ -1485,6 +1598,61 @@ mod tests {
     }
 
     #[test]
+    fn phone_panel_shows_a_qr_code_and_the_network_choice() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let deck = Deck::new(48_000);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        let press = |app: &mut App, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
+        let screen = |app: &App| {
+            let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+            term.draw(|f| draw(f, app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer().clone();
+            (0..50)
+                .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        press(&mut app, KeyCode::Char('w'));
+        assert!(app.phone_panel);
+        let url = "http://192.168.10.215:7474/?k=0123456789abcdef01234567";
+        app.phone.url = Some(url.into());
+        let text = screen(&app);
+        println!("{text}");
+        assert!(text.contains("PHONE REMOTE") && text.contains(url) && text.contains("No Wi-Fi here? n makes one"));
+        // The QR code: square, with a light quiet zone all round.
+        let qr = qr_lines(url);
+        let w = qr[0].width();
+        assert!(w >= 25 && qr.len() == w.div_ceil(2), "{w} × {}", qr.len());
+        let light = Style::new().fg(Color::White).bg(Color::White);
+        assert!(qr[0].spans.iter().all(|s| s.style == light), "quiet zone on top");
+
+        // n asks for the Mac's own network; with it on, n asks to stop it.
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.own_network_request.take(), Some(true));
+        app.phone = crate::app::PhoneView { own_network: Some("Tape".into()), ..Default::default() };
+        let text = screen(&app);
+        assert!(text.contains("“Tape” is on") && text.contains("Waiting for the Mac's address"));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.own_network_request.take(), Some(false));
+        // Transport keys still work under it; w closes it.
+        assert_eq!(press(&mut app, KeyCode::Char(' ')).len(), 1);
+        press(&mut app, KeyCode::Char('w'));
+        assert!(!app.phone_panel);
+    }
+
+    #[test]
     fn settings_page_changes_prefs_and_song_settings() {
         use crate::prefs::{Pref, ThemeColor};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1637,18 +1805,10 @@ mod tests {
 
     #[test]
     fn midi_machine_control_works_like_the_keys() {
+        use crate::app::RemoteFrom;
         use tape_core::Command;
         use tape_core::mmc::Mmc;
-        let info = EngineInfo {
-            project_name: "s".into(),
-            project_dir: "s".into(),
-            sample_rate: 48_000,
-            buffer_frames: 128,
-            input_name: "x".into(),
-            output_name: "x".into(),
-            input_channels: 2,
-            latency_frames: 0,
-        };
+        use tape_core::remote::Remote;
         let mut deck = Deck::new(48_000);
         deck.tracks[0].armed = true;
         deck.locates[1] = Some(96_000);
@@ -1656,7 +1816,7 @@ mod tests {
         app.song = crate::app::SongView { length: 900_000, start: Some(2_000), end: None };
         let run = |app: &mut App, deck: &mut Deck, mmc| {
             let snap = deck.snapshot(deck.state.wants_roll(), [false; NUM_TRACKS]);
-            let cmds = app.remote(mmc, &snap, &info);
+            let cmds = app.remote(RemoteFrom::Midi, Remote::from_mmc(mmc, 48_000), &snap);
             for c in &cmds {
                 deck.handle(c);
             }
@@ -1687,9 +1847,13 @@ mod tests {
         assert_eq!(run(&mut app, &mut deck, Mmc::LocateRegister(1)), [Command::RecallLocate(1)]);
         assert!(run(&mut app, &mut deck, Mmc::LocateRegister(0)).is_empty(), "locate point 1 is empty");
 
-        // Turned off in settings, MIDI does nothing.
+        // Turned off in settings, MIDI does nothing; the phone still works.
         app.prefs.midi_remote = false;
         assert!(run(&mut app, &mut deck, Mmc::Play).is_empty());
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        assert_eq!(app.remote(RemoteFrom::Phone, Remote::SongStart, &snap), [Command::Locate(2_000)]);
+        assert_eq!(app.remote(RemoteFrom::Phone, Remote::Zero, &snap), [Command::ReturnToZero]);
+        assert!(matches!(app.status_text(), Some(tape_engine::Notice::Info(t)) if t == "Phone: return to zero"));
     }
 
     #[test]

@@ -129,7 +129,7 @@ impl Pref {
             Pref::Scrub => "Scrub sound",
             Pref::ScrubSpeed => "Scrub speed",
             Pref::MidiRemote => "MIDI remote (MMC)",
-            Pref::RemoteRecord => "MIDI may record",
+            Pref::RemoteRecord => "Remote may record",
         }
     }
 
@@ -141,7 +141,7 @@ impl Pref {
             Pref::Scrub => "How loud the tape is while nudging with ← → on the counter.",
             Pref::ScrubSpeed => "How fast a nudge plays the tape: slower is easier to follow.",
             Pref::MidiRemote => "Play, stop, wind and locate from MIDI Machine Control.",
-            Pref::RemoteRecord => "Off: MMC record is ignored, so a stray press can't punch in.",
+            Pref::RemoteRecord => "MIDI and phone: off ignores record, so a stray press can't punch in.",
         }
     }
 }

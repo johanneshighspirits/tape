@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="color-scheme" content="dark light">
+<title>Tape remote</title>
+<style>
+  :root { --bg: #111; --fg: #eee; --dim: #777; --key: #222; --line: #444; --play: #3c3; --rec: #e33; --wind: #db3; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f4f4f4; --fg: #111; --dim: #888; --key: #fff; --line: #bbb; --play: #191; --rec: #c11; --wind: #a80; }
+  }
+  [hidden] { display: none !important; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; padding: 16px; min-height: 100vh; background: var(--bg); color: var(--fg);
+         font: 16px ui-monospace, Menlo, monospace; display: flex; flex-direction: column; gap: 14px;
+         user-select: none; -webkit-user-select: none; }
+  header { display: flex; justify-content: space-between; color: var(--dim); font-size: 14px; }
+  #counter { font-size: min(15vw, 72px); text-align: center; letter-spacing: .04em; padding: 8px 0;
+             font-variant-numeric: tabular-nums; }
+  #state { text-align: center; color: var(--dim); letter-spacing: .3em; font-size: 13px; min-height: 1em; }
+  .row { display: grid; gap: 10px; }
+  .r4 { grid-template-columns: repeat(4, 1fr); }
+  .r3 { grid-template-columns: repeat(3, 1fr); }
+  button { font: inherit; color: var(--fg); background: var(--key); border: 2px solid var(--line);
+           border-radius: 12px; padding: 0; height: 72px; touch-action: manipulation; }
+  button.big { height: 96px; font-size: 22px; }
+  button small { display: block; font-size: 11px; color: var(--dim); margin-top: 4px; letter-spacing: .1em; }
+  button:active { transform: scale(.96); }
+  button:disabled { opacity: .3; }
+  button.lit { border-color: currentColor; }
+  #play.lit { color: var(--play); }
+  #rec, #rec.lit { color: var(--rec); }
+  #rew.lit, #ff.lit { color: var(--wind); }
+  #off { position: fixed; inset: 0; background: var(--bg); display: none; align-items: center;
+         justify-content: center; text-align: center; padding: 32px; color: var(--dim); line-height: 1.6; }
+  body.offline #off { display: flex; }
+</style>
+</head>
+<body>
+<header><span id="song">TAPE</span><span>remote</span></header>
+<div id="counter">--:--:---</div>
+<div id="state"></div>
+<div class="row r4">
+  <button id="rew" class="big" data-c="rew">◀◀</button>
+  <button id="play" class="big" data-c="play">▶</button>
+  <button id="stop" class="big" data-c="stop">■</button>
+  <button id="ff" class="big" data-c="ff">▶▶</button>
+</div>
+<div class="row r3">
+  <button data-c="zero">0<small>RTZ</small></button>
+  <button data-c="l">L<small>START</small></button>
+  <button data-c="r">R<small>END</small></button>
+</div>
+<div class="row r4">
+  <button data-c="p1" id="p1">1<small>LOCATE</small></button>
+  <button data-c="p2" id="p2">2<small>LOCATE</small></button>
+  <button data-c="p3" id="p3">3<small>LOCATE</small></button>
+  <button data-c="p4" id="p4">4<small>LOCATE</small></button>
+</div>
+<div class="row r3" id="recrow" hidden>
+  <button id="rec" data-c="rec">●<small>RECORD</small></button>
+  <button data-c="out">○<small>PUNCH OUT</small></button>
+  <span></span>
+</div>
+<div id="off">Not connected to Tape.<br>Is Tape running, with the remote panel open once (w)?<br>Same Wi-Fi as the Mac?</div>
+<script>
+  const key = new URLSearchParams(location.search).get("k") || "";
+  const $ = (id) => document.getElementById(id);
+  let last = null, at = 0, misses = 0;
+
+  function fmt(frames, rate) {
+    const ms = Math.max(0, Math.floor(frames / rate * 1000));
+    const m = Math.floor(ms / 60000), s = Math.floor(ms / 1000) % 60, f = ms % 1000;
+    return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + ":" + String(f).padStart(3, "0");
+  }
+
+  function draw() {
+    if (last && last.rate) {
+      // Between updates the counter runs on by itself while playing.
+      const moving = last.state === "playing" || last.state === "recording";
+      const pos = last.pos + (moving ? (performance.now() - at) / 1000 * last.rate : 0);
+      $("counter").textContent = fmt(pos, last.rate);
+    }
+    requestAnimationFrame(draw);
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch("/state?k=" + key, { cache: "no-store" });
+      if (r.status === 403) { $("off").textContent = "This code is out of date: scan the QR code in Tape again."; throw 0; }
+      last = await r.json(); at = performance.now(); misses = 0;
+      document.body.classList.remove("offline");
+      $("song").textContent = last.song || "TAPE";
+      $("state").textContent = (last.state || "").toUpperCase();
+      $("play").classList.toggle("lit", last.state === "playing" || last.state === "recording");
+      $("rec").classList.toggle("lit", last.state === "recording");
+      $("rew").classList.toggle("lit", last.state === "rewinding");
+      $("ff").classList.toggle("lit", last.state === "forwarding");
+      (last.points || []).forEach((set, i) => { $("p" + (i + 1)).disabled = !set; });
+      $("recrow").hidden = !last.rec;
+    } catch (e) {
+      if (++misses > 3) document.body.classList.add("offline");
+    }
+    setTimeout(poll, 150);
+  }
+
+  document.querySelectorAll("button[data-c]").forEach((b) => {
+    b.addEventListener("click", () => {
+      fetch("/cmd?k=" + key + "&c=" + b.dataset.c, { method: "POST" }).catch(() => {});
+      if (navigator.vibrate) navigator.vibrate(15);
+    });
+  });
+  poll();
+  requestAnimationFrame(draw);
+</script>
+</body>
+</html>

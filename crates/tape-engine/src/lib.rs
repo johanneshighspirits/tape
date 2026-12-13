@@ -13,6 +13,8 @@ pub mod midi;
 pub mod project;
 mod rt;
 mod shared;
+pub mod web;
+pub mod wifi;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::c_void;

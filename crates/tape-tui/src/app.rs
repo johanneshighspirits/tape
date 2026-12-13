@@ -8,7 +8,36 @@ use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportStat
 use tape_engine::{EngineInfo, Notice};
 
 use crate::prefs::{Pref, Prefs};
-use tape_core::mmc::Mmc;
+use tape_core::remote::Remote;
+
+/// The phone remote panel's facts, from the main loop.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PhoneView {
+    /// The address the QR code holds; None while the Mac has no network.
+    pub url: Option<String>,
+    /// A phone has the page open.
+    pub connected: bool,
+    /// The Mac's own Wi-Fi network, by name, while it runs.
+    pub own_network: Option<String>,
+    /// Why the server or the network didn't start.
+    pub error: Option<String>,
+}
+
+/// Where a remote command came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteFrom {
+    Midi,
+    Phone,
+}
+
+impl RemoteFrom {
+    pub fn label(self) -> &'static str {
+        match self {
+            RemoteFrom::Midi => "MIDI",
+            RemoteFrom::Phone => "Phone",
+        }
+    }
+}
 
 /// Column index of the master strip.
 pub const MASTER: usize = NUM_TRACKS;
@@ -150,6 +179,12 @@ pub struct App {
     /// `prefs_changed` is set.
     pub prefs: Prefs,
     pub prefs_changed: bool,
+    /// The phone remote panel (w) is open.
+    pub phone_panel: bool,
+    /// What the panel shows, filled in by the main loop.
+    pub phone: PhoneView,
+    /// `n` in the panel: make (true) or stop (false) the Mac's own Wi-Fi network.
+    pub own_network_request: Option<bool>,
     /// MIDI inputs listened to for MMC (from the main loop), or why not.
     pub midi_sources: Vec<String>,
     pub midi_error: Option<String>,
@@ -192,6 +227,9 @@ impl App {
             settings: None,
             prefs: Prefs::default(),
             prefs_changed: false,
+            phone_panel: false,
+            phone: PhoneView::default(),
+            own_network_request: None,
             midi_sources: Vec::new(),
             midi_error: None,
             audio: Default::default(),
@@ -318,6 +356,21 @@ impl App {
                             cmds.push(Command::SetMonitor(if up { snap.monitor.next() } else { snap.monitor.prev() }))
                         }
                     }
+                    return cmds;
+                }
+                _ => {}
+            }
+        }
+        // The phone remote panel: n makes or stops the Mac's own Wi-Fi
+        // network; w / enter / esc / q close it. Other keys work as usual.
+        if self.phone_panel {
+            match key.code {
+                KeyCode::Char('w' | 'q') | KeyCode::Enter | KeyCode::Esc => {
+                    self.phone_panel = false;
+                    return cmds;
+                }
+                KeyCode::Char('n') => {
+                    self.own_network_request = Some(self.phone.own_network.is_none());
                     return cmds;
                 }
                 _ => {}
@@ -516,7 +569,13 @@ impl App {
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
             KeyCode::Char(',') => {
                 self.track_info = false;
+                self.phone_panel = false;
                 self.settings = Some(0);
+            }
+            KeyCode::Char('w') => {
+                self.track_info = false;
+                self.settings = None;
+                self.phone_panel = true;
             }
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
@@ -546,66 +605,80 @@ impl App {
 }
 
 impl App {
-    /// A MIDI Machine Control command from a MIDI input: the same as the
-    /// matching key, so stop steps through its returns like `.` does.
-    pub fn remote(&mut self, mmc: Mmc, snap: &Snapshot, info: &EngineInfo) -> Vec<Command> {
+    /// A command from a remote (MIDI Machine Control, the phone remote):
+    /// the same as the matching key, so stop steps through its returns like
+    /// `.` does. Record only works when allowed in settings.
+    pub fn remote(&mut self, from: RemoteFrom, cmd: Remote, snap: &Snapshot) -> Vec<Command> {
         let mut cmds = Vec::new();
-        if !self.prefs.midi_remote {
+        if from == RemoteFrom::Midi && !self.prefs.midi_remote {
             return cmds;
         }
-        let what = match mmc {
-            Mmc::Stop => {
+        let who = from.label();
+        let what = match cmd {
+            Remote::Stop => {
                 self.press(TransportKey::Stop, snap, &mut cmds);
                 "stop"
             }
-            Mmc::Play | Mmc::DeferredPlay => {
+            Remote::Play => {
                 self.press(TransportKey::Play, snap, &mut cmds);
                 "play"
             }
-            Mmc::Pause => {
+            Remote::Pause => {
                 let playing = snap.transport != TransportState::Stopped;
                 cmds.push(if playing { Command::Stop } else { Command::Play });
                 if playing { "pause" } else { "play" }
             }
-            Mmc::FastForward => {
+            Remote::FastForward => {
                 self.press(TransportKey::FastForward, snap, &mut cmds);
                 "fast forward"
             }
-            Mmc::Rewind => {
+            Remote::Rewind => {
                 self.press(TransportKey::Rewind, snap, &mut cmds);
                 "rewind"
             }
-            Mmc::RecordStrobe if !self.prefs.remote_record => {
-                self.info("MIDI record ignored: allow it in settings (,)");
+            Remote::Record if !self.prefs.remote_record => {
+                self.info(format!("{who} record ignored: allow it in settings (,)"));
                 return cmds;
             }
-            Mmc::RecordStrobe => {
+            Remote::Record => {
                 self.press(TransportKey::Record, snap, &mut cmds);
                 "record"
             }
-            Mmc::RecordExit => {
+            Remote::PunchOut => {
                 if snap.transport == TransportState::Recording {
                     cmds.push(Command::Play);
                 }
                 "punch out"
             }
-            Mmc::Locate(t) => {
-                cmds.push(Command::Locate(t.to_frames(info.sample_rate)));
+            Remote::Locate(frames) => {
+                cmds.push(Command::Locate(frames));
                 "locate"
             }
-            Mmc::LocateRegister(i) => match snap.locates.get(i as usize) {
+            Remote::Zero => {
+                self.press(TransportKey::Zero, snap, &mut cmds);
+                "return to zero"
+            }
+            Remote::SongStart => {
+                cmds.push(Command::Locate(self.song.l()));
+                "to L"
+            }
+            Remote::SongEnd => {
+                cmds.push(Command::Locate(self.song.r()));
+                "to R"
+            }
+            Remote::LocatePoint(i) => match snap.locates.get(i as usize) {
                 Some(Some(_)) => {
                     cmds.push(Command::RecallLocate(i));
                     "locate point"
                 }
                 _ => {
-                    self.info(format!("MIDI: locate point {} is empty", i + 1));
+                    self.info(format!("{who}: locate point {} is empty", i + 1));
                     return cmds;
                 }
             },
         };
         if !cmds.is_empty() {
-            self.info(format!("MIDI: {what}"));
+            self.info(format!("{who}: {what}"));
         }
         cmds
     }

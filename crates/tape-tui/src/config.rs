@@ -16,6 +16,8 @@ pub struct Config {
     pub buffer: u32,
     pub latency_adjust_ms: f32,
     pub prefs: crate::prefs::Prefs,
+    /// The phone remote's secret, made the first time it starts.
+    pub remote_token: Option<String>,
 }
 
 impl Default for Config {
@@ -27,6 +29,7 @@ impl Default for Config {
             buffer: 128,
             latency_adjust_ms: 0.0,
             prefs: Default::default(),
+            remote_token: None,
         }
     }
 }

@@ -10,6 +10,7 @@
 //! - [`time`]: tape counter formatting.
 //! - [`level`]: gain advice from a level check.
 //! - [`mmc`]: MIDI Machine Control messages (remote transport).
+//! - [`remote`]: what a remote (MIDI, phone) can ask the transport to do.
 //! - [`tape`]: tape saturation on playback.
 
 pub mod deck;
@@ -17,6 +18,7 @@ pub mod level;
 pub mod mixer;
 pub mod mmc;
 pub mod protocol;
+pub mod remote;
 pub mod session;
 pub mod tape;
 pub mod time;
