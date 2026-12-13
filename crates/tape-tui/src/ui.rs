@@ -842,8 +842,9 @@ fn mixer_fixed_rows(snap: &Snapshot) -> u16 {
     MIXER_FIXED_ROWS - 2 + input_rows + u16::from(show_locates)
 }
 
-/// The keys for the focused section, always shown under the mixer, in three
-/// columns.
+/// The keys for the focused section, always shown under the mixer: three
+/// columns, one per kind of thing (playing, recording, locating, ...), so
+/// related keys sit together.
 const LEGEND_KEY_W: usize = 8;
 const LEGEND_DESC_W: usize = 16;
 /// Three columns of key and description, two spaces after each.
@@ -853,57 +854,54 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
     const KEY_W: usize = LEGEND_KEY_W;
     const DESC_W: usize = LEGEND_DESC_W;
     let quit = if app.back_to_songs { "back to songs" } else { "quit" };
-    let items: Vec<(&str, &str)> = match app.focus {
-        Focus::Transport => vec![
-            ("space", "play / stop"),
-            ("p", "play, punch out"),
-            (".", "stop ▸ start ▸ L"),
-            ("r  *", "record, punch in"),
-            ("b  f", "rewind / forward"),
-            ("0", "stop; stopped: zero"),
-            ("g", "level check"),
-            ("u", "undo last take"),
-            ("e", "export L–R"),
+    let columns: [&[(&str, &str)]; 3] = match app.focus {
+        Focus::Transport => [
+            // Playing and winding.
+            &[("space", "play / stop"), ("b  f", "rewind / forward"), (".", "stop ▸ start ▸ L"), ("0", "stop ▸ zero")],
+            // Recording.
+            &[("r  *", "record, punch in"), ("p", "play, punch out"), ("g", "level check"), ("u", "undo last take")],
+            // The song.
+            &[("e", "export L–R")],
         ],
-        Focus::Mixer => vec![
-            ("← → 1–8", "choose a track"),
-            ("⇧↑ ⇧↓", "level ±1 dB"),
-            ("⇧← ⇧→", "pan ±10%"),
-            ("+  -", "level ±0.1 dB"),
-            ("PgUp/Dn", "level ±6 dB"),
-            ("c", "center pan"),
-            ("m  s", "mute / solo"),
-            ("a  A", "arm / disarm all"),
-            ("n", "name the track"),
-            ("i  I", "input channel"),
-            ("o", "monitor mode"),
-            ("enter", "track info"),
+        Focus::Mixer => [
+            // The track.
+            &[
+                ("← → 1–8", "choose a track"),
+                ("a  A", "arm / disarm all"),
+                ("n", "name the track"),
+                ("enter", "track info"),
+            ],
+            // Level and pan.
+            &[("⇧↑ ⇧↓", "level ±1 dB"), ("⇧⌥↑ ⇧⌥↓", "level ±0.1 dB"), ("⇧← ⇧→", "pan ±10"), ("⇧⌥← ⇧⌥→", "pan ±1")],
+            // Routing.
+            &[("m  s", "mute / solo"), ("i  I", "input channel"), ("o", "monitor mode")],
         ],
-        Focus::Counter => vec![
-            ("← →", "nudge ½ second"),
-            ("⇧← ⇧→", "prev / next marker"),
-            ("<  >", "set/clear L, R"),
-            ("l <  l >", "go to L / R"),
-            ("L 1–4", "store locate"),
-            ("l 1–4", "go to locate"),
-            ("0", "stop; stopped: zero"),
-            ("u", "undo last take"),
-            ("e", "export L–R"),
-            (",", "settings"),
-            ("w", "phone remote"),
-            ("q", quit),
+        Focus::Counter => [
+            // Moving.
+            &[("← →", "nudge ½ second"), ("⇧← ⇧→", "prev/next marker"), ("0", "stop ▸ zero")],
+            // Locating.
+            &[
+                ("<  >", "set/clear L, R"),
+                ("l<  l>", "go to L / R"),
+                ("L 1–4", "store locate"),
+                ("l 1–4", "go to locate"),
+            ],
+            // The song and Tape.
+            &[("e", "export L–R"), (",", "settings"), ("w", "phone remote"), ("q", quit)],
         ],
     };
-    let mut lines = Vec::new();
-    for row in items.chunks(3) {
-        let mut spans = Vec::new();
-        for (key, desc) in row {
-            spans.push(Span::styled(format!("{key:<KEY_W$}"), Style::new().add_modifier(Modifier::BOLD)));
-            spans.push(Span::styled(format!("{desc:<DESC_W$}  "), Style::new()));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines
+    let rows = columns.iter().map(|c| c.len()).max().unwrap_or(0);
+    (0..rows)
+        .map(|row| {
+            let mut spans = Vec::new();
+            for column in &columns {
+                let (key, desc) = column.get(row).copied().unwrap_or(("", ""));
+                spans.push(Span::styled(format!("{key:<KEY_W$}"), Style::new().add_modifier(Modifier::BOLD)));
+                spans.push(Span::raw(format!("{desc:<DESC_W$}  ")));
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
@@ -1263,7 +1261,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("MOVING AROUND", ""),
         ("↑ ↓", "switch section: counter / mixer / transport"),
         ("← →", "mixer: choose a track · counter: nudge the tape ½ second"),
-        ("⇧ + arrows", "change the value: mixer ⇧↑↓ level, ⇧←→ pan;"),
+        ("⇧ + arrows", "change the value: mixer ⇧↑↓ level, ⇧←→ pan (with ⌥: finely);"),
         ("", "counter ⇧←→ previous / next marker (0, L, R, locate points)"),
         ("", ""),
         ("TRANSPORT", ""),
@@ -1273,15 +1271,17 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("r  *", "record (from stop: record+play; while playing: punch in)"),
         ("b  f", "rewind / fast forward (latching, stop with space)"),
         ("0", "stop; when stopped, return to zero (also Home)"),
-        ("l 1–4", "go to locate point"),
-        ("L 1–4", "store locate point"),
+        ("", ""),
+        ("LOCATE", ""),
         ("<  >", "set L / R (song start / end) here; again clears"),
         ("l <  l >", "go to L / R"),
+        ("L 1–4", "store locate point"),
+        ("l 1–4", "go to locate point"),
         ("", ""),
         ("TRACKS & MIXER", ""),
         ("1–8", "select track (← → in the mixer; past 8 is master)"),
-        ("⇧↑ ⇧↓", "level ±1 dB   (+ - ±0.1 dB, PgUp/PgDn ±6 dB)"),
-        ("⇧← ⇧→", "pan left / right 10%   (z x the same, Z X 1%, c center)"),
+        ("⇧↑ ⇧↓", "level ±1 dB   (⇧⌥↑ ⇧⌥↓ ±0.1 dB; + - the same)"),
+        ("⇧← ⇧→", "pan left / right 10   (⇧⌥← ⇧⌥→ by 1; z x Z X the same)"),
         ("m  s", "mute / solo"),
         ("a", "arm / disarm; arm several tracks to record them together"),
         ("A", "disarm all tracks"),
@@ -1576,6 +1576,23 @@ mod tests {
             (0..40).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>()
         };
         assert!(screen(&app).iter().any(|l| l.contains("<  >    set/clear L, R")), "the legend follows the focus");
+        // Grouped by kind: the locate keys share a column.
+        let at =
+            |s: &[String], text: &str| s.iter().find_map(|l| Some(l[..l.find(text)?].chars().count())).expect(text);
+        let s = screen(&app);
+        let column = at(&s, "set/clear L, R");
+        for other in ["go to L / R", "store locate", "go to locate"] {
+            assert_eq!(at(&s, other), column, "{other}");
+        }
+        if std::env::var_os("SHOW_LEGEND").is_some() {
+            let was = app.focus;
+            for focus in [Focus::Counter, Focus::Mixer, Focus::Transport] {
+                app.focus = focus;
+                let lines: Vec<String> = legend_lines(&app).iter().map(|l| l.to_string()).collect();
+                eprintln!("{focus:?}:\n{}", lines.join("\n"));
+            }
+            app.focus = was;
+        }
         // Number keys select a track and focus the mixer.
         press(&mut app, KeyCode::Char('3'));
         assert_eq!((app.focus, app.selected), (Focus::Mixer, 2));
@@ -1912,6 +1929,17 @@ mod tests {
         assert_eq!(key(&mut app, KeyCode::Left, shift), [Command::SetPan { track: 2, pan: 0.1 }]);
         assert_eq!(key(&mut app, KeyCode::Right, shift), [Command::SetPan { track: 2, pan: 0.3 }]);
         assert_eq!(app.selected, 2, "shift doesn't change the track");
+        // With option too (terminals say alt or meta): finely.
+        for option in [KeyModifiers::ALT, KeyModifiers::META, KeyModifiers::SUPER] {
+            let fine = shift | option;
+            assert_eq!(key(&mut app, KeyCode::Up, fine), [Command::SetVolume { track: 2, db: -2.9 }]);
+            assert_eq!(key(&mut app, KeyCode::Down, fine), [Command::SetVolume { track: 2, db: -3.1 }]);
+            assert_eq!(key(&mut app, KeyCode::Left, fine), [Command::SetPan { track: 2, pan: 0.19 }]);
+            assert_eq!(key(&mut app, KeyCode::Right, fine), [Command::SetPan { track: 2, pan: 0.21 }]);
+        }
+        // PgUp / PgDn and c no longer touch level or pan.
+        assert!(key(&mut app, KeyCode::PageUp, none).is_empty());
+        assert!(key(&mut app, KeyCode::Char('c'), none).is_empty());
 
         // Counter: ← → nudge half a second, ⇧← ⇧→ previous / next marker.
         app.focus = Focus::Counter;

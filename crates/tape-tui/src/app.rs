@@ -337,6 +337,9 @@ impl App {
         let mut cmds = Vec::new();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // Option (⌥): terminals report it as Alt or Meta; Terminal.app's
+        // ⇧⌥-arrows (ESC [1;10A) arrive as Super.
+        let option = key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::META | KeyModifiers::SUPER);
 
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
@@ -557,12 +560,14 @@ impl App {
             KeyCode::Char('l') => self.prefix = Some(Prefix::Locate),
             KeyCode::Char('L') => self.prefix = Some(Prefix::Store),
 
-            // Arrows move around; shift + arrows change the value under them.
-            // Mixer: ⇧↑ ⇧↓ level ±1 dB, ⇧← ⇧→ pan ±10%.
+            // Arrows move around; shift + arrows change the value under them,
+            // and with option too, finely. Mixer: ⇧↑ ⇧↓ level ±1 dB (⇧⌥ ±0.1
+            // dB), ⇧← ⇧→ pan ±10% (⇧⌥ ±1%).
             KeyCode::Up | KeyCode::Down if shift => {
                 if self.focus == Focus::Mixer {
+                    let step = if option { 0.1 } else { 1.0 };
                     let up = key.code == KeyCode::Up;
-                    cmds.push(set_volume(if up { step_up(current_db, 1.0) } else { current_db - 1.0 }));
+                    cmds.push(set_volume(if up { step_up(current_db, step) } else { current_db - step }));
                 }
             }
             KeyCode::Left | KeyCode::Right if shift => {
@@ -570,7 +575,8 @@ impl App {
                 match self.focus {
                     Focus::Mixer => match track {
                         Some(track) => {
-                            let pan = snap.tracks[track as usize].pan + if right { 0.1 } else { -0.1 };
+                            let step = if option { 0.01 } else { 0.1 };
+                            let pan = snap.tracks[track as usize].pan + if right { step } else { -step };
                             cmds.push(Command::SetPan { track, pan: round_pan(pan) });
                         }
                         None => self.info("The master has no pan"),
@@ -584,7 +590,8 @@ impl App {
                     Focus::Transport => {}
                 }
             }
-            // Fine level trim, from anywhere.
+            // Fine level trim, from anywhere (as ⇧⌥↑ ⇧⌥↓, for terminals that
+            // keep option to themselves).
             KeyCode::Char('+' | '=') => cmds.push(set_volume(step_up(current_db, 0.1))),
             KeyCode::Char('-') => cmds.push(set_volume(current_db - 0.1)),
 
@@ -608,11 +615,9 @@ impl App {
                 self.selected = (c as u8 - b'1') as usize;
                 self.focus = Focus::Mixer;
             }
-            KeyCode::PageUp => cmds.push(set_volume(step_up(current_db, 6.0))),
-            KeyCode::PageDown => cmds.push(set_volume(current_db - 6.0)),
 
             // Per-track controls.
-            KeyCode::Char(c @ ('z' | 'x' | 'Z' | 'X' | 'c' | 'm' | 's' | 'a' | 'i' | 'I')) => {
+            KeyCode::Char(c @ ('z' | 'x' | 'Z' | 'X' | 'm' | 's' | 'a' | 'i' | 'I')) => {
                 match track {
                     None => self.info("That control is for tracks; select one with 1–8"),
                     Some(track) => {
@@ -623,7 +628,6 @@ impl App {
                             // Shift nudges by 1%.
                             'Z' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan - 0.01) }),
                             'X' => cmds.push(Command::SetPan { track, pan: round_pan(ts.pan + 0.01) }),
-                            'c' => cmds.push(Command::SetPan { track, pan: 0.0 }),
                             'm' => cmds.push(Command::SetMute { track, on: !ts.mute }),
                             's' => cmds.push(Command::SetSolo { track, on: !ts.solo }),
                             // Arming is per track: arm as many as you want to record at once.

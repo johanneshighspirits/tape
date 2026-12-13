@@ -53,14 +53,14 @@ Press `?` in the app for all keys. The essentials:
 The screen has three sections: counter, mixer and transport. ↑ / ↓ move
 between them (Tape starts on the transport) and ← / → choose a track in the
 mixer. Under the mixer a legend always shows the keys for the section you are
-in. Transport keys are pressed with their shortcuts, shown under each key.
+in, a column for each kind of thing (playing, recording, locating, ...). Transport keys are pressed with their shortcuts, shown under each key.
 Every key works whatever section has focus, so you can set L while recording.
 
 | key | does |
 |---|---|
 | ↑ ↓ | section: counter / mixer / transport (wraps round) |
 | ← → | mixer: choose a track · counter: nudge the tape ½ second, audibly, like scrubbing |
-| ⇧ + arrows | change the value under them: mixer ⇧↑ ⇧↓ level ±1 dB, ⇧← ⇧→ pan ±10%; counter ⇧← ⇧→ previous / next marker (zero, L, R, locate points) |
+| ⇧ + arrows | change the value under them: mixer ⇧↑ ⇧↓ level ±1 dB (⇧⌥↑ ⇧⌥↓ ±0.1 dB), ⇧← ⇧→ pan ±10 (⇧⌥← ⇧⌥→ ±1); counter ⇧← ⇧→ previous / next marker (zero, L, R, locate points) |
 | space | play / stop |
 | r / * | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
@@ -73,7 +73,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
-| + / - | fine level ±0.1 dB (PgUp / PgDn ±6 dB); z / x / c pan (Z / X ±1%); m mute; s solo |
+| + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
 | i | input channel for the track |
 | o | monitor mode (auto / input / off) |
 | , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitor mode (this song) |

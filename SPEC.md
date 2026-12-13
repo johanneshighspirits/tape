@@ -38,9 +38,11 @@ Status: draft. Open decisions are listed at the end.
   nudge winds at a steady 2× with the wind sound (brighter when slow), like
   scrubbing, so you hear where a beat starts; nudges add up. Shift +
   arrows change the value under them: in the mixer ⇧↑ ⇧↓ level ±1 dB and ⇧← ⇧→
-  pan ±10%; on the counter ⇧← ⇧→ locate to the previous / next marker (zero,
+  pan ±10% (with option too, ⇧⌥: ±0.1 dB and ±1%); on the counter ⇧← ⇧→ locate to the previous / next marker (zero,
   L, R, locate points; during a locate it counts from where the tape is heading,
-  so quick presses step on). A legend under the mixer always lists the focused section's keys. The
+  so quick presses step on). A legend under the mixer always lists the focused section's keys,
+  grouped in columns by what they do (play / record / song; track / level and
+  pan / routing; move / locate / song and app). The
   counter and mixer boxes turn blue with focus; the transport has no box, and
   its keys are pressed with their shortcuts, shown under each key.
   Focus never disables a key: every shortcut works anywhere, at any time (set
