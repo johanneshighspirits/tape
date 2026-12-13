@@ -2,6 +2,9 @@
 # ad-hoc signed, in dist/ with install notes.
 #
 #   make            build dist/tape and dist/INSTALL.txt
+#   make package    also pack dist/tape-macos.tar.gz (+ .sha256) for download
+#   make release    publish that as a GitHub release, tagged v<version> from
+#                   Cargo.toml (needs gh, a clean tree and main pushed)
 #   make install    copy it to $(PREFIX)/bin on this Mac
 #   make clean      remove dist/
 #
@@ -21,7 +24,12 @@ SDK    := $(shell xcrun --show-sdk-version)
 INTEL_MIN := 10.10
 ARM_MIN   := 11.0
 
-.PHONY: all intel arm install clean
+VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+TAG     := v$(VERSION)
+# Unversioned, so .../releases/latest/download/tape-macos.tar.gz always works.
+ARCHIVE := tape-macos.tar.gz
+
+.PHONY: all intel arm package release install clean
 
 all: $(DIST)/$(BIN) $(DIST)/INSTALL.txt
 	@echo
@@ -48,6 +56,22 @@ $(DIST)/$(BIN): intel arm
 $(DIST)/INSTALL.txt: scripts/INSTALL.txt
 	@mkdir -p $(DIST)
 	cp $< $@
+
+package: $(DIST)/$(BIN) $(DIST)/INSTALL.txt
+	cp LICENSE $(DIST)/LICENSE
+	tar -czf $(DIST)/$(ARCHIVE) -C $(DIST) $(BIN) INSTALL.txt LICENSE
+	cd $(DIST) && shasum -a 256 $(ARCHIVE) > $(ARCHIVE).sha256
+	@cat $(DIST)/$(ARCHIVE).sha256
+
+release:
+	@test -z "$$(git status --porcelain)" || { echo "error: commit your changes first"; exit 1; }
+	@git fetch -q origin
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" || { echo "error: push main first"; exit 1; }
+	@! git ls-remote --exit-code --tags origin $(TAG) >/dev/null || { echo "error: $(TAG) exists: raise the version in Cargo.toml"; exit 1; }
+	$(MAKE) package
+	gh release create $(TAG) $(DIST)/$(ARCHIVE) $(DIST)/$(ARCHIVE).sha256 \
+		--target "$$(git rev-parse HEAD)" --title "Tape $(TAG)" --notes-file scripts/release-notes.md
+	git fetch -q --tags origin
 
 install: $(DIST)/$(BIN)
 	install -d $(PREFIX)/bin

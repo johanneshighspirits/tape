@@ -2,6 +2,19 @@
 
 An 8-track tape recorder for the terminal. See [SPEC.md](SPEC.md) for the design.
 
+## Install
+
+For Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or
+newer. In Terminal:
+
+```bash
+curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/tape-macos.tar.gz | tar -xz -C /tmp tape && sudo install -d /usr/local/bin && sudo install -m 755 /tmp/tape /usr/local/bin/tape
+```
+
+Then run `tape`. Or download `tape-macos.tar.gz` from
+[Releases](https://github.com/johanneshighspirits/tape/releases) and follow the
+`INSTALL.txt` inside.
+
 ## Try the dev build
 
 ```bash
@@ -89,6 +102,15 @@ make
 that runs on OS X 10.10 Yosemite and later, plus `dist/INSTALL.txt` with the
 install steps. Copy both to the other Mac. `make install` puts it in
 `/usr/local/bin` on this Mac (`make install PREFIX=~` for `~/bin`).
+
+To publish a release: raise `version` in `Cargo.toml`, commit and push, then
+`make release`. It builds, packs `tape-macos.tar.gz` with a checksum and
+creates the GitHub release `v<version>` with the notes in
+`scripts/release-notes.md`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 ## Tests
 
