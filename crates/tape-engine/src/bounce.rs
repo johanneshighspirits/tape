@@ -121,6 +121,25 @@ pub struct ExportSpec {
     pub title: String,
 }
 
+/// A fingerprint of everything that decides how the L–R mix sounds as an MP3:
+/// the takes on tape, the mixer, the tape mode, L and R, and the title (in
+/// the MP3's tags). The same fingerprint means the same mix, so sharing it
+/// again needs no mixing and no upload. Positions, meters and the monitor
+/// don't count.
+pub fn mix_fingerprint(session: &Session, snap: &Snapshot, range: &Range<u64>, title: &str) -> String {
+    let mixer: Vec<_> = snap.tracks.iter().map(|t| (t.volume_db.to_bits(), t.pan.to_bits(), t.mute, t.solo)).collect();
+    let takes: Vec<_> = session.tracks.iter().map(|t| &t.segments).collect();
+    let text = format!(
+        "mp3 320k v1|{}|{range:?}|{takes:?}|{mixer:?}|{}|{:?}|{title}",
+        snap.sample_rate,
+        snap.master_db.to_bits(),
+        snap.tape
+    );
+    // FNV-1a, 64 bits: the same in every build (std's hasher isn't promised to be).
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
 pub fn start(spec: ExportSpec, target: String) -> BounceJob {
     let progress = Arc::new(AtomicU32::new(0));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -323,6 +342,44 @@ mod tests {
         assert_eq!(track_file_name(1, "El.Bass"), "02 El.Bass.wav");
         assert_eq!(track_file_name(7, ""), "08 Track 8.wav");
         assert_eq!(track_file_name(0, "a/b:c"), "01 a-b-c.wav");
+    }
+
+    #[test]
+    fn the_mix_fingerprint_changes_with_the_sound_only() {
+        use tape_core::{Deck, Segment};
+        let mut session = Session::new(48_000);
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        let fp = |session: &Session, snap: &Snapshot, title: &str| {
+            mix_fingerprint(session, snap, &session.song_range(), title)
+        };
+        let base = fp(&session, &snap, "Song");
+        assert_eq!(base.len(), 16);
+        assert_eq!(fp(&session.clone(), &snap, "Song"), base, "the same mix, the same fingerprint");
+
+        let mut moved = snap;
+        moved.position = 96_000;
+        moved.locates[0] = Some(1);
+        assert_eq!(fp(&session, &moved, "Song"), base, "where the tape is doesn't matter");
+
+        let mut louder = snap;
+        louder.tracks[2].volume_db += 0.1;
+        assert_ne!(fp(&session, &louder, "Song"), base, "a fader");
+        let mut muted = snap;
+        muted.tracks[0].mute = true;
+        assert_ne!(fp(&session, &muted, "Song"), base, "a mute");
+        let mut taped = snap;
+        taped.tape = if snap.tape == TapeMode::Off { TapeMode::Light } else { TapeMode::Off };
+        assert_ne!(fp(&session, &taped, "Song"), base, "the tape mode");
+        assert_ne!(fp(&session, &snap, "Song 2"), base, "the title");
+
+        session.add_segment(
+            0,
+            Segment { take: 1, file: "take-0001-t1.wav".into(), start: 0, offset: 0, length: 48_000, pass: 0 },
+        );
+        let with_take = fp(&session, &snap, "Song");
+        assert_ne!(with_take, base, "a new take");
+        session.song_end = Some(24_000);
+        assert_ne!(fp(&session, &snap, "Song"), with_take, "the R marker");
     }
 
     #[test]

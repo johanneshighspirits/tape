@@ -214,10 +214,18 @@ Status: draft. Open decisions are listed at the end.
   don't matter. A new password signs out devices that knew the old one.
 - Every song shared with one password is a band: the server derives the
   band's ID from the password (scrypt, salted with its secret) and answers
-  each upload with the band page's link (`/b/<id>`), shown in the panel
-  under the password; `c` copies it. The band page asks for the password
-  once, lists the band's songs newest first, and its cookie opens each of
-  them. Re-sharing with another password moves the song to that band.
+  each upload with the band page's link (`/b/<id>`). The panel leads with
+  it: its QR code, copied, then the password and the song's own link (`c`
+  copies the other link). The band page asks for the password once, lists
+  the band's songs newest first, and its cookie opens each of them; a song's
+  password opens the band page too, and the player links to it ("all
+  songs"). Re-sharing with another password moves the song to that band.
+- Sharing mixes to `mixdown/share.mp3`, replaced each time (`e m` keeps
+  numbered mixdowns). `share.json` keeps a fingerprint of the shared mix:
+  the takes, the mixer (levels, pans, mutes, solos, master), the tape mode,
+  L–R and the title. Sharing again with the same fingerprint, server and
+  password skips mixing and uploading and shows the links at once ("up to
+  date").
 - The listening page (`/s/<id>`) is named after the song before the
   password (title, heading, link preview); only the mix is protected.
 - The server keeps only the password's hash; a

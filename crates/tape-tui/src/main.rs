@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use tape_core::{Command, ExportKind};
 use tape_engine::{DeviceChoice, Engine, EngineOptions};
 
 use crate::app::App;
@@ -337,6 +338,8 @@ fn ui_loop(
     app.share_server = cfg.share.is_some();
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
     let mut upload: Option<share::Upload> = None;
+    // The fingerprint of the mix being exported to share, for its record.
+    let mut sharing_mix: Option<String> = None;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
         if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
@@ -365,7 +368,8 @@ fn ui_loop(
             if let Some(server) = cfg.share.clone() {
                 let info = engine.info();
                 let (dir, title) = (info.project_dir.clone(), info.project_name.clone());
-                upload = Some(share::Upload::start(server, dir, mp3, title, app.share_password.clone()));
+                let (password, mix) = (app.share_password.clone(), sharing_mix.take());
+                upload = Some(share::Upload::start(server, dir, mp3, title, password, mix));
                 app.share = Some(app::ShareView::Uploading);
             }
         } else if app.share == Some(app::ShareView::Mixing) && engine.export_running().is_none() {
@@ -380,12 +384,7 @@ fn ui_loop(
                 cfg.save();
             }
             app.share = Some(match result {
-                Ok(r) => app::ShareView::Done {
-                    copied: share::copy_to_clipboard(&r.link).then_some(app::Copied::Link),
-                    link: r.link,
-                    band: r.band,
-                    password: r.password,
-                },
+                Ok(r) => shared(r, false),
                 Err(e) => app::ShareView::Failed(e),
             });
         }
@@ -402,6 +401,20 @@ fn ui_loop(
                 {
                     let snap = engine.snapshot();
                     for cmd in app.handle_key(key, &snap, engine.info()) {
+                        if cmd == Command::Export(ExportKind::Share) {
+                            // Shared before, and nothing changed: the links at once.
+                            let mix = engine.mix_fingerprint();
+                            let dir = &engine.info().project_dir;
+                            let same = cfg
+                                .share
+                                .as_ref()
+                                .and_then(|s| share::ShareRecord::unchanged(dir, &s.url, &app.share_password, &mix));
+                            if let Some(r) = same {
+                                app.share = Some(shared(r, true));
+                                continue;
+                            }
+                            sharing_mix = Some(mix);
+                        }
                         engine.send(cmd);
                     }
                     if app.quit && upload.is_some() {
@@ -433,6 +446,22 @@ fn ui_loop(
     } else {
         Outcome::Quit
     })
+}
+
+/// The share panel for a shared song: the band page goes on the clipboard
+/// (the song's link, from a server without band pages).
+fn shared(r: share::ShareRecord, unchanged: bool) -> app::ShareView {
+    let (first, which) = match &r.band {
+        Some(band) => (band, app::Copied::Band),
+        None => (&r.link, app::Copied::Link),
+    };
+    app::ShareView::Done {
+        copied: share::copy_to_clipboard(first).then_some(which),
+        link: r.link,
+        band: r.band,
+        password: r.password,
+        unchanged,
+    }
 }
 
 fn main() {

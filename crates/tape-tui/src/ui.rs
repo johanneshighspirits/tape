@@ -338,35 +338,49 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             lines.push(say(format!("Mixing L–R to MP3…{pct}")));
         }
         ShareView::Uploading => lines.push(say("Uploading the mix…".into())),
-        ShareView::Done { link, band, password, copied } => {
-            qr = qr_lines(link);
+        ShareView::Done { link, band, password, copied, unchanged } => {
+            // The QR code is for the band page: one link for all the band's songs.
+            qr = qr_lines(band.as_deref().unwrap_or(link));
+            let status = if *unchanged { "● up to date" } else { "● shared" };
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled("● shared", Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
+                Span::styled(status, Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
                 Span::styled(
                     match copied {
-                        Some(Copied::Link) => "  (link copied)",
                         Some(Copied::Band) => "  (band page copied)",
+                        Some(Copied::Link) if band.is_some() => "  (song link copied)",
+                        Some(Copied::Link) => "  (link copied)",
                         None => "",
                     },
                     dim(),
                 ),
             ]));
-            lines.push(say(link.clone()));
+            if let Some(band) = band {
+                lines.push(say("Band page, every song with this password:".into()));
+                lines.push(say(band.clone()));
+            } else {
+                lines.push(say(link.clone()));
+            }
             lines.push(Line::from(vec![
                 Span::raw("  password  "),
                 Span::styled(password.clone(), Style::new().add_modifier(Modifier::BOLD)),
             ]));
-            if let Some(band) = band {
+            if band.is_some() {
                 lines.push(Line::default());
-                lines.push(say("Band page, every song with this password:".into()));
-                lines.push(say(band.clone()));
+                lines.push(note("This song only:".into()));
+                lines.push(note(link.clone()));
             }
             lines.push(Line::default());
-            lines.push(note("Send the link and password to the band. Sharing again".into()));
-            lines.push(note("(e s) puts the new mix behind the same link.".into()));
+            if *unchanged {
+                lines.push(note("Nothing changed since the last share: nothing uploaded.".into()));
+            }
             if band.is_some() {
-                lines.push(note("c copies the band page".into()));
+                lines.push(note("Send the band page and password once: new songs show".into()));
+                lines.push(note("up there. Sharing again (e s) updates this song.".into()));
+                lines.push(note("c copies the other link".into()));
+            } else {
+                lines.push(note("Send both to the band. Sharing again (e s) puts the".into()));
+                lines.push(note("new mix behind the same link.".into()));
             }
         }
         ShareView::Failed(e) => {
@@ -1774,7 +1788,8 @@ mod tests {
             link: link.into(),
             band: Some(band.into()),
             password: "k7fp-q2mx-9tha".into(),
-            copied: Some(Copied::Link),
+            copied: Some(Copied::Band),
+            unchanged: true,
         });
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
@@ -1782,8 +1797,17 @@ mod tests {
             .flat_map(|y| (0..100).map(move |x| (x, y)))
             .map(|(x, y)| buf[(x, y)].symbol().to_string())
             .collect();
-        for want in ["SHARE", link, "password  k7fp-q2mx-9tha", "(link copied)", band, "c copies the band page", "▀"]
-        {
+        for want in [
+            "SHARE",
+            "● up to date",
+            band,
+            "password  k7fp-q2mx-9tha",
+            "(band page copied)",
+            "This song only:",
+            link,
+            "c copies",
+            "▀",
+        ] {
             assert!(text.contains(want), "{want}");
         }
         press(&mut app, KeyCode::Esc);

@@ -10,7 +10,8 @@ link.
 Every song shared with the same password makes up a band, with a band page
 (`/b/<id>`, shown in Tape) that lists all its songs, newest first. Send the
 band page once: after its password it opens every song, new ones included,
-without asking again.
+without asking again. A song's player links back to it ("all songs"), and a
+song's password opens it too.
 
 Each Tape user runs their own copy: a free Vercel project plus a private
 storage bucket of their choice.

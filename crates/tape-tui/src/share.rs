@@ -6,7 +6,8 @@
 //! The server is set once with `tape --share-server <URL>` (the upload key is
 //! asked for, not typed on the command line). Each song remembers its link in
 //! `share.json` in its folder, so sharing it again replaces the mix behind the
-//! same link. The password is the user's own, asked for each time with the
+//! same link, and the shared mix's fingerprint, so sharing an unchanged song
+//! (same mix, same password) needs no mixing and no upload. The password is the user's own, asked for each time with the
 //! song's password (or else the last one used) filled in, so a band can keep
 //! one password for all its songs. Uploads run on a thread of their own,
 //! never near the audio thread.
@@ -54,6 +55,9 @@ pub struct ShareRecord {
     /// Tape 0.5 have one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<String>,
+    /// The shared mix's fingerprint (`Engine::mix_fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<String>,
 }
 
 const RECORD_FILE: &str = "share.json";
@@ -61,6 +65,12 @@ const RECORD_FILE: &str = "share.json";
 impl ShareRecord {
     pub fn load(song_dir: &Path) -> Option<Self> {
         serde_json::from_str(&std::fs::read_to_string(song_dir.join(RECORD_FILE)).ok()?).ok()
+    }
+
+    /// The song's record if sharing now would change nothing: shared to
+    /// `server` with `password`, and the mix is still `mix`.
+    pub fn unchanged(song_dir: &Path, server: &str, password: &str, mix: &str) -> Option<Self> {
+        Self::load(song_dir).filter(|r| r.server == server && r.password == password && r.mix.as_deref() == Some(mix))
     }
 
     fn save(&self, song_dir: &Path) -> Result<(), String> {
@@ -86,14 +96,21 @@ pub struct Upload {
 }
 
 impl Upload {
-    /// Upload `mp3` for the song in `song_dir` behind `password`, on a
-    /// thread of its own.
-    pub fn start(server: ShareServer, song_dir: PathBuf, mp3: PathBuf, title: String, password: String) -> Upload {
+    /// Upload `mp3` (the mix with fingerprint `mix`) for the song in
+    /// `song_dir` behind `password`, on a thread of its own.
+    pub fn start(
+        server: ShareServer,
+        song_dir: PathBuf,
+        mp3: PathBuf,
+        title: String,
+        password: String,
+        mix: Option<String>,
+    ) -> Upload {
         let (tx, rx) = channel();
         std::thread::Builder::new()
             .name("tape-share".into())
             .spawn(move || {
-                let _ = tx.send(upload(&server, &song_dir, &mp3, &title, &password));
+                let _ = tx.send(upload(&server, &song_dir, &mp3, &title, &password, mix));
             })
             .expect("spawn share thread");
         Upload { rx }
@@ -161,6 +178,7 @@ fn upload(
     mp3: &Path,
     title: &str,
     password: &str,
+    mix: Option<String>,
 ) -> Result<ShareRecord, String> {
     let agent = agent();
     let auth = format!("Bearer {}", server.key);
@@ -217,6 +235,7 @@ fn upload(
         link: started.link,
         password: password.to_string(),
         band: started.band,
+        mix,
     };
     record.save(song_dir)?;
     Ok(record)
@@ -261,9 +280,14 @@ mod tests {
             link: "https://s/s/i".into(),
             password: "p".into(),
             band: Some("https://s/b/b".into()),
+            mix: Some("0123456789abcdef".into()),
         };
         r.save(&dir).unwrap();
-        assert_eq!(ShareRecord::load(&dir), Some(r));
+        assert_eq!(ShareRecord::load(&dir), Some(r.clone()));
+        assert_eq!(ShareRecord::unchanged(&dir, "https://s", "p", "0123456789abcdef"), Some(r));
+        assert_eq!(ShareRecord::unchanged(&dir, "https://s", "p", "fedcba9876543210"), None, "a new mix");
+        assert_eq!(ShareRecord::unchanged(&dir, "https://s", "other", "0123456789abcdef"), None, "a new password");
+        assert_eq!(ShareRecord::unchanged(&dir, "https://t", "p", "0123456789abcdef"), None, "another server");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -16,7 +16,7 @@ import type { Ctx, Env, Result } from "../lib/songs.js";
 import { S3Storage, type Storage } from "../lib/storage.js";
 
 /** Answers as the tests read them: fields of the JSON, the cookie, the page. */
-type Answer = Result & { json: any; cookie: string; location: string; html: string };
+type Answer = Result & { json: any; location: string; html: string };
 const loose =
   <A extends unknown[]>(handler: (...args: A) => Promise<Result>) =>
   (...args: A) =>
@@ -81,7 +81,12 @@ function setup() {
   return { ctx, later: (ms: number) => (now += ms) };
 }
 
-const cookieOf = (res: Answer) => res.cookie.split(";")[0];
+/** The cookies an answer sets, as a browser would send them back. */
+const cookieOf = (res: Answer) =>
+  [res.cookie ?? []]
+    .flat()
+    .map((c) => c.split(";")[0])
+    .join("; ");
 
 test("passwords are strong, forgiving to type, and only kept as hashes", async () => {
   const pw = newPassword();
@@ -143,7 +148,7 @@ test("share, listen with the password, and nothing without it", async () => {
   // The password gives a cookie for this song's API only.
   const ok = await unlock({ method: "POST", headers: {}, body: JSON.stringify({ password }), id }, ctx);
   assert.equal(ok.status, 200);
-  assert.match(ok.cookie, new RegExp(`Path=/api/songs/${id}; Max-Age=\\d+; HttpOnly; SameSite=Lax; Secure`));
+  assert.match(String(ok.cookie), new RegExp(`Path=/api/songs/${id}; Max-Age=\\d+; HttpOnly; SameSite=Lax; Secure`));
   const headers = { cookie: `other=1; ${cookieOf(ok)}` };
   const about = await info({ method: "GET", headers, id }, ctx);
   assert.deepEqual([about.status, about.json.title, about.json.ready, about.json.version], [200, "Blue Song", true, 1]);
@@ -337,7 +342,7 @@ test("one password is one band: its link lists the band's songs and its password
 
   const ok = await unlockWith("GARAGE-BAND-74");
   assert.equal(ok.status, 200);
-  assert.match(ok.cookie, new RegExp(`^tape_band_${bandId}=.*; Path=/api/; Max-Age=\\d+; HttpOnly; SameSite=Lax; Secure`));
+  assert.match(String(ok.cookie), new RegExp(`^tape_band_${bandId}=.*; Path=/api/; Max-Age=\\d+; HttpOnly; SameSite=Lax; Secure`));
   const headers = { cookie: cookieOf(ok) };
   const list = await band(bandId, "songs", { headers });
   assert.equal(list.status, 200);
@@ -360,6 +365,12 @@ test("one password is one band: its link lists the band's songs and its password
   );
   assert.equal((await info({ method: "GET", headers, id: a.id }, ctx)).status, 401);
 
+  // A song's password opens its band page too, and the song names its band.
+  const viaSong = await unlock({ method: "POST", headers: {}, body: { password: "garage band 74" }, id: b.id }, ctx);
+  const songHeaders = { cookie: cookieOf(viaSong) };
+  assert.equal((await info({ method: "GET", headers: songHeaders, id: b.id }, ctx)).json.band, bandId);
+  assert.equal((await band(bandId, "songs", { headers: songHeaders })).status, 200);
+
   // Forgetting: on the band page, or on any song's page.
   assert.match(String((await band(bandId, "lock", { method: "POST" })).cookie), new RegExp(`^tape_band_${bandId}=; .*Max-Age=0`));
   const forget = await lock({ method: "POST", headers, id: b.id }, ctx);
@@ -378,6 +389,7 @@ test("a band's pass is checked before storage is read, and opens no song outside
 
   // A song's own pass is no band pass.
   const song = await unlock({ method: "POST", headers: {}, body: { password: "garage band" }, id: up.json.id }, ctx);
-  const swapped = { cookie: `tape_band_${bandId}=${encodeURIComponent(cookieOf(song).split("=")[1])}` };
+  const songPass = String([song.cookie].flat()[0]).split(";")[0].split("=")[1];
+  const swapped = { cookie: `tape_band_${bandId}=${songPass}` };
   assert.equal((await bands({ method: "GET", headers: swapped, id: bandId, action: "songs" }, ctx)).status, 401);
 });

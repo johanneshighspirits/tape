@@ -66,6 +66,12 @@
         font-size: 14px;
         gap: 12px;
       }
+      header .link {
+        margin-left: auto;
+      }
+      header .link + .link {
+        margin-left: 0;
+      }
       header b {
         color: var(--fg);
         font-weight: 600;
@@ -226,7 +232,10 @@
   </head>
   <body>
     <main>
-      <header><b>TAPE</b><button class="link" id="lock" hidden>forget password</button></header>
+      <header>
+        <b>TAPE</b><a class="link" id="all" hidden>← all songs</a
+        ><button class="link" id="lock" hidden>forget password</button>
+      </header>
 
       <h1 id="title"></h1>
 

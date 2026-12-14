@@ -14,7 +14,8 @@
 //   GET  /s/:id                 -> the player page, named after the song
 //                                  (the name is no secret; the mix is)
 //   POST /api/songs/:id/unlock  { password } -> sets the song's pass cookie
-//   GET  /api/songs/:id/info    -> { title, ready, updated, size } (needs the pass)
+//                                  (and its band's: the password is the same)
+//   GET  /api/songs/:id/info    -> { title, ready, updated, size, band } (needs the pass)
 //   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
 //   POST /api/songs/:id/lock    -> forgets the pass on this device (and band passes)
 // A band (every song shared with one password):
@@ -327,12 +328,14 @@ export async function unlock(req: Req, ctx: Ctx): Promise<Result> {
   const ok = await checkPassword(password, meta?.hash ?? (await noSongHash()));
   if (!ok || !meta?.hash) return fail(401, "wrong password");
   const expires = ctx.now() + PASS_DAYS * 24 * 3600 * 1000;
-  const pass = signPass(config(ctx.env).secret, req.id, meta.hash, expires);
-  return {
-    status: 200,
-    json: { ok: true },
-    cookie: passCookie(req, ctx, pass, PASS_DAYS * 24 * 3600),
-  };
+  const { secret } = config(ctx.env);
+  const maxAge = PASS_DAYS * 24 * 3600;
+  const cookies = [passCookie(req, ctx, signPass(secret, req.id, meta.hash, expires), maxAge)];
+  // The band page ("all songs") opens too: the song's password is the band's.
+  if (validId(meta.band)) {
+    cookies.push(bandCookie(req, ctx, meta.band, signPass(secret, bandPassId(meta.band), meta.hash, expires), maxAge));
+  }
+  return { status: 200, json: { ok: true }, cookie: cookies };
 }
 
 /**
@@ -376,6 +379,8 @@ export async function info(req: Req, ctx: Ctx): Promise<Result> {
       updated: meta.updated ?? null,
       size: meta.size ?? 0,
       version: meta.version ?? 0,
+      // For the link to the band page: whoever has the pass knows its password.
+      band: meta.band ?? null,
     },
   };
 }

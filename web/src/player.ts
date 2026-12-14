@@ -9,6 +9,8 @@ interface SongInfo {
   title: string;
   ready: boolean;
   version: number;
+  /** The band page's ID: every song with this password. */
+  band: string | null;
 }
 
 type View = "unlock" | "note" | "player";
@@ -33,6 +35,7 @@ function show(view: View): void {
   $("note").hidden = view !== "note";
   $("player").hidden = $("bottom").hidden = view !== "player";
   $("lock").hidden = view !== "player";
+  if (view !== "player") $("all").hidden = true;
 }
 
 function note(text: string): void {
@@ -66,6 +69,9 @@ async function load(): Promise<void> {
   if (!song.ready) return note("The mix is still on its way. Try again in a minute.");
   document.title = `${song.title} · Tape`;
   $("title").textContent = song.title;
+  const all = $<HTMLAnchorElement>("all");
+  all.hidden = !song.band;
+  if (song.band) all.href = `/b/${song.band}`;
   audio.src = `${api("audio")}?v=${song.version}`;
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: "Tape" });

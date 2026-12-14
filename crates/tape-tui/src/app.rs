@@ -28,8 +28,11 @@ pub enum ShareView {
         /// The band page: every song shared with this password.
         band: Option<String>,
         password: String,
-        /// Which link is on the clipboard: the song's, or (c) the band page's.
+        /// Which link is on the clipboard: the band page (or, from servers
+        /// without one, the song's), or with c the other one.
         copied: Option<Copied>,
+        /// Nothing changed since the last share: no mix, no upload.
+        unchanged: bool,
     },
     Failed(String),
 }
@@ -438,11 +441,12 @@ impl App {
             self.share = None;
             return cmds;
         }
-        // c copies the band page's link (s would be taken by the transport).
-        if let Some(ShareView::Done { band: Some(band), copied, .. }) = &mut self.share
+        // c copies the other link: the song's own, or back to the band page.
+        if let Some(ShareView::Done { band: Some(band), link, copied, .. }) = &mut self.share
             && key.code == KeyCode::Char('c')
         {
-            *copied = crate::share::copy_to_clipboard(band).then_some(Copied::Band);
+            let (text, which) = if *copied == Some(Copied::Link) { (band, Copied::Band) } else { (link, Copied::Link) };
+            *copied = crate::share::copy_to_clipboard(text).then_some(which);
             return cmds;
         }
         // The phone remote panel: s turns the remote on or off; n makes or

@@ -639,7 +639,9 @@ impl Engine {
             return;
         }
         let (out, target) = match kind {
-            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Share => {
+            // Sharing replaces one file: the song's shared mix, not a mixdown to keep.
+            ExportKind::Share => (self.project.mixdown_dir().join("share"), "mixdown/share.mp3".to_string()),
+            ExportKind::Mix | ExportKind::MixAndMp3 => {
                 let base = bounce::next_mixdown_base(&self.project.mixdown_dir());
                 let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 (base, format!("mixdown/{name}"))
@@ -661,6 +663,14 @@ impl Engine {
         };
         self.share_out = (kind == ExportKind::Share).then(|| out.with_extension("mp3"));
         self.bounce = Some(bounce::start(spec, target));
+    }
+
+    /// A fingerprint of the L–R mix as an export would make it now (see
+    /// `bounce::mix_fingerprint`): unchanged means the same MP3.
+    pub fn mix_fingerprint(&mut self) -> String {
+        let snap = self.snapshot();
+        let session = &self.project.session;
+        bounce::mix_fingerprint(session, &snap, &session.song_range(), &self.project.name())
     }
 
     /// A share export's MP3, once, when it is done: for the front end to upload.
