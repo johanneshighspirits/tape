@@ -1,4 +1,8 @@
-# Tape
+# Tejp
+
+Tejp (Swedish for tape) was called Tape until 0.7. Its
+first start moves Tape's settings, and songs in `~/Music/Tape`, to the new
+names.
 
 An 8-track tape recorder for the terminal. See [SPEC.md](SPEC.md) for the design.
 
@@ -8,26 +12,26 @@ For Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or
 newer. In Terminal:
 
 ```bash
-curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/tape-macos.tar.gz | tar -xz -C /tmp tape && sudo install -d /usr/local/bin && sudo install -m 755 /tmp/tape /usr/local/bin/tape
+curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/tejp-macos.tar.gz | tar -xz -C /tmp tejp && sudo install -d /usr/local/bin && sudo install -m 755 /tmp/tejp /usr/local/bin/tejp
 ```
 
-Then run `tape`. Or download `tape-macos.tar.gz` from
+Then run `tejp`. Or download `tejp-macos.tar.gz` from
 [Releases](https://github.com/johanneshighspirits/tape/releases) and follow the
 `INSTALL.txt` inside.
 
 ## Try the dev build
 
 ```bash
-cargo run --bin tape
+cargo run --bin tejp
 ```
 
-The first time, Tape asks where to keep songs (Enter accepts `~/Music/Tape`).
+The first time, Tejp asks where to keep songs (Enter accepts `~/Music/Tejp`).
 After that it opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
 new one and `p` purges takes a song no longer uses. Sizes in the list cover the
 whole song folder; UNUSED is what a purge would free. `q` in a song goes back to
 the list.
 
-To open a song directly, name it: `cargo run --bin tape -- my-song` opens or
+To open a song directly, name it: `cargo run --bin tejp -- my-song` opens or
 creates `my-song` in the songs folder. Anything with a `/` is a path instead
 (`./somewhere/my-song`).
 
@@ -35,23 +39,23 @@ Each song is a folder: `session.json`, every take in `audio/` as a 24-bit WAV,
 and exports in `mixdown/` and `tracks/`. Copy, rename or delete songs in Finder.
 
 The first time, macOS asks whether your terminal may use the microphone. Allow it.
-Until you answer, Tape waits at startup.
+Until you answer, Tejp waits at startup.
 
 Useful flags:
 
 ```bash
-cargo run --bin tape -- --list-devices
-cargo run --bin tape -- my-song --input 1 --output 2 --buffer 128
-cargo run --bin tape -- --songs-dir ~/Music/Tape
+cargo run --bin tejp -- --list-devices
+cargo run --bin tejp -- my-song --input 1 --output 2 --buffer 128
+cargo run --bin tejp -- --songs-dir ~/Music/Tejp
 ```
 
 The songs folder and device and buffer choices are remembered in
-`~/Library/Application Support/Tape/config.json`.
+`~/Library/Application Support/Tejp/config.json`.
 
 Press `?` in the app for all keys. The essentials:
 
 The screen has three sections: counter, mixer and transport. ↑ / ↓ move
-between them (Tape starts on the transport) and ← / → choose a track in the
+between them (Tejp starts on the transport) and ← / → choose a track in the
 mixer. Under the mixer a legend always shows the keys for the section you are
 in, a column for each kind of thing (playing, recording, locating, ...). Transport keys are pressed with their shortcuts, shown under each key.
 Every key works whatever section has focus, so you can set L while recording.
@@ -86,7 +90,7 @@ Every key works whatever section has focus, so you can set L while recording.
 
 ## MIDI remote
 
-Tape follows **MIDI Machine Control (MMC)** from any MIDI input, such as the
+Tejp follows **MIDI Machine Control (MMC)** from any MIDI input, such as the
 MIDI in on an audio interface: play, stop, pause, rewind, fast forward, locate
 to a time and locate points 1–4 (GP0–GP3). Nothing to set up; the settings page
 (`,`) lists the inputs it hears. MMC record (punch in and out) works too; turn
@@ -104,26 +108,26 @@ Scan it with the phone's camera to get a remote page
 with the counter, transport, RTZ, L, R and locate points. Nothing to install,
 no internet needed, but the phone and the Mac must be on the same network.
 No Wi-Fi in the studio? Press `n` in the panel to make a Wi-Fi network called
-“Tape” on the Mac, join it on the phone, then scan (macOS 10.15 and earlier;
+“Tejp” on the Mac, join it on the phone, then scan (macOS 10.15 and earlier;
 on newer Macs, let the Mac join the phone's hotspot instead). The record and
 punch-out buttons disappear when "Remote may record" is off in settings.
 
 ## Share a song
 
 `e s` mixes L–R to an MP3 and uploads it to your own share server, which
-answers with a link for the band, behind a password you choose (Tape offers
+answers with a link for the band, behind a password you choose (Tejp offers
 the last one, so one password can cover all of a band's songs): they listen
 on any phone, nobody else can. Songs shared with the same password make up a
-band page that lists them all: Tape shows it as a QR code and copies it, so
+band page that lists them all: Tejp shows it as a QR code and copies it, so
 the band needs one link and one password, and new songs show up there (`c`
 copies the song's own link instead). Sharing the song again updates the same
-link; if nothing in the mix changed, Tape skips mixing and uploading and
+link; if nothing in the mix changed, Tejp skips mixing and uploading and
 just shows the links. The server is a small Vercel app in
 [`web/`](web/README.md), with the songs in a private bucket you choose;
-set it up once, then connect Tape:
+set it up once, then connect Tejp:
 
 ```bash
-tape --share-server https://<your-project>.vercel.app
+tejp --share-server https://<your-project>.vercel.app
 ```
 
 ## Layout
@@ -142,13 +146,13 @@ rustup target add x86_64-apple-darwin aarch64-apple-darwin
 make
 ```
 
-`make` writes `dist/tape`, one ad-hoc signed binary for Intel and Apple Silicon
+`make` writes `dist/tejp`, one ad-hoc signed binary for Intel and Apple Silicon
 that runs on OS X 10.10 Yosemite and later, plus `dist/INSTALL.txt` with the
 install steps. Copy both to the other Mac. `make install` puts it in
 `/usr/local/bin` on this Mac (`make install PREFIX=~` for `~/bin`).
 
 To publish a release: raise `version` in `Cargo.toml`, commit and push, then
-`make release`. It builds, packs `tape-macos.tar.gz` with a checksum and
+`make release`. It builds, packs `tejp-macos.tar.gz` with a checksum and
 creates the GitHub release `v<version>` with the notes in
 `scripts/release-notes.md`.
 

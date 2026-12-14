@@ -274,7 +274,7 @@ fn draw_phone(f: &mut Frame, app: &App) {
         }
         (true, None, None) => {
             text.push(say("The Mac is on no network.".into()));
-            text.push(say("n makes a Wi-Fi network “Tape” for the phone.".into()));
+            text.push(say("n makes a Wi-Fi network “Tejp” for the phone.".into()));
         }
         (true, None, Some(_)) => {
             text.push(note("Phone and Mac must be on the same Wi-Fi.".into()));
@@ -583,7 +583,7 @@ fn truncate(s: &str, max: usize) -> String {
 
 fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
     let line = Line::from(vec![
-        Span::styled(" TAPE ", lit(highlight())),
+        Span::styled(" TEJP ", lit(highlight())),
         Span::styled(format!("  {}", info.project_name), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -1399,7 +1399,7 @@ mod tests {
         let short = render(80, 24);
         println!("{short}");
         assert!(short.contains("0 0 : 0 0 : 0 0 0"), "compact counter in short terminals");
-        assert!(tall.contains("TAPE") && tall.contains("my-song"));
+        assert!(tall.contains("TEJP") && tall.contains("my-song"));
         assert!(tall.contains("╰ L 00:02:000  R 03:42:100 ─"), "markers bottom left in the counter box");
         assert!(tall.contains("─ LENGTH 03:42:100 ╯"), "length bottom right");
         assert!(tall.contains("Drums  El.Bass    —"), "track names under the numbers");
@@ -1866,9 +1866,9 @@ mod tests {
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.own_network_request.take(), Some(true));
         assert_eq!(app.phone_request, None, "already on");
-        app.phone = crate::app::PhoneView { on: true, own_network: Some("Tape".into()), ..Default::default() };
+        app.phone = crate::app::PhoneView { on: true, own_network: Some("Tejp".into()), ..Default::default() };
         let text = screen(&app);
-        assert!(text.contains("“Tape” is on") && text.contains("Waiting for the Mac's address"));
+        assert!(text.contains("“Tejp” is on") && text.contains("Waiting for the Mac's address"));
         press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.own_network_request.take(), Some(false));
         // From off, n turns the remote on too; s turns it off.

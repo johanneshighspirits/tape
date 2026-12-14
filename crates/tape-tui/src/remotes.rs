@@ -21,7 +21,7 @@ use crate::app::{App, PhoneView, RemoteFrom};
 use crate::config::Config;
 
 /// The name of the Mac's own Wi-Fi network.
-const NETWORK_NAME: &str = "Tape";
+const NETWORK_NAME: &str = "Tejp";
 
 pub struct Remotes {
     midi: Option<MidiInput>,

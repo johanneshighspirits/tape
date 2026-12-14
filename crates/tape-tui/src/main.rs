@@ -26,7 +26,7 @@ use crate::picker::Outcome;
 use crate::remotes::Remotes;
 
 #[derive(Parser)]
-#[command(name = "tape", version, about = "An 8-track tape recorder for the terminal")]
+#[command(name = "tejp", version, about = "An 8-track tape recorder for the terminal")]
 struct Cli {
     /// Song to open, or create if it does not exist: a name in the songs folder,
     /// or a path (anything with a /). Leave out to choose from a list.
@@ -125,7 +125,7 @@ fn list_devices() -> Result<(), String> {
         let marks = if marks.is_empty() { String::new() } else { format!("  ({})", marks.join(", ")) };
         println!("{:>3}  {:<40} {:>4} {:>4}{marks}", i + 1, d.name, d.inputs, d.outputs);
     }
-    println!("\nUse: tape <song> --input <# or name> --output <# or name>");
+    println!("\nUse: tejp <song> --input <# or name> --output <# or name>");
     Ok(())
 }
 
@@ -197,6 +197,11 @@ fn run() -> Result<(), String> {
         return list_devices();
     }
 
+    // Tape is now Tejp: its settings and songs move to the new names once.
+    let moved = config::migrate_from_tape();
+    for m in &moved {
+        println!("Tape is now Tejp. Moved {m}");
+    }
     // Device choices are remembered between runs; flags override and are saved.
     let mut cfg = Config::load();
     if let Some(url) = &cli.share_server {
@@ -228,11 +233,14 @@ fn run() -> Result<(), String> {
     let mut remotes = Remotes::start(cfg.prefs.midi_remote);
 
     let mut terminal = ratatui::init();
-    let result = session(&mut terminal, &mut cfg, &mut remotes, cli.song.as_deref(), cli.rate, cli.dev_reload);
+    let what: Vec<&str> = moved.iter().filter_map(|m| m.split(':').next()).collect();
+    let notice =
+        (!what.is_empty()).then(|| format!("Tape is now Tejp: moved its {} to the new names", what.join(" and ")));
+    let result = session(&mut terminal, &mut cfg, &mut remotes, cli.song.as_deref(), cli.rate, cli.dev_reload, notice);
     ratatui::restore();
     match result {
         Ok(true) => {
-            println!("tape: rebuilt, restarting…");
+            println!("tejp: rebuilt, restarting…");
             std::process::exit(RELOAD_EXIT_CODE);
         }
         Ok(false) => Ok(()),
@@ -249,6 +257,7 @@ fn session(
     song: Option<&Path>,
     rate: u32,
     dev_reload: bool,
+    notice: Option<String>,
 ) -> Result<bool, String> {
     let mut reload = if dev_reload { ReloadWatch::new() } else { None };
     let mut check = || reload.as_mut().is_some_and(|r| r.rebuilt());
@@ -270,7 +279,8 @@ fn session(
     let mut next = song.map(|s| resolve_song(s, &songs_dir));
     let use_picker = next.is_none();
     let mut last: Option<PathBuf> = None;
-    let mut message = None;
+    // Shown in the song picker: what moved when Tape became Tejp.
+    let mut message = notice;
     loop {
         let dir = match next.take() {
             Some(dir) => dir,
@@ -466,7 +476,7 @@ fn shared(r: share::ShareRecord, unchanged: bool) -> app::ShareView {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("tape: {e}");
+        eprintln!("tejp: {e}");
         std::process::exit(1);
     }
 }

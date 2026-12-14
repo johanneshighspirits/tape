@@ -196,7 +196,7 @@ fn respond(request: &str, st: &State) -> (&'static str, &'static str, String) {
     match (method, path) {
         ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
         (_, "/state" | "/cmd") if !same(param("k"), &st.token) => {
-            ("403 Forbidden", TEXT, "Scan the QR code in Tape again (w).".into())
+            ("403 Forbidden", TEXT, "Scan the QR code in Tejp again (w).".into())
         }
         ("GET", "/state") => {
             *lock(&st.seen) = Some(Instant::now());

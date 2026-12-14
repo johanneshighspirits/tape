@@ -1,27 +1,27 @@
-# Tape share
+# Tejp share
 
-Password-protected listening links for songs mixed in Tape. In a song, `e s`
+Password-protected listening links for songs mixed in Tejp. In a song, `e s`
 mixes L–R to an MP3, uploads it here and shows a link to send to the band,
-behind a password you choose in Tape (keep one per band, so they only
+behind a password you choose in Tejp (keep one per band, so they only
 remember one). The page plays the mix on any phone or computer, lock-screen
 controls included. Sharing the song again puts the new mix behind the same
 link.
 
 Every song shared with the same password makes up a band, with a band page
-(`/b/<id>`, shown in Tape) that lists all its songs, newest first. Send the
+(`/b/<id>`, shown in Tejp) that lists all its songs, newest first. Send the
 band page once: after its password it opens every song, new ones included,
 without asking again. A song's player links back to it ("all songs"), and a
 song's password opens it too.
 
-Each Tape user runs their own copy: a free Vercel project plus a private
+Each Tejp user runs their own copy: a free Vercel project plus a private
 storage bucket of their choice.
 
 ## How songs are protected
 
 - The bucket is private. Nothing in it has a public address.
 - Each song has a random 128-bit ID, so its link can't be guessed, and a
-  password: the one chosen in Tape (6 characters or more; case, spaces and
-  dashes don't matter), or 12 random characters if Tape sends none. Only a
+  password: the one chosen in Tejp (6 characters or more; case, spaces and
+  dashes don't matter), or 12 random characters if Tejp sends none. Only a
   scrypt hash of it is stored.
 - A correct password sets a signed, HttpOnly cookie that only that song's API
   sees, for 30 days ("forget password" on the page clears it). Giving a song
@@ -34,7 +34,7 @@ storage bucket of their choice.
   password" on a song's page also forgets band passes.
 - The MP3 is only handed out after that check, as a signed bucket link that
   expires after 6 hours. Uploads use signed links that expire after 15
-  minutes and take only an MP3 of the size Tape announced; only Tape has the
+  minutes and take only an MP3 of the size Tejp announced; only Tejp has the
   upload key.
 - The song's name is not secret: the page shows it in its title, heading
   and link preview before the password, so tabs and chats show which song
@@ -50,7 +50,7 @@ Little or nothing, and the server keeps it that way:
 
 - **Storage is capped.** One mix may be at most `TAPE_MAX_MIX_MB` (100 MB,
   about 40 minutes at 320 kbps) and all songs together at most
-  `TAPE_MAX_STORAGE_GB` (9 GB, under R2's free 10 GB). Past that Tape is told
+  `TAPE_MAX_STORAGE_GB` (9 GB, under R2's free 10 GB). Past that Tejp is told
   the server is full; nothing more is stored. Sharing a song again replaces
   its mix, so it takes no more room.
 - **Listening is free on R2**: no charge for data going out. The phone
@@ -95,11 +95,11 @@ Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
    - `TAPE_COOKIE_SECRET`: `openssl rand -hex 32`
    - `S3_ENDPOINT`, `S3_REGION` (`auto` for R2), `S3_BUCKET`,
      `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
-4. **Deploy**, then connect Tape on the studio Mac:
+4. **Deploy**, then connect Tejp on the studio Mac:
    ```bash
-   tape --share-server https://<your-project>.vercel.app
+   tejp --share-server https://<your-project>.vercel.app
    ```
-   It asks for the upload key (`TAPE_UPLOAD_KEY`). `tape --share-server off`
+   It asks for the upload key (`TAPE_UPLOAD_KEY`). `tejp --share-server off`
    forgets it.
 5. **Firewall**: Vercel → Firewall → add a rate limit rule for
    `/api/songs/*/unlock` and `/s/*`, for example 20 requests a minute per IP (see
@@ -119,8 +119,8 @@ npm run dev         # http://localhost:3000, songs in .dev-storage/
 ```
 
 `npm run dev` builds the player script and runs the same handlers and pages
-without Vercel or a bucket, printing a development upload key. Point Tape at
-it with `tape --share-server http://localhost:3000`.
+without Vercel or a bucket, printing a development upload key. Point Tejp at
+it with `tejp --share-server http://localhost:3000`.
 
 On Vercel, `npm run build` (set in `vercel.json`) compiles the player script
 to `public/player.js`, and Vercel compiles the functions in `api/` itself.

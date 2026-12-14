@@ -427,7 +427,7 @@ pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<Audio
     let uid = format!("tape.aggregate.{}", std::process::id());
     let desc: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
         (key("uid"), CFString::new(&uid).as_CFType()),
-        (key("name"), CFString::new("Tape").as_CFType()),
+        (key("name"), CFString::new("Tejp").as_CFType()),
         (key("private"), CFNumber::from(1).as_CFType()),
         (key("stacked"), CFNumber::from(0).as_CFType()),
         (key("master"), CFString::new(&output.uid).as_CFType()),

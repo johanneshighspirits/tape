@@ -1,6 +1,9 @@
 //! Per-machine settings: the songs folder, which devices to use and the
 //! preferences from the settings page. Stored in
-//! ~/Library/Application Support/Tape/config.json.
+//! ~/Library/Application Support/Tejp/config.json.
+//!
+//! Tejp was called Tape until 0.7: `migrate_from_tape` moves its settings,
+//! and its songs from the default folder, to the new names once.
 
 use std::path::PathBuf;
 
@@ -18,7 +21,7 @@ pub struct Config {
     pub prefs: crate::prefs::Prefs,
     /// The phone remote's secret, made the first time it starts.
     pub remote_token: Option<String>,
-    /// Where songs are shared as listening links (`tape --share-server`).
+    /// Where songs are shared as listening links (`tejp --share-server`).
     pub share: Option<crate::share::ShareServer>,
 }
 
@@ -37,8 +40,41 @@ impl Default for Config {
     }
 }
 
+const APP_DIR: &str = "Library/Application Support/Tejp";
+const SONGS_DIR: &str = "Music/Tejp";
+/// Where they were while the app was called Tape.
+const OLD_APP_DIR: &str = "Library/Application Support/Tape";
+const OLD_SONGS_DIR: &str = "Music/Tape";
+
 fn path() -> Option<PathBuf> {
-    Some(home()?.join("Library/Application Support/Tape/config.json"))
+    Some(home()?.join(APP_DIR).join("config.json"))
+}
+
+/// Tape became Tejp: moves the settings folder, then the songs folder if it
+/// is the old default, to the new names, unless something is there already.
+/// Folders are renamed in place (same disk), so nothing is copied. Returns
+/// what moved, to tell the user.
+pub fn migrate_from_tape() -> Vec<String> {
+    let mut moved = Vec::new();
+    let Some(home) = home() else { return moved };
+    let (old_app, new_app) = (home.join(OLD_APP_DIR), home.join(APP_DIR));
+    if old_app.is_dir() && !new_app.exists() && std::fs::rename(&old_app, &new_app).is_ok() {
+        moved.push(format!("settings: {} → {}", tilde(&old_app), tilde(&new_app)));
+    }
+    let (old_songs, new_songs) = (home.join(OLD_SONGS_DIR), home.join(SONGS_DIR));
+    let mut cfg = Config::load();
+    let chosen_old = match &cfg.songs_dir {
+        Some(dir) => expand_tilde(&dir.to_string_lossy()) == old_songs,
+        None => true,
+    };
+    if chosen_old && old_songs.is_dir() && !new_songs.exists() && std::fs::rename(&old_songs, &new_songs).is_ok() {
+        moved.push(format!("songs: {} → {}", tilde(&old_songs), tilde(&new_songs)));
+        if cfg.songs_dir.is_some() {
+            cfg.songs_dir = Some(new_songs);
+            cfg.save();
+        }
+    }
+    moved
 }
 
 impl Config {
@@ -70,7 +106,7 @@ impl Config {
 
 /// The folder suggested on first run.
 pub fn default_songs_dir() -> PathBuf {
-    home().map(|h| h.join("Music/Tape")).unwrap_or_else(|| PathBuf::from("Tape"))
+    home().map(|h| h.join(SONGS_DIR)).unwrap_or_else(|| PathBuf::from("Tejp"))
 }
 
 fn home() -> Option<PathBuf> {

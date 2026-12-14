@@ -27,7 +27,7 @@ const audio = $<HTMLAudioElement>("audio");
 const password = $<HTMLInputElement>("password");
 /** Where a finger on the timeline points (seconds), while it is down. */
 let dragging: number | null = null;
-/** Stopped (not just paused): stop again goes back to the start, as on Tape. */
+/** Stopped (not just paused): stop again goes back to the start, as on Tejp. */
 let stopped = true;
 
 function show(view: View): void {
@@ -67,14 +67,14 @@ async function load(): Promise<void> {
   if (!res.ok) return note("This song is not here (any more).");
   const song = (await res.json()) as SongInfo;
   if (!song.ready) return note("The mix is still on its way. Try again in a minute.");
-  document.title = `${song.title} · Tape`;
+  document.title = `${song.title} · Tejp`;
   $("title").textContent = song.title;
   const all = $<HTMLAnchorElement>("all");
   all.hidden = !song.band;
   if (song.band) all.href = `/b/${song.band}`;
   audio.src = `${api("audio")}?v=${song.version}`;
   if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: "Tape" });
+    navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: "Tejp" });
   }
   show("player");
 }

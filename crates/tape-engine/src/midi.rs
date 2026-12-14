@@ -217,13 +217,13 @@ impl MidiInput {
 fn run(st: Arc<State>) {
     let fail = |msg: String| *st.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
     let refcon = Arc::as_ptr(&st) as *mut c_void;
-    let name = CFString::new("Tape");
+    let name = CFString::new("Tejp");
     let mut client = 0;
     let status = unsafe { MIDIClientCreate(name.as_concrete_TypeRef(), Some(notify_proc), refcon, &mut client) };
     if status != 0 {
         return fail(format!("MIDI is not available (error {status})"));
     }
-    let port_name = CFString::new("Tape remote");
+    let port_name = CFString::new("Tejp remote");
     let mut port = 0;
     let status = unsafe { MIDIInputPortCreate(client, port_name.as_concrete_TypeRef(), read_proc, refcon, &mut port) };
     if status != 0 {

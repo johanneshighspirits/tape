@@ -52,7 +52,7 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 
 fn title_line(right: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(" TAPE ", lit(highlight())),
+        Span::styled(" TEJP ", lit(highlight())),
         Span::raw("  "),
         Span::styled(right.to_string(), Style::new().fg(accent())),
     ])
@@ -122,7 +122,7 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
     let lines = vec![
         title_line("first start"),
         Line::raw(""),
-        Line::styled(" Welcome to Tape.", Style::new().add_modifier(Modifier::BOLD)),
+        Line::styled(" Welcome to Tejp.", Style::new().add_modifier(Modifier::BOLD)),
         Line::raw(""),
         Line::raw(" Where should your songs be kept? Each song is a folder in here,"),
         Line::raw(" with every take as a plain WAV file."),
@@ -360,7 +360,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
             let text = match method {
                 PurgeMethod::Trash => format!(" Move {what} from {} to the Trash?", song.name),
                 PurgeMethod::Delete => {
-                    format!(" Delete {what} from {} for good? This drive has no Trash Tape can use.", song.name)
+                    format!(" Delete {what} from {} for good? This drive has no Trash Tejp can use.", song.name)
                 }
             };
             Line::from(vec![

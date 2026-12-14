@@ -306,7 +306,7 @@ impl Mp3Writer {
         b.set_quality(Quality::Best).map_err(|e| fail(&e.to_string()))?;
         b.set_to_write_vbr_tag(false).map_err(|e| fail(&e.to_string()))?;
         let tag =
-            Id3Tag { title: title.as_bytes(), artist: &[], album: &[], album_art: &[], year: &[], comment: b"Tape" };
+            Id3Tag { title: title.as_bytes(), artist: &[], album: &[], album_art: &[], year: &[], comment: b"Tejp" };
         b.set_id3_tag(tag).map_err(|e| fail(&format!("{e:?}")))?;
         let encoder = b.build().map_err(|e| fail(&e.to_string()))?;
         let file = File::create(path).map_err(|e| e.to_string())?;

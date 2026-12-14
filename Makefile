@@ -1,17 +1,20 @@
-# Build Tape for distribution: one universal binary (Intel + Apple Silicon),
+# Build Tejp for distribution: one universal binary (Intel + Apple Silicon),
 # ad-hoc signed, in dist/ with install notes.
 #
-#   make            build dist/tape and dist/INSTALL.txt
-#   make package    also pack dist/tape-macos.tar.gz (+ .sha256) for download
+#   make            build dist/tejp and dist/INSTALL.txt
+#   make package    also pack dist/tejp-macos.tar.gz (+ .sha256) for download
 #   make release    publish that as a GitHub release, tagged v<version> from
 #                   Cargo.toml (needs gh, a clean tree and main pushed)
-#   make install    copy it to $(PREFIX)/bin on this Mac
+#   make install    copy it to $(PREFIX)/bin on this Mac (and remove the old
+#                   `tape`, from before the app was renamed)
 #   make clean      remove dist/
 #
 # Needs Xcode (or the command line tools) and both Rust targets:
 #   rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
-BIN    := tape
+BIN    := tejp
+# The name before Tejp (0.7): make install removes it.
+OLD_BIN := tape
 DIST   := dist
 PREFIX ?= /usr/local
 INTEL  := x86_64-apple-darwin
@@ -26,8 +29,8 @@ ARM_MIN   := 11.0
 
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 TAG     := v$(VERSION)
-# Unversioned, so .../releases/latest/download/tape-macos.tar.gz always works.
-ARCHIVE := tape-macos.tar.gz
+# Unversioned, so .../releases/latest/download/tejp-macos.tar.gz always works.
+ARCHIVE := tejp-macos.tar.gz
 
 .PHONY: all intel arm package release install clean
 
@@ -70,7 +73,7 @@ release:
 	@! git ls-remote --exit-code --tags origin $(TAG) >/dev/null || { echo "error: $(TAG) exists: raise the version in Cargo.toml"; exit 1; }
 	$(MAKE) package
 	gh release create $(TAG) $(DIST)/$(ARCHIVE) $(DIST)/$(ARCHIVE).sha256 \
-		--target "$$(git rev-parse HEAD)" --title "Tape $(TAG)" --notes-file scripts/release-notes.md
+		--target "$$(git rev-parse HEAD)" --title "Tejp $(TAG)" --notes-file scripts/release-notes.md
 	git fetch -q --tags origin
 
 install: $(DIST)/$(BIN)
@@ -78,6 +81,7 @@ install: $(DIST)/$(BIN)
 	install -m 755 $(DIST)/$(BIN) $(PREFIX)/bin/$(BIN)
 	-@xattr -d com.apple.quarantine $(PREFIX)/bin/$(BIN) 2>/dev/null
 	@echo "Installed $(PREFIX)/bin/$(BIN)"
+	@if [ -f $(PREFIX)/bin/$(OLD_BIN) ]; then rm -f $(PREFIX)/bin/$(OLD_BIN) && echo "Removed $(PREFIX)/bin/$(OLD_BIN) (now $(BIN))"; fi
 
 clean:
 	rm -rf $(DIST)

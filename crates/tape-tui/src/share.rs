@@ -166,7 +166,7 @@ fn refused(status: u16, text: &str, what: &str) -> String {
     let reason =
         serde_json::from_str::<serde_json::Value>(text).ok().and_then(|v| v.get("error")?.as_str().map(String::from));
     match (status, reason) {
-        (401, _) => "the share server refused the upload key: set it again with tape --share-server".into(),
+        (401, _) => "the share server refused the upload key: set it again with tejp --share-server".into(),
         (400 | 409 | 413 | 507, Some(reason)) => reason,
         _ => format!("{what} failed (HTTP {status})"),
     }

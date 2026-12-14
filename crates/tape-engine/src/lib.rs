@@ -140,7 +140,7 @@ fn resolve(devices: &[DeviceInfo], choice: &DeviceChoice, input: bool) -> Result
     match found {
         Some(d) if usable(&d) => Ok(d),
         Some(d) => Err(format!("\"{}\" has no {kind} channels", d.name)),
-        None => Err(format!("no {kind} device matches {choice:?} (run `tape --list-devices`)")),
+        None => Err(format!("no {kind} device matches {choice:?} (run `tejp --list-devices`)")),
     }
 }
 

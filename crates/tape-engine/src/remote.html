@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="color-scheme" content="dark light">
-<title>Tape remote</title>
+<title>Tejp remote</title>
 <style>
   :root { --bg: #111; --fg: #eee; --dim: #777; --key: #222; --line: #444; --play: #3c3; --rec: #e33; --wind: #db3; }
   @media (prefers-color-scheme: light) {
@@ -41,7 +41,7 @@
 </style>
 </head>
 <body>
-<header><span id="song">TAPE</span><span>remote</span></header>
+<header><span id="song">TEJP</span><span>remote</span></header>
 <div id="counter">--:--:---</div>
 <div id="state"></div>
 <div class="row r3">
@@ -68,7 +68,7 @@
   <button id="ff" class="big" data-c="ff">▶▶</button>
 </div>
 </div>
-<div id="off">Not connected to Tape.<br>Is Tape running, with the phone remote on (w, then s)?<br>Same Wi-Fi as the Mac?</div>
+<div id="off">Not connected to Tejp.<br>Is Tejp running, with the phone remote on (w, then s)?<br>Same Wi-Fi as the Mac?</div>
 <script>
   const key = new URLSearchParams(location.search).get("k") || "";
   const $ = (id) => document.getElementById(id);
@@ -93,10 +93,10 @@
   async function poll() {
     try {
       const r = await fetch("/state?k=" + key, { cache: "no-store" });
-      if (r.status === 403) { $("off").textContent = "This code is out of date: scan the QR code in Tape again."; throw 0; }
+      if (r.status === 403) { $("off").textContent = "This code is out of date: scan the QR code in Tejp again."; throw 0; }
       last = await r.json(); at = performance.now(); misses = 0;
       document.body.classList.remove("offline");
-      $("song").textContent = last.song || "TAPE";
+      $("song").textContent = last.song || "TEJP";
       $("state").textContent = (last.state || "").toUpperCase();
       $("play").classList.toggle("lit", last.state === "playing" || last.state === "recording");
       $("rec").classList.toggle("lit", last.state === "recording");

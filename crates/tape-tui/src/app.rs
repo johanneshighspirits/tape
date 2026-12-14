@@ -501,7 +501,7 @@ impl App {
                     KeyCode::Char('m') => ExportKind::MixAndMp3,
                     KeyCode::Char('t') => ExportKind::Tracks,
                     KeyCode::Char('s') if !self.share_server => {
-                        self.info("Set up sharing first: run tape --share-server <your server's address>");
+                        self.info("Set up sharing first: run tejp --share-server <your server's address>");
                         return cmds;
                     }
                     KeyCode::Char('s') => {

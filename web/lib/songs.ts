@@ -142,7 +142,7 @@ function header(req: Req, name: string): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
 
-function isTape(req: Req, env: Env): boolean {
+function isTejp(req: Req, env: Env): boolean {
   const auth = header(req, "authorization") ?? "";
   const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   return key !== "" && sameSecret(key, config(env).uploadKey);
@@ -215,7 +215,7 @@ function body(req: Req): Record<string, unknown> {
 /** POST /api/upload: start a song, or a new mix for one (same link). */
 export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "POST") return fail(405, "POST only");
-  if (!isTape(req, ctx.env)) return fail(401, "wrong upload key");
+  if (!isTejp(req, ctx.env)) return fail(401, "wrong upload key");
   const { title, size, id: wanted, password: chosen } = body(req);
   const name =
     String(title ?? "")
@@ -297,7 +297,7 @@ async function joinBand(ctx: Ctx, id: string, meta: Meta, password: string): Pro
 /** POST /api/songs/:id/ready: the upload is done. */
 export async function ready(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "POST") return fail(405, "POST only");
-  if (!isTape(req, ctx.env)) return fail(401, "wrong upload key");
+  if (!isTejp(req, ctx.env)) return fail(401, "wrong upload key");
   if (!validId(req.id)) return fail(404, "no such song");
   const id = req.id;
   const meta = await ctx.storage.getJson<Meta>(metaKey(id));
@@ -461,9 +461,9 @@ export async function page(req: Req, ctx: Ctx, template: string): Promise<Result
   const meta = validId(req.id) ? await ctx.storage.getJson<Meta>(metaKey(req.id)) : null;
   if (!meta?.title) return { status: 200, html: template };
   const name = escapeHtml(meta.title);
-  const head = `<title>${name} · Tape</title>\n    <meta property="og:title" content="${name}" />`;
+  const head = `<title>${name} · Tejp</title>\n    <meta property="og:title" content="${name}" />`;
   const html = template
-    .replace("<title>Tape</title>", head)
+    .replace("<title>Tejp</title>", head)
     .replace('<h1 id="title"></h1>', `<h1 id="title">${name}</h1>`);
   return { status: 200, html };
 }

@@ -1,4 +1,4 @@
-# Tape — 8-track portastudio for macOS
+# Tejp — 8-track portastudio for macOS
 
 A minimal multitrack tape recorder. You listen to the music instead of looking at it:
 no waveforms, no timeline, just a tape counter and the transport.
@@ -28,7 +28,7 @@ Status: draft. Open decisions are listed at the end.
 - **Settings page (`,`).** ↑ ↓ choose a row, ← → change it, Esc closes; other
   keys keep working, so you can play while changing the tape. Preferences are
   for all songs and saved in the config (`~/Library/Application
-  Support/Tape/config.json`): highlight color and counter color (one of the
+  Support/Tejp/config.json`): highlight color and counter color (one of the
   theme's ANSI colors or its text color), wind sound and scrub sound volume
   (off, −30 to 0 dB, default −10), scrub speed (1× to 6×, default 2×). Song
   settings are saved in the song: tape saturation and monitor mode.
@@ -70,13 +70,13 @@ Status: draft. Open decisions are listed at the end.
   the others play back. Takes recorded in one go form a **pass**; undo removes
   the whole pass. `A` disarms every track.
 - **Input routing:** choose which interface input feeds each track.
-- **Level check** (`g`): play for 5 seconds as hard as in a real take. Tape keeps
+- **Level check** (`g`): play for 5 seconds as hard as in a real take. Tejp keeps
   the loudest peak of each armed input and aims for peaks around −10 dBFS (good
   between −16 and −6). When macOS exposes the input's gain (the built-in mic,
-  some interfaces), Tape sets it. Otherwise, or past the end of the gain range,
+  some interfaces), Tejp sets it. Otherwise, or past the end of the gain range,
   it says what to turn: "Decrease input 1 gain by 4.5 dB to avoid clipping".
   A clipped input has an unknown true level, so the advice is to lower it at
-  least 6 dB and check again. Tape never scales recorded audio to fix the gain:
+  least 6 dB and check again. Tejp never scales recorded audio to fix the gain:
   once the converter clips, no digital gain can repair it.
 - **Monitoring modes** (from tape machines' input/sync/repro):
   - *Auto:* the armed track monitors its input while recording or stopped, and
@@ -148,7 +148,7 @@ Status: draft. Open decisions are listed at the end.
   just jump. Playing plays on after it. Stop halts it where it is, a wind key
   turns it into a normal wind, and the stop key during a locate steps on to the
   next return (play start, then L).
-- **MIDI remote (MMC).** Tape listens for MIDI Machine Control on every MIDI
+- **MIDI remote (MMC).** Tejp listens for MIDI Machine Control on every MIDI
   input (an interface's MIDI in, USB controllers, network MIDI), with no setup,
   and picks up devices plugged in later. Each command works like its key: stop
   (stepping back through its returns like `.`), play, deferred play, pause
@@ -160,7 +160,7 @@ Status: draft. Open decisions are listed at the end.
   `cargo run -p tape-engine --example mmc -- play` sends MMC without hardware.
 - **Phone remote.** `w` opens its panel; `s` there turns it on and shows a QR
   code (opening the panel alone starts nothing); the phone's camera opens
-  a page served by Tape itself (no app, no internet) with the counter, play,
+  a page served by Tejp itself (no app, no internet) with the counter, play,
   stop, wind, RTZ, L, R, locate points 1–4, and record / punch out when remote
   record is allowed. The page polls the status a few times a second and runs
   the counter smoothly in between (and asks only every 2 s while the phone's
@@ -169,7 +169,7 @@ Status: draft. Open decisions are listed at the end.
   It sleeps until a phone connects and the status is only prepared while one is. Every request but the page needs a secret that is in the QR code; it
   is kept in the config, so a saved page keeps working while the address stays.
   Phone and Mac must share a network. Without Wi-Fi, `n` in the panel makes the
-  Mac's own open Wi-Fi network “Tape” (computer-to-computer, self-assigned
+  Mac's own open Wi-Fi network “Tejp” (computer-to-computer, self-assigned
   169.254 addresses): macOS 10.15 and earlier only; on newer macOS the panel
   says so and suggests letting the Mac join the phone's hotspot. `n` also turns
   the remote on. Stopping it (`n` or `s` again, or quitting) lets the Mac rejoin
@@ -208,7 +208,7 @@ Status: draft. Open decisions are listed at the end.
   (tape processing included, no WAV), uploaded to the user's own share server
   (`web/`, a Vercel app) on a thread of its own. The panel shows progress,
   then the link (also as a QR code, and copied) and the song's password.
-- Before mixing, Tape asks for the password: the song's own when it has been
+- Before mixing, Tejp asks for the password: the song's own when it has been
   shared, else the last one used (kept in the config), so a band can have one
   password for all its songs. At least 6 characters; case, spaces and dashes
   don't matter. A new password signs out devices that knew the old one.
@@ -231,34 +231,39 @@ Status: draft. Open decisions are listed at the end.
 - The server keeps only the password's hash; a
   correct password earns a signed cookie for that song only; the MP3 lives in
   a private S3-compatible bucket and is handed out as a link that expires.
-  Tape uploads straight to the bucket with a signed link, so size limits of
+  Tejp uploads straight to the bucket with a signed link, so size limits of
   serverless functions don't apply; the link takes only an MP3 of the size
-  Tape announced.
+  Tejp announced.
 - Cost limits on the server: 100 MB a mix and 9 GB in all (R2's free tier),
   both adjustable; requests without a valid pass are refused before storage
-  is read. Tape shows the server's reason when it refuses (too large, full,
+  is read. Tejp shows the server's reason when it refuses (too large, full,
   password too short).
 - The config file, which holds the upload key, is readable by its user only.
 - The song remembers its link in `share.json`: sharing again puts the new mix
   behind the same link. A song the server no longer has gets a
   new link.
-- `tape --share-server URL` sets the server and asks for its upload key
+- `tejp --share-server URL` sets the server and asks for its upload key
   (hidden); `off` forgets it. HTTPS uses rustls with its own root
   certificates, so old macOS with an outdated certificate store works too.
-- Tape doesn't quit while an upload is running.
+- Tejp doesn't quit while an upload is running.
 
 ### Projects
 - One folder per song: track audio files plus a small JSON session file
   (sample rate, mixer state, locate points, take history).
-- Songs live in a **songs folder** (default `~/Music/Tape`). The first time Tape
+- Songs live in a **songs folder** (default `~/Music/Tejp`). The first time Tejp
   starts it asks where that folder should be: Enter accepts the default, or type
   another path. Change it later with `--songs-dir`.
-- `tape` with no argument opens the **song picker**: every song in the songs
+- Tejp was called Tape until 0.7. On start it renames Tape's settings folder
+  (`~/Library/Application Support/Tape`) and, if it was the songs folder,
+  `~/Music/Tape` to the new names, unless something is there already, and
+  says so in the song picker. The share server's settings (`TAPE_*`) and
+  cookie names keep their names, so nothing on the server changes.
+- `tejp` with no argument opens the **song picker**: every song in the songs
   folder, most recently changed first, with its length, when it changed, its size
   on disk (the whole folder, takes and exports included) and how much of that is
   unused takes. A total line sums all songs. Keys: ↑↓ choose, Enter open, `n` new
   song, `p` purge, `r` refresh, `q` quit. Leaving a song with `q` returns to the
-  picker; Ctrl-C leaves Tape.
+  picker; Ctrl-C leaves Tejp.
 - `tape <name>` opens or creates a song in the songs folder; anything with a `/`
   is a path to a song folder anywhere.
 - **No take is deleted while you work.** Undo and recording over a take keep the

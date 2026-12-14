@@ -1,15 +1,15 @@
-Tape: installing
+Tejp: installing
 ================
 
-Tape is one file, `tape`, that runs in Terminal. It works on Apple Silicon
+Tejp is one file, `tape`, that runs in Terminal. It works on Apple Silicon
 Macs and on Intel Macs from 2008 on with OS X 10.10 Yosemite or later.
 
 1. Copy it into place (the first line makes the folder if it isn't there,
    as on a fresh Yosemite):
 
        sudo mkdir -p /usr/local/bin
-       sudo cp tape /usr/local/bin/
-       sudo chmod +x /usr/local/bin/tape
+       sudo cp tejp /usr/local/bin/
+       sudo chmod +x /usr/local/bin/tejp
 
    The last line matters after a USB stick: sticks formatted FAT or exFAT
    can drop the flag that lets a file run ("Permission denied").
@@ -18,17 +18,20 @@ Macs and on Intel Macs from 2008 on with OS X 10.10 Yosemite or later.
 2. If macOS refuses to open it ("can't be opened", "damaged"), clear the
    download flag. Files copied from a USB stick usually don't have it:
 
-       xattr -d com.apple.quarantine /usr/local/bin/tape
+       xattr -d com.apple.quarantine /usr/local/bin/tejp
 
 3. Run it:
 
-       tape
+       tejp
 
    On macOS 10.14 Mojave and later, the first start asks to let Terminal
-   use the microphone. Allow it, or Tape records silence. (System
+   use the microphone. Allow it, or Tejp records silence. (System
    Preferences > Security & Privacy > Privacy > Microphone, if you said
    no.) Older systems, Yosemite included, don't ask: recording just works.
 
-The first start asks where to keep your songs (~/Music/Tape by default).
+The first start asks where to keep your songs (~/Music/Tejp by default).
+Tejp used to be called Tape: its first start moves Tape's settings, and
+songs in ~/Music/Tape, to the new names. Remove the old command with
+`sudo rm /usr/local/bin/tape`.
 Songs are folders: to bring songs from another Mac, copy their folders
 into that one.

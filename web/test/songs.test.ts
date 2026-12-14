@@ -112,7 +112,7 @@ test("a pass opens one song until it expires", () => {
   assert.equal(readPass("secret", "song-a", `9999999.${f}.${sig}`, 1000), null, "longer expiry");
 });
 
-test("only Tape, with the upload key, can upload", async () => {
+test("only Tejp, with the upload key, can upload", async () => {
   const { ctx } = setup();
   assert.equal((await upload({ method: "POST", headers: {}, body: { title: "x", size: 3 } }, ctx)).status, 401);
   const wrong = { authorization: `Bearer ${"x".repeat(32)}` };
@@ -198,7 +198,7 @@ test("a password of your own, kept for every mix, and changing it locks old devi
 
   const first = await say({ title: "Song", password: "Garage Band 74" });
   assert.equal(first.status, 200);
-  assert.equal(first.json.password, undefined, "Tape knows it already");
+  assert.equal(first.json.password, undefined, "Tejp knows it already");
   const { id } = first.json;
   ctx.storage.objects.set(`songs/${id}/audio.mp3`, "mix");
   await ready({ method: "POST", headers: tape, id }, ctx);
@@ -270,12 +270,12 @@ test("strangers never reach storage or the password hashing", async () => {
 test("the player page is named after its song, before the password", async () => {
   const { ctx } = setup();
   counting(ctx.storage);
-  const template = '<title>Tape</title><h1 id="title"></h1>';
+  const template = '<title>Tejp</title><h1 id="title"></h1>';
   const body = { title: 'Blue <Song> & "Co"', size: 3 };
   const { id } = (await upload({ method: "POST", headers: tape, body }, ctx)).json;
   const named = await page({ method: "GET", headers: {}, id }, ctx, template);
   assert.equal(named.status, 200);
-  assert.match(named.html, /<title>Blue &lt;Song&gt; &amp; &quot;Co&quot; · Tape<\/title>/);
+  assert.match(named.html, /<title>Blue &lt;Song&gt; &amp; &quot;Co&quot; · Tejp<\/title>/);
   assert.match(named.html, /<meta property="og:title" content="Blue &lt;Song&gt; &amp; &quot;Co&quot;" \/>/);
   assert.match(named.html, /<h1 id="title">Blue &lt;Song&gt;/);
   const unknown = await page({ method: "GET", headers: {}, id: "Z".repeat(22) }, ctx, template);

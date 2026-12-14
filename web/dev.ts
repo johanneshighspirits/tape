@@ -152,7 +152,7 @@ createServer(async (req, res) => {
     send(res, { status: 500, json: { error: "server error" } });
   }
 }).listen(port, () => {
-  console.log(`Tape share (development) on ${env.PUBLIC_URL}`);
+  console.log(`Tejp share (development) on ${env.PUBLIC_URL}`);
   console.log(`Songs in ${storage.dir}`);
   if (!process.env.TAPE_UPLOAD_KEY) console.log(`Upload key: ${env.TAPE_UPLOAD_KEY}`);
 });
