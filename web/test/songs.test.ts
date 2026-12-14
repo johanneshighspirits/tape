@@ -279,10 +279,48 @@ test("the player page is named after its song, before the password", async () =>
   assert.match(named.html, /<meta property="og:title" content="Blue &lt;Song&gt; &amp; &quot;Co&quot;" \/>/);
   assert.match(named.html, /<h1 id="title">Blue &lt;Song&gt;/);
   const unknown = await page({ method: "GET", headers: {}, id: "Z".repeat(22) }, ctx, template);
-  assert.equal(unknown.html, template, "unknown songs: the plain page");
+  assert.deepEqual([unknown.status, unknown.html], [200, template], "unknown songs: the plain page, as if locked");
   const reads = ctx.storage.reads;
-  await page({ method: "GET", headers: {}, id: "../x" }, ctx, template);
+  const broken = await page({ method: "GET", headers: {}, id: "../x" }, ctx, template);
+  assert.deepEqual([broken.status, broken.html], [404, template], "a malformed ID: not found, same page");
   assert.equal(ctx.storage.reads, reads, "a malformed ID reads nothing");
+});
+
+test("a body that won't parse is an empty one, never a server error", async () => {
+  // Vercel parses the body when it is first read, and throws on broken JSON.
+  const req = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    query: { id: "A".repeat(22) },
+    get body(): unknown {
+      throw new SyntaxError("Unexpected token o in JSON");
+    },
+  };
+  let status = 0;
+  let sent = "";
+  const res = {
+    writeHead: (s: number) => (status = s),
+    end: (b?: string) => (sent = b ?? ""),
+  };
+  const errors: unknown[] = [];
+  const quiet = console.error;
+  console.error = (e: unknown) => errors.push(e);
+  try {
+    process.env.TAPE_UPLOAD_KEY = env.TAPE_UPLOAD_KEY;
+    process.env.TAPE_COOKIE_SECRET = env.TAPE_COOKIE_SECRET;
+    // Never touched: both are refused before storage.
+    process.env.LOCAL_STORAGE_DIR = "/nonexistent/tejp-test";
+    await api.vercel(api.unlock)(req as never, res as never);
+    assert.deepEqual([status, JSON.parse(sent)], [401, { error: "wrong password" }]);
+    await api.vercel(api.upload)(req as never, res as never);
+    assert.deepEqual([status, JSON.parse(sent)], [401, { error: "wrong upload key" }]);
+  } finally {
+    console.error = quiet;
+    delete process.env.TAPE_UPLOAD_KEY;
+    delete process.env.TAPE_COOKIE_SECRET;
+    delete process.env.LOCAL_STORAGE_DIR;
+  }
+  assert.deepEqual(errors, [], "nothing logged");
 });
 
 test("missing secrets stop the server instead of running unprotected", async () => {

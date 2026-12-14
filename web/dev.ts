@@ -143,8 +143,9 @@ createServer(async (req, res) => {
     if (!extname(file)) file += ".html";
     const path = resolve(join(root, "public", file));
     if (!path.startsWith(join(root, "public") + "/") || !existsSync(path)) {
-      res.writeHead(404, { "content-type": "text/plain" });
-      return res.end("not found");
+      // As on Vercel: public/404.html for anything that isn't there.
+      res.writeHead(404, { ...vercelHeaders, "content-type": "text/html; charset=utf-8" });
+      return res.end(readFileSync(join(root, "public", "404.html")));
     }
     return sendFile(req, res, path, types[extname(path)] || "application/octet-stream", vercelHeaders);
   } catch (e) {

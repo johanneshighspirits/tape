@@ -458,7 +458,10 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c] ?
  */
 export async function page(req: Req, ctx: Ctx, template: string): Promise<Result> {
   if (req.method !== "GET" && req.method !== "HEAD") return fail(405, "GET only");
-  const meta = validId(req.id) ? await ctx.storage.getJson<Meta>(metaKey(req.id)) : null;
+  // Not an ID at all: no lookup, and a 404 (the page says the link is broken).
+  if (!validId(req.id)) return { status: 404, html: template };
+  const meta = await ctx.storage.getJson<Meta>(metaKey(req.id));
+  // An unknown song looks like a locked one, so IDs can't be tried out.
   if (!meta?.title) return { status: 200, html: template };
   const name = escapeHtml(meta.title);
   const head = `<title>${name} · Tejp</title>\n    <meta property="og:title" content="${name}" />`;
@@ -484,6 +487,20 @@ export function send(res: ServerResponse, result: Result): void {
   res.end(result.json !== undefined ? JSON.stringify(result.json) : result.html);
 }
 
+/**
+ * The request's body as Vercel parses it, or undefined if it won't parse:
+ * Vercel parses on first read and throws on broken JSON, which would
+ * otherwise end as a 500 (and a log line) for anyone sending junk. Handlers
+ * answer an empty body with their usual 400 or 401.
+ */
+function parsedBody(req: VercelRequest): unknown {
+  try {
+    return req.body;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A request as Vercel's Node runtime hands it over: parsed query and body. */
 type VercelRequest = IncomingMessage & { query?: Record<string, string | string[]>; body?: unknown };
 
@@ -496,7 +513,13 @@ export function vercel(handler: (req: Req, ctx: Ctx) => Promise<Result>) {
         const q = req.query?.[name];
         return Array.isArray(q) ? q[0] : q;
       };
-      const request: Req = { method: req.method, headers: req.headers, body: req.body, id: param("id"), action: param("action") };
+      const request: Req = {
+        method: req.method,
+        headers: req.headers,
+        body: parsedBody(req),
+        id: param("id"),
+        action: param("action"),
+      };
       send(res, await handler(request, ctx));
     } catch (e) {
       console.error(e);

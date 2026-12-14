@@ -65,10 +65,12 @@ What is left, and how to keep it at zero:
 - **Vercel**: stay on the **Hobby** plan. It is never billed: past its
   monthly limits the site pauses instead. (On Pro, set a limit under
   Settings → Billing → Spend Management.)
-- **Password tries**: add a rate limit in Vercel → Firewall for
-  `/api/songs/*/unlock` and `/s/*`, for example 20 requests a minute per IP.
-  That stops both password guessing and anyone trying to use up the Hobby
-  limits.
+- **Password tries**: add a rate limit in Vercel's firewall (step 5 below):
+  30 requests a minute per IP to `/api/` and `/s/`. A listener uses about
+  three a song; a script guessing passwords or calling the functions in a
+  loop gets 429s, which Vercel doesn't count as usage. Each try also costs
+  the server a slow password check, so choose passwords longer than the
+  6-character minimum.
 - **R2 requests**: 1 million writes and 10 million reads a month are free;
   a share uses a handful, a play a few reads. Someone with a password
   could fetch the MP3 over and over with a script while the link is valid;
@@ -101,9 +103,17 @@ Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
    ```
    It asks for the upload key (`TAPE_UPLOAD_KEY`). `tejp --share-server off`
    forgets it.
-5. **Firewall**: Vercel → Firewall → add a rate limit rule for
-   `/api/songs/*/unlock` and `/s/*`, for example 20 requests a minute per IP (see
-   [What it can cost](#what-it-can-cost)).
+5. **Firewall** (free on Hobby, which allows one rate limit rule): the
+   project → **Firewall** → **Configure** → **+ New Rule**. Name it, then:
+   - **If** `Request Path` `Starts with` `/api/`, **OR** `Request Path`
+     `Starts with` `/s/`
+   - **Then** `Rate Limit`: `Fixed Window`, `60s`, `30` requests, counted by
+     `IP`, action `Too Many Requests (429)`
+   - **Save Rule** → **Review Changes** → **Publish**. No redeploy needed.
+
+   Static pages (the band page, the player script) aren't counted. The count
+   is per Vercel region, so the real limit can be a little higher. See
+   [What it can cost](#what-it-can-cost).
 6. Optional: `TAPE_MAX_MIX_MB` and `TAPE_MAX_STORAGE_GB` change the storage
    limits (100 MB a mix, 9 GB in all).
 
