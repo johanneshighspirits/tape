@@ -1,3 +1,8 @@
+## What's new in 0.7.0
+
+- **Tape is now Tejp** (Swedish for tape). The command is `tejp`, songs live in `~/Music/Tejp`, and every screen, the phone remote and the listening pages say Tejp. The first start moves Tape's settings, and songs in `~/Music/Tape`, to the new names. Remove the old command with `sudo rm /usr/local/bin/tape` (`make install` does it for you).
+- **The share server moved to a new address.** Point Tejp at yours with `tejp --share-server <address>`. Links shared at an old address stop working: share the song again for a new one.
+
 ## What's new in 0.6.0
 
 - **Share the band page.** The share panel now leads with the band page: its QR code, and it's what gets copied. The password and the song's own link follow (`c` copies the other link). Send the band page once and new songs show up there.
@@ -30,7 +35,7 @@
 - **Your own password.** Tape asks for the password before mixing, filled in with the song's own or the last one used, so a band can have one password for all its songs. Nobody without it can play or download the MP3.
 - **Your own server.** Songs go to a small Vercel app (in `web/` in the repository) with a private S3-compatible bucket you choose, such as Cloudflare R2. Set it up once (see `web/README.md`), then connect Tape with `tape --share-server https://<your-project>.vercel.app`.
 
-An 8-track tape recorder for the terminal, for macOS: one file, `tape`, for
+An 8-track tape recorder for the terminal, for macOS: one file, `tejp`, for
 Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or newer.
 
 ## Install
@@ -38,17 +43,17 @@ Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or newer.
 In Terminal:
 
 ```bash
-curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/tape-macos.tar.gz | tar -xz -C /tmp tape && sudo install -d /usr/local/bin && sudo install -m 755 /tmp/tape /usr/local/bin/tape
+curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/tejp-macos.tar.gz | tar -xz -C /tmp tejp && sudo install -d /usr/local/bin && sudo install -m 755 /tmp/tejp /usr/local/bin/tejp
 ```
 
-Then run `tape`.
+Then run `tejp`.
 
-Downloaded in a browser instead? Unpack `tape-macos.tar.gz` and follow
+Downloaded in a browser instead? Unpack `tejp-macos.tar.gz` and follow
 `INSTALL.txt` inside. The binary is not notarized by Apple, so macOS may
 refuse to open it; clear that once with:
 
 ```bash
-xattr -d com.apple.quarantine /usr/local/bin/tape
+xattr -d com.apple.quarantine /usr/local/bin/tejp
 ```
 
-`tape-macos.tar.gz.sha256` holds the checksum: `shasum -a 256 -c tape-macos.tar.gz.sha256`.
+`tejp-macos.tar.gz.sha256` holds the checksum: `shasum -a 256 -c tejp-macos.tar.gz.sha256`.
