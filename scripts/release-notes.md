@@ -1,3 +1,10 @@
+## What's new in 0.6.0
+
+- **Share the band page.** The share panel now leads with the band page: its QR code, and it's what gets copied. The password and the song's own link follow (`c` copies the other link). Send the band page once and new songs show up there.
+- **No mixing or uploading when nothing changed.** Tape remembers a fingerprint of the shared mix (takes, levels, pans, mutes, solos, tape mode, L–R, title). Sharing an unchanged song shows the links at once, marked "up to date".
+- **One file per song.** Sharing writes `mixdown/share.mp3`, replaced each time, instead of a new numbered mixdown. `e m` still makes numbered mixdowns to keep.
+- **From a song back to the band page.** The listening page links to "all songs", and a song's password opens the band page too (the share server update is already live).
+
 ## What's new in 0.5.0
 
 - **Band pages.** Every song you share with the same password belongs to one band, with a page listing all its songs, newest first. The band types the password once there, and every song plays without asking again, including songs you share later. The share panel shows the band page under the password, and `c` copies it. Songs you shared before join their band the next time you share them (`e s`).
