@@ -1,3 +1,12 @@
+## What's new in 0.8.0
+
+- **Straight into a song.** Tejp opens the song you had open last time. With no songs yet it opens a new "Untitled" with track 1 armed and selected, so `r` records at once; when its first take stops, Tejp asks what the song is called. `q` still opens the song list.
+- **Import stems.** `i` in the song list opens the Mac's file window: pick up to 8 audio files (WAV, AIFF, CAF, MP3, M4A, FLAC) or a folder of stems, and each becomes a track. Track names come from the file names: track numbers, the song name and words like "Stem" or "120bpm" are dropped, long names get studio short forms ("Lead Vocal" becomes LdVox), and "… L" / "… R" files are panned. Stereo files are mixed to mono.
+- **Delete a song.** `d` in the song list moves the song's whole folder, audio included, to the Trash, after asking.
+- **Export choices.** `e e` exports the mix as WAV + MP3, `e w` WAV only, `e m` MP3 only, `e t` stems for a DAW (now in the song's `stems/` folder) and `e s` shares it.
+- **Locating.** The locate points sit in the counter box, with L, R and the length in its top border, and the marker the counter last passed is lit. `l l` / `l r` go to L / R, and `L l` / `L r` set them.
+- The pan handle of the selected track is drawn in the selection color, and the counter has more room around it.
+
 ## What's new in 0.7.0
 
 - **Tape is now Tejp** (Swedish for tape). The command is `tejp`, songs live in `~/Music/Tejp`, and every screen, the phone remote and the listening pages say Tejp. The first start moves Tape's settings, and songs in `~/Music/Tape`, to the new names. Remove the old command with `sudo rm /usr/local/bin/tape` (`make install` does it for you).
