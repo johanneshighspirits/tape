@@ -23,6 +23,8 @@ pub struct Config {
     pub remote_token: Option<String>,
     /// Where songs are shared as listening links (`tejp --share-server`).
     pub share: Option<crate::share::ShareServer>,
+    /// The song opened last: opened again at start.
+    pub last_song: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -36,6 +38,7 @@ impl Default for Config {
             prefs: Default::default(),
             remote_token: None,
             share: None,
+            last_song: None,
         }
     }
 }

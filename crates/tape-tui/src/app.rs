@@ -80,6 +80,15 @@ pub const MASTER: usize = NUM_TRACKS;
 
 /// Longest track name: it has to fit a mixer column.
 pub const NAME_MAX: usize = 7;
+/// Longest song name (a folder name) typed in the app.
+pub const SONG_NAME_MAX: usize = 60;
+
+/// The dialog naming an untitled song.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct NameSong {
+    pub input: String,
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prefix {
@@ -255,6 +264,10 @@ pub struct App {
     pub naming: Option<String>,
     /// A finished rename for the engine: (track, name).
     pub renamed: Option<(usize, String)>,
+    /// Asking for an untitled song's name, after its first take.
+    pub song_name: Option<NameSong>,
+    /// The name given: the song folder is renamed to it.
+    pub song_renamed: Option<String>,
     pub song: SongView,
     /// Seconds left in a running level check.
     pub checking: Option<f32>,
@@ -294,6 +307,8 @@ impl App {
             names: Default::default(),
             naming: None,
             renamed: None,
+            song_name: None,
+            song_renamed: None,
             song: SongView::default(),
             checking: None,
             started: Instant::now(),
@@ -357,6 +372,36 @@ impl App {
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
             self.quit_all = true;
+            return cmds;
+        }
+        if let Some(dialog) = &mut self.song_name {
+            let input = &mut dialog.input;
+            match key.code {
+                KeyCode::Enter => {
+                    let root = info.project_dir.parent().unwrap_or(&info.project_dir);
+                    match crate::picker::new_song_dir(root, input) {
+                        Ok(_) => {
+                            self.song_renamed = Some(input.trim().to_string());
+                            self.song_name = None;
+                        }
+                        Err(e) => dialog.error = Some(e),
+                    }
+                }
+                KeyCode::Esc => {
+                    self.song_name = None;
+                    self.info(format!("Kept as {}", info.project_name));
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                    dialog.error = None;
+                }
+                KeyCode::Char('u') if ctrl => input.clear(),
+                KeyCode::Char(c) if !ctrl && !c.is_control() && input.chars().count() < SONG_NAME_MAX => {
+                    input.push(c);
+                    dialog.error = None;
+                }
+                _ => {}
+            }
             return cmds;
         }
         if let Some(name) = &mut self.naming {
@@ -497,8 +542,10 @@ impl App {
         if let Some(prefix) = self.prefix.take() {
             if prefix == Prefix::Export {
                 let kind = match key.code {
+                    // e e: the usual one, WAV and MP3.
+                    KeyCode::Char('e') => ExportKind::MixAndMp3,
                     KeyCode::Char('w') => ExportKind::Mix,
-                    KeyCode::Char('m') => ExportKind::MixAndMp3,
+                    KeyCode::Char('m') => ExportKind::Mp3,
                     KeyCode::Char('t') => ExportKind::Tracks,
                     KeyCode::Char('s') if !self.share_server => {
                         self.info("Set up sharing first: run tejp --share-server <your server's address>");
@@ -524,8 +571,21 @@ impl App {
             }
             if prefix == Prefix::Locate {
                 match key.code {
-                    KeyCode::Char('<') => cmds.push(Command::Locate(self.song.l())),
-                    KeyCode::Char('>') => cmds.push(Command::Locate(self.song.r())),
+                    KeyCode::Char('l') => cmds.push(Command::Locate(self.song.l())),
+                    KeyCode::Char('r') => cmds.push(Command::Locate(self.song.r())),
+                    _ => {}
+                }
+            }
+            // L l / L r: set L or R here, like < and > (again clears).
+            if prefix == Prefix::Store {
+                let here = snap.position;
+                match key.code {
+                    KeyCode::Char('l' | 'L') => {
+                        cmds.push(Command::SetSongStart(if self.song.start == Some(here) { None } else { Some(here) }))
+                    }
+                    KeyCode::Char('r' | 'R') => {
+                        cmds.push(Command::SetSongEnd(if self.song.end == Some(here) { None } else { Some(here) }))
+                    }
                     _ => {}
                 }
             }
@@ -536,12 +596,12 @@ impl App {
                         if snap.locates[slot as usize].is_some() {
                             cmds.push(Command::RecallLocate(slot));
                         } else {
-                            self.info(format!("Locate point {} is empty (store with L then {})", slot + 1, slot + 1));
+                            self.info(format!("Locate point {} is empty (set it with L then {})", slot + 1, slot + 1));
                         }
                     }
                     Prefix::Store => {
                         cmds.push(Command::StoreLocate(slot));
-                        self.info(format!("Stored locate point {}", slot + 1));
+                        self.info(format!("Set locate point {}", slot + 1));
                     }
                     Prefix::Export => unreachable!("handled above"),
                 }

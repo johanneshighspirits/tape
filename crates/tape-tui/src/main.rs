@@ -274,10 +274,23 @@ fn session(
         },
     };
 
-    // With a song on the command line, quitting it quits Tape. Without one, the
+    // With a song on the command line, quitting it quits Tejp. Without one, the
     // picker comes back after each song.
-    let mut next = song.map(|s| resolve_song(s, &songs_dir));
-    let use_picker = next.is_none();
+    let use_picker = song.is_none();
+    let mut start = Start::default();
+    // Straight into a song: the one named, else the one open last time. With
+    // no songs at all, a new "Untitled" with track 1 armed: one key to record.
+    let mut next = match song {
+        Some(s) => Some(resolve_song(s, &songs_dir)),
+        None => match cfg.last_song.clone().filter(|d| tape_engine::library::is_song(d)) {
+            Some(last) => Some(last),
+            None if tape_engine::library::list_songs(&songs_dir).is_ok_and(|s| s.is_empty()) => {
+                start.arm = vec![0];
+                Some(untitled_dir(&songs_dir))
+            }
+            None => None,
+        },
+    };
     let mut last: Option<PathBuf> = None;
     // Shown in the song picker: what moved when Tape became Tejp.
     let mut message = notice;
@@ -285,7 +298,7 @@ fn session(
         let dir = match next.take() {
             Some(dir) => dir,
             None if use_picker => {
-                match picker::pick(terminal, &songs_dir, last.as_deref(), message.take(), &mut check)? {
+                match picker::pick(terminal, &songs_dir, last.as_deref(), message.take(), rate, &mut check)? {
                     Outcome::Done(dir) => dir,
                     Outcome::Quit => return Ok(false),
                     Outcome::Reload => return Ok(true),
@@ -306,17 +319,70 @@ fn session(
             Err(e) if use_picker => {
                 message = Some(format!("Couldn't open {}: {e}", config::tilde(&dir)));
                 last = Some(dir);
+                start = Start::default();
                 continue;
             }
             Err(e) => return Err(e),
         };
-        match ui_loop(terminal, engine, use_picker, &mut check, cfg, remotes)? {
-            Outcome::Done(()) => {}
+        if cfg.last_song.as_ref() != Some(&dir) {
+            cfg.last_song = Some(dir.clone());
+            cfg.save();
+        }
+        match ui_loop(terminal, engine, use_picker, &mut check, cfg, remotes, std::mem::take(&mut start))? {
+            Outcome::Done(Leave::Songs) => {}
+            Outcome::Done(Leave::Rename(name, mut resume)) => {
+                // The song is closed and saved: rename its folder, then open it
+                // again as it was (armed tracks, counter).
+                let renamed = dir.with_file_name(&name);
+                match std::fs::rename(&dir, &renamed) {
+                    Ok(()) => {
+                        resume.notice = Some(format!("Saved as {name}"));
+                        next = Some(renamed);
+                    }
+                    Err(e) => {
+                        resume.notice = Some(format!("Couldn't rename the song: {e}"));
+                        next = Some(dir.clone());
+                    }
+                }
+                start = resume;
+                continue;
+            }
             Outcome::Quit => return Ok(false),
             Outcome::Reload => return Ok(true),
         }
         last = Some(dir);
     }
+}
+
+/// How a song opens: tracks to arm, where to put the counter, a message.
+#[derive(Default)]
+struct Start {
+    arm: Vec<usize>,
+    locate: Option<u64>,
+    selected: Option<usize>,
+    notice: Option<String>,
+}
+
+/// How the user left a song (besides quitting).
+enum Leave {
+    /// Back to the song list.
+    Songs,
+    /// Named an untitled song: rename it and open it again like this.
+    Rename(String, Start),
+}
+
+/// A folder for a new untitled song: "Untitled", or "Untitled 2"… if taken.
+fn untitled_dir(songs_dir: &Path) -> PathBuf {
+    (1..)
+        .map(|n| songs_dir.join(if n == 1 { UNTITLED.to_string() } else { format!("{UNTITLED} {n}") }))
+        .find(|d| !d.exists())
+        .expect("some name is free")
+}
+
+const UNTITLED: &str = "Untitled";
+
+fn is_untitled(name: &str) -> bool {
+    name == UNTITLED || name.strip_prefix(UNTITLED).is_some_and(|n| n.trim().parse::<u32>().is_ok())
 }
 
 /// Put the preferences to work: colors in the UI, sound and scrub speed in
@@ -336,7 +402,8 @@ fn ui_loop(
     reload: picker::ReloadCheck,
     cfg: &mut Config,
     remotes: &mut Remotes,
-) -> Result<Outcome<()>, String> {
+    start: Start,
+) -> Result<Outcome<Leave>, String> {
     let mut app = App::new();
     app.prefs = cfg.prefs;
     apply_prefs(&mut engine, &app.prefs);
@@ -350,6 +417,28 @@ fn ui_loop(
     let mut upload: Option<share::Upload> = None;
     // The fingerprint of the mix being exported to share, for its record.
     let mut sharing_mix: Option<String> = None;
+    for track in &start.arm {
+        engine.send(Command::SetArm { track: *track as u8, armed: true });
+    }
+    if let Some(pos) = start.locate {
+        engine.send(Command::Locate(pos));
+    }
+    // An armed track opens selected in the mixer, ready to record on.
+    if let Some(&track) = start.arm.first() {
+        app.selected = track;
+        app.focus = app::Focus::Mixer;
+    }
+    if let Some(track) = start.selected {
+        app.selected = track;
+    }
+    if let Some(text) = start.notice {
+        app.info(text);
+    }
+    // An untitled song asks for a name once its first take is done.
+    let untitled = is_untitled(&engine.info().project_name);
+    let mut asked_name = false;
+    let mut recorded = false;
+    let mut rename: Option<String> = None;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
         if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
@@ -401,6 +490,13 @@ fn ui_loop(
         if app.track_info {
             app.audio = std::array::from_fn(|t| engine.track_audio(t));
         }
+        if untitled && !asked_name {
+            recorded |= snap.tracks.iter().any(|t| t.recording);
+            if recorded && snap.transport == tape_core::TransportState::Stopped && engine.song_length() > 0 {
+                asked_name = true;
+                app.song_name = Some(app::NameSong::default());
+            }
+        }
         terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
 
         if event::poll(frame_time).map_err(|e| e.to_string())? {
@@ -431,6 +527,10 @@ fn ui_loop(
                         app.quit = false;
                         app.info("Wait a moment: the mix is still uploading");
                     }
+                    if let Some(name) = app.song_renamed.take() {
+                        rename = Some(name);
+                        break;
+                    }
                     if let Some((track, name)) = app.renamed.take() {
                         engine.rename_track(track, &name);
                         app.names[track] = engine.track_name(track).to_string();
@@ -446,13 +546,27 @@ fn ui_loop(
                 }
             }
         }
+        if rename.is_some() {
+            break;
+        }
+    }
+    if let Some(name) = rename {
+        let snap = engine.snapshot();
+        let resume = Start {
+            arm: snap.armed_tracks().collect(),
+            locate: Some(snap.position),
+            selected: Some(app.selected),
+            notice: None,
+        };
+        drop(engine);
+        return Ok(Outcome::Done(Leave::Rename(name, resume)));
     }
     // Dropping the engine stops audio, finishes any take and saves the song.
     drop(engine);
     Ok(if reloading {
         Outcome::Reload
     } else if back_to_songs && !app.quit_all {
-        Outcome::Done(())
+        Outcome::Done(Leave::Songs)
     } else {
         Outcome::Quit
     })
@@ -478,5 +592,23 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("tejp: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untitled_songs_are_numbered_and_recognized() {
+        let root = std::env::temp_dir().join(format!("tape-untitled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(untitled_dir(&root), root.join("Untitled"));
+        std::fs::create_dir_all(root.join("Untitled")).unwrap();
+        assert_eq!(untitled_dir(&root), root.join("Untitled 2"));
+        assert!(is_untitled("Untitled") && is_untitled("Untitled 2"));
+        assert!(!is_untitled("Untitled love song") && !is_untitled("Sun rise"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

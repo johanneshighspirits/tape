@@ -5,7 +5,7 @@
 //!   session.json            sample rate, takes, mixer, locate points
 //!   audio/take-0001-t1.wav  one mono 24-bit WAV per take
 //!   mixdown/mixdown-001.wav stereo mixdowns (and .mp3)
-//!   tracks/tracks-001/      exports for a DAW: "01 El.Bass.wav" per track
+//!   stems/stems-001/        exports for a DAW: "01 El.Bass.wav" per track
 //! ```
 
 use std::fs;
@@ -31,8 +31,8 @@ impl Project {
     }
 
     /// Exports for a DAW: one folder of track files per export.
-    pub fn tracks_dir(&self) -> PathBuf {
-        self.dir.join("tracks")
+    pub fn stems_dir(&self) -> PathBuf {
+        self.dir.join("stems")
     }
 
     pub fn name(&self) -> String {

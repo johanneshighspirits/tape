@@ -109,6 +109,8 @@ pub enum ExportKind {
     Mix,
     /// The master bus as a stereo WAV plus a 320 kbps MP3.
     MixAndMp3,
+    /// The master bus as a 320 kbps MP3 only, kept with the mixdowns.
+    Mp3,
     /// The master bus as a 320 kbps MP3 only, to share as a listening link.
     Share,
     /// One mono 24-bit WAV per track, unprocessed (no fader, pan or mute), all

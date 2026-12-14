@@ -160,6 +160,26 @@ pub fn purge(song: &SongInfo, method: PurgeMethod) -> io::Result<(usize, u64)> {
     Ok((count, bytes))
 }
 
+/// Get rid of a whole song folder: its session, every take and every export.
+/// With the Trash it can be put back from Finder (as "name", or "name 2" if the
+/// Trash already holds one).
+pub fn delete_song(song: &SongInfo, method: PurgeMethod) -> io::Result<()> {
+    match method {
+        PurgeMethod::Trash => {
+            let trash = trash_dir().ok_or_else(|| io::Error::other("no home folder"))?;
+            fs::rename(&song.dir, free_name(&trash, &song.name))
+        }
+        PurgeMethod::Delete => fs::remove_dir_all(&song.dir),
+    }
+}
+
+/// How many takes (audio files) a song folder holds.
+pub fn audio_file_count(dir: &Path) -> usize {
+    fs::read_dir(dir.join("audio"))
+        .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "wav")).count())
+        .unwrap_or(0)
+}
+
 /// `dir/name`, or `dir/name 2`, `dir/name 3`… if it is taken (as Finder does).
 fn free_name(dir: &Path, name: &str) -> PathBuf {
     let first = dir.join(name);
@@ -192,6 +212,23 @@ pub fn format_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use tape_core::Segment;
+
+    #[test]
+    fn deleting_a_song_takes_its_whole_folder() {
+        let root = std::env::temp_dir().join(format!("tape-lib-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let song = root.join("gone");
+        fs::create_dir_all(song.join("audio")).unwrap();
+        fs::write(song.join("session.json"), serde_json::to_vec(&Session::new(48_000)).unwrap()).unwrap();
+        fs::write(song.join("audio/take-0001-t1.wav"), b"x").unwrap();
+        fs::write(song.join("audio/take-0002-t1.wav"), b"x").unwrap();
+        let info = song_info(&song).unwrap();
+        assert_eq!(audio_file_count(&song), 2);
+        delete_song(&info, PurgeMethod::Delete).unwrap();
+        assert!(!song.exists());
+        assert!(root.exists());
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn finds_unused_takes_and_sizes() {

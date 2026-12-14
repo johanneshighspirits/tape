@@ -89,10 +89,15 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     let area = app_area(f.area());
     // In short terminals the counter shrinks to one line so the faders keep room.
     let compact = area.height < FULL_LAYOUT_ROWS;
-    let counter_rows = if compact { 3 } else { font::HEIGHT as u16 + 2 };
-    let [title, header, counter, middle, transport] = Layout::vertical([
+    // The counter box holds the LOC line too, once a locate point is stored.
+    let loc_row = u16::from(snap.locates.iter().any(Option::is_some));
+    let counter_rows = if compact { 3 } else { font::HEIGHT as u16 + 4 } + loc_row;
+    // A blank line above the counter box, unless space is short.
+    let gap = u16::from(!compact);
+    let [title, header, _, counter, middle, transport] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
+        Constraint::Length(gap),
         Constraint::Length(counter_rows),
         Constraint::Fill(1),
         Constraint::Length(TRANSPORT_ROWS),
@@ -127,6 +132,29 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     if app.help {
         draw_help(f, app);
     }
+    if let Some(dialog) = &app.song_name {
+        draw_name_song(f, dialog, info);
+    }
+}
+
+/// After the first take of an untitled song: what to call it.
+fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInfo) {
+    let mut lines = vec![
+        Line::styled("Nice take! What's the song called?", Style::new().add_modifier(Modifier::BOLD)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("Name  ", dim()),
+            Span::styled(dialog.input.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled("▏", Style::new().fg(accent())),
+        ]),
+    ];
+    if let Some(e) = &dialog.error {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(e.clone(), Style::new().fg(RED)));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(format!("enter saves it · esc keeps {}", info.project_name), dim()));
+    crate::picker::draw_box(f, app_area(f.area()), " NAME THE SONG ", lines, false);
 }
 
 /// The settings page (`,`): preferences for every song, then this song's.
@@ -618,42 +646,61 @@ fn section(app: &App, focus: Focus) -> Block<'static> {
 
 fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut block = section(app, Focus::Counter);
-    // In the bottom border: the L and R markers (what exports cover) and the
+    // In the top border: the L and R markers (what exports cover) and the
     // song length (where the last audio ends). Markers that are not set show
-    // their automatic value, dimmed.
+    // their automatic value, dimmed. The time of the marker the counter last
+    // passed is bright.
     let song = &app.song;
     let time = |frames: u64| format_counter(frames, snap.sample_rate);
-    let mark = |set: bool| {
-        if set { Style::new().fg(accent()).add_modifier(Modifier::BOLD) } else { dim() }
+    let (l, r) = (song.l(), song.r());
+    let passed = passed_marker(snap, l, r);
+    let marker = |name: char, at: u64, set: bool| {
+        let lit_now = matches!((passed, name), (Some(Marker::L), 'L') | (Some(Marker::R), 'R'));
+        let value = if lit_now {
+            // Not dimmed with the border when the counter has no focus.
+            Style::new().fg(accent()).add_modifier(Modifier::BOLD).remove_modifier(Modifier::DIM)
+        } else if set {
+            Style::new()
+        } else {
+            dim()
+        };
+        [Span::styled(format!(" {name} "), dim()), Span::styled(time(at), value)]
     };
-    block = block
-        .title_bottom(
-            Line::from(vec![
-                Span::styled(" L ", dim()),
-                Span::styled(time(song.l()), mark(song.start.is_some())),
-                Span::styled("  R ", dim()),
-                Span::styled(time(song.r()), mark(song.end.is_some())),
-                Span::raw(" "),
-            ])
-            .alignment(Alignment::Left),
-        )
-        .title_bottom(
-            Line::from(vec![
-                Span::styled(" LENGTH ", dim()),
-                Span::styled(time(song.length), Style::new().fg(accent()).add_modifier(Modifier::DIM)),
-                Span::raw(" "),
-            ])
-            .alignment(Alignment::Right),
-        );
+    let mut markers = marker('L', l, song.start.is_some()).to_vec();
+    markers.push(Span::raw(" "));
+    markers.extend(marker('R', r, song.end.is_some()));
+    markers.push(Span::raw(" "));
+    block = block.title_top(Line::from(markers).alignment(Alignment::Left)).title_top(
+        Line::from(vec![
+            Span::styled(" LENGTH ", dim()),
+            Span::styled(time(song.length), Style::new().fg(accent()).add_modifier(Modifier::DIM)),
+            Span::raw(" "),
+        ])
+        .alignment(Alignment::Right),
+    );
     if snap.tracks.iter().any(|t| t.recording) {
-        block = block.title_top(Line::from(Span::styled(" ● REC ", lit(RED))).alignment(Alignment::Right));
+        block = block.title_top(Line::from(Span::styled(" ● REC ", lit(RED))).alignment(Alignment::Center));
     } else if snap.transport.wants_roll() && !snap.rolling {
         let style = if app.blink_on() { lit(GREEN) } else { Style::new().fg(GREEN) };
-        block = block.title_top(Line::from(Span::styled(" CUE ", style)).alignment(Alignment::Right));
+        block = block.title_top(Line::from(Span::styled(" CUE ", style)).alignment(Alignment::Center));
     }
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    let inner = match locate_line(snap, passed) {
+        Some(line) => {
+            let [digits, loc] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+            f.render_widget(Paragraph::new(line.alignment(Alignment::Center)), loc);
+            digits
+        }
+        None => inner,
+    };
+    // A blank line above and below the big digits, when there is room.
+    let inner = if inner.height >= font::HEIGHT as u16 + 2 {
+        Rect { y: inner.y + 1, height: font::HEIGHT as u16, ..inner }
+    } else {
+        inner
+    };
     let text = format_counter(snap.position, snap.sample_rate);
     if inner.height < font::HEIGHT as u16 {
         // Compact: one line, letter-spaced.
@@ -833,15 +880,16 @@ fn scale_labels(rows: usize) -> Vec<Option<&'static str>> {
     out
 }
 
-/// Pan as a position on a short line: `───┃───`.
-fn pan_bar(pan: f32, selected: bool) -> Vec<Span<'static>> {
+/// Pan as a position on a short line: `───┃───`. The handle is drawn in the
+/// selection blue when the track is selected and the mixer has focus.
+fn pan_bar(pan: f32, selected: bool, focused: bool) -> Vec<Span<'static>> {
     const W: usize = 7;
     let idx = ((pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * (W - 1) as f32).round() as usize;
-    let mark = if selected { accent() } else { Color::Reset };
+    let handle = if selected && focused { Style::new().fg(highlight()) } else { Style::new() };
     (0..W)
         .map(|i| {
             if i == idx {
-                Span::styled("┃", Style::new().fg(mark).add_modifier(Modifier::BOLD))
+                Span::styled("┃", handle.add_modifier(Modifier::BOLD))
             } else if i == W / 2 {
                 Span::styled("┼", dim())
             } else {
@@ -852,23 +900,22 @@ fn pan_bar(pan: f32, selected: bool) -> Vec<Span<'static>> {
 }
 
 /// Rows of the mixer that are not fader (its border included), with one input
-/// line and the LOC line. More armed tracks add input lines; no locate points
-/// removes the LOC line.
+/// line, plus the counter's LOC line (counted here for the full layout's
+/// height). More armed tracks add input lines.
 const MIXER_FIXED_ROWS: u16 = 12;
 const FADER_MIN_ROWS: u16 = 5;
 /// Terminal height needed for the big counter plus a usable fader.
-const FULL_LAYOUT_ROWS: u16 = 2 + font::HEIGHT as u16 + 2 + MIXER_FIXED_ROWS + FADER_MIN_ROWS + TRANSPORT_ROWS;
+const FULL_LAYOUT_ROWS: u16 = 3 + font::HEIGHT as u16 + 4 + MIXER_FIXED_ROWS + FADER_MIN_ROWS + TRANSPORT_ROWS;
 /// Transport zone: a blank line, the three-row keys, their shortcuts, the
 /// status line.
 const TRANSPORT_ROWS: u16 = 6;
 const FADER_MAX_ROWS: u16 = 9;
 
 /// Mixer rows that are not fader: one input line per armed track (at least
-/// one), and the LOC line once a locate point is stored.
+/// one).
 fn mixer_fixed_rows(snap: &Snapshot) -> u16 {
     let input_rows = snap.armed_tracks().count().max(1) as u16;
-    let show_locates = snap.locates.iter().any(Option::is_some);
-    MIXER_FIXED_ROWS - 2 + input_rows + u16::from(show_locates)
+    MIXER_FIXED_ROWS - 2 + input_rows
 }
 
 /// The keys for the focused section, always shown under the mixer: three
@@ -909,12 +956,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             // Moving.
             &[("← →", "nudge ½ second"), ("⇧← ⇧→", "prev/next marker"), ("0", "stop ▸ zero")],
             // Locating.
-            &[
-                ("<  >", "set/clear L, R"),
-                ("l<  l>", "go to L / R"),
-                ("L 1–4", "store locate"),
-                ("l 1–4", "go to locate"),
-            ],
+            &[("<  >", "set/clear L, R"), ("l", "locate"), ("L", "set locate")],
             // The song and Tape.
             &[("e", "export L–R"), (",", "settings"), ("w", "phone remote"), ("q", quit)],
         ],
@@ -935,7 +977,6 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
 
 fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let plain = Style::new();
-    let show_locates = snap.locates.iter().any(Option::is_some);
     let fader_rows = area.height.saturating_sub(mixer_fixed_rows(snap)).clamp(3, FADER_MAX_ROWS) as usize;
     // The selected track is lit blue while the mixer has focus, underlined otherwise
     // (its keys still work).
@@ -1022,7 +1063,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let mut row = vec![label("PAN")];
     for col in 0..MASTER {
         // Center tick under the fader line.
-        row.extend(pan_bar(snap.tracks[col].pan, col == app.selected));
+        row.extend(pan_bar(snap.tracks[col].pan, col == app.selected, focused));
         row.push(Span::styled(" ", Style::new()));
     }
     row.push(master_cell("", Style::new()));
@@ -1052,24 +1093,60 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     // Input meters for the armed tracks.
     lines.extend(input_meter_lines(app, snap));
 
-    // Locate points, once any is stored.
-    if !show_locates {
-        f.render_widget(Paragraph::new(lines), area);
-        return;
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// The locate points, under the counter digits: the one the tape last passed
+/// lit. None until a point is stored.
+fn locate_line(snap: &Snapshot, passed: Option<Marker>) -> Option<Line<'static>> {
+    if snap.locates.iter().all(Option::is_none) {
+        return None;
     }
-    let mut row = vec![label("LOC")];
+    let mut row = vec![Span::styled("LOC  ", dim())];
+    let passed = match passed {
+        Some(Marker::Locate(i)) => Some(i),
+        _ => None,
+    };
     for i in 0..NUM_LOCATES {
         let text = match snap.locates[i] {
             Some(pos) => format_counter(pos, snap.sample_rate),
             None => "--:--:---".into(),
         };
-        let style = if snap.locates[i].is_some() { Style::new() } else { dim() };
-        row.push(Span::styled(format!("{} ", i + 1), dim()));
-        row.push(Span::styled(format!("{text}   "), style));
+        let (number, time) = if passed == Some(i) {
+            (lit(highlight()), Style::new().fg(accent()).add_modifier(Modifier::BOLD))
+        } else if snap.locates[i].is_some() {
+            (dim(), Style::new())
+        } else {
+            (dim(), dim())
+        };
+        if i > 0 {
+            row.push(Span::raw("   "));
+        }
+        row.push(Span::styled(format!(" {} ", i + 1), number));
+        row.push(Span::styled(format!(" {text}"), time));
     }
-    lines.push(Line::from(row));
+    Some(Line::from(row))
+}
 
-    f.render_widget(Paragraph::new(lines), area);
+/// A marker on the tape: a locate point (0–3), L or R.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Marker {
+    Locate(usize),
+    L,
+    R,
+}
+
+/// The one marker the tape last passed, lit in the counter box: the latest
+/// locate point, L or R at or before the counter, whether the tape is moving
+/// or not. Where several share a position, R wins over L and L over a locate
+/// point.
+fn passed_marker(snap: &Snapshot, l: u64, r: u64) -> Option<Marker> {
+    let locates = snap.locates.iter().enumerate().filter_map(|(i, at)| at.map(|at| (at, Marker::Locate(i))));
+    locates
+        .chain([(l, Marker::L), (r, Marker::R)])
+        .filter(|&(at, _)| at <= snap.position)
+        .max_by_key(|&(at, m)| (at, matches!(m, Marker::L | Marker::R), m))
+        .map(|(_, m)| m)
 }
 
 /// A horizontal input meter, `width` segments from -60 to 0 dBFS.
@@ -1252,10 +1329,10 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         )
     } else if let Some(p) = app.prefix {
         let text = match p {
-            Prefix::Locate => "LOCATE: 1–4 go to a locate point · < go to L · > go to R",
-            Prefix::Store => "STORE: press 1–4 to store the current position",
+            Prefix::Locate => "LOCATE: 1–4 go to a locate point · l go to L · r go to R",
+            Prefix::Store => "SET: press 1–4, or L/R to set a locate point here",
             Prefix::Export => {
-                "EXPORT L–R: w mix (WAV) · m mix (WAV + MP3) · t tracks for a DAW · s share link · esc cancel"
+                "EXPORT L–R: e mix (WAV + MP3) · w WAV only · m MP3 only · t stems for a DAW · s share link · esc cancel"
             }
         };
         Span::styled(format!("  {text}"), Style::new().fg(accent()))
@@ -1303,8 +1380,9 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("LOCATE", ""),
         ("<  >", "set L / R (song start / end) here; again clears"),
-        ("l <  l >", "go to L / R"),
-        ("L 1–4", "store locate point"),
+        ("l l  l r", "go to L / R"),
+        ("L 1–4", "set locate point"),
+        ("L l  L r", "set L / R here (like <  >)"),
         ("l 1–4", "go to locate point"),
         ("", ""),
         ("TRACKS & MIXER", ""),
@@ -1322,7 +1400,9 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
-        ("e", "export L–R: mix WAV, mix WAV + MP3, tracks for a DAW, or s: a share link (MP3)"),
+        ("e e", "export L–R: the mix as WAV + MP3"),
+        ("e w  e m", "export the mix as WAV only / MP3 only"),
+        ("e t  e s", "export stems for a DAW / a share link (MP3)"),
         (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
         ("w", "phone remote: s turns it on (QR code to scan); n makes a Wi-Fi network if there is none"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
@@ -1400,8 +1480,8 @@ mod tests {
         println!("{short}");
         assert!(short.contains("0 0 : 0 0 : 0 0 0"), "compact counter in short terminals");
         assert!(tall.contains("TEJP") && tall.contains("my-song"));
-        assert!(tall.contains("╰ L 00:02:000  R 03:42:100 ─"), "markers bottom left in the counter box");
-        assert!(tall.contains("─ LENGTH 03:42:100 ╯"), "length bottom right");
+        assert!(tall.contains("╭ L 00:02:000  R 03:42:100 ─"), "markers bottom left in the counter box");
+        assert!(tall.contains("─ LENGTH 03:42:100 ╮"), "length bottom right");
         assert!(tall.contains("Drums  El.Bass    —"), "track names under the numbers");
         assert!(tall.contains("MASTER") && tall.contains("REW"));
         // Each strip lines up: arm lamp, fader line, pan center and the C under it.
@@ -1416,7 +1496,7 @@ mod tests {
         // Wide terminals: the app keeps its maximum width, centered, with the
         // mixer centered in its box.
         let wide = render(140, 40);
-        let counter_top = wide.lines().nth(2).unwrap();
+        let counter_top = wide.lines().nth(3).unwrap();
         assert_eq!(counter_top.trim_start().chars().count(), APP_MAX_W as usize);
         assert_eq!(counter_top.chars().take_while(|c| *c == ' ').count(), 20);
         let numbers = wide.lines().find(|l| l.contains("MASTER")).unwrap();
@@ -1500,11 +1580,19 @@ mod tests {
         assert_eq!(press(&mut app, '>'), vec![Command::SetSongEnd(Some(1000))]);
         // Going to R when it is automatic: the end of the audio.
         press(&mut app, 'l');
-        assert_eq!(press(&mut app, '>'), vec![Command::Locate(9000)]);
+        assert_eq!(press(&mut app, 'r'), vec![Command::Locate(9000)], "l r: go to R, not record");
         press(&mut app, 'l');
-        assert_eq!(press(&mut app, '<'), vec![Command::Locate(1000)]);
+        assert_eq!(press(&mut app, 'l'), vec![Command::Locate(1000)], "l l: go to L");
+        press(&mut app, 'L');
+        assert_eq!(press(&mut app, 'r'), vec![Command::SetSongEnd(Some(1000))], "L r: set R");
+        press(&mut app, 'L');
+        assert_eq!(press(&mut app, 'l'), vec![Command::SetSongStart(None)], "L l at L clears it, like <");
         press(&mut app, 'e');
-        assert_eq!(press(&mut app, 'm'), vec![Command::Export(ExportKind::MixAndMp3)]);
+        assert_eq!(press(&mut app, 'e'), vec![Command::Export(ExportKind::MixAndMp3)], "e e: WAV + MP3");
+        press(&mut app, 'e');
+        assert_eq!(press(&mut app, 'm'), vec![Command::Export(ExportKind::Mp3)]);
+        press(&mut app, 'e');
+        assert_eq!(press(&mut app, 'w'), vec![Command::Export(ExportKind::Mix)]);
         press(&mut app, 'e');
         assert_eq!(press(&mut app, 't'), vec![Command::Export(ExportKind::Tracks)]);
         press(&mut app, 'e');
@@ -1610,7 +1698,7 @@ mod tests {
             |s: &[String], text: &str| s.iter().find_map(|l| Some(l[..l.find(text)?].chars().count())).expect(text);
         let s = screen(&app);
         let column = at(&s, "set/clear L, R");
-        for other in ["go to L / R", "store locate", "go to locate"] {
+        for other in ["locate", "set locate"] {
             assert_eq!(at(&s, other), column, "{other}");
         }
         if std::env::var_os("SHOW_LEGEND").is_some() {
@@ -1679,6 +1767,98 @@ mod tests {
     }
 
     #[test]
+    fn the_pan_handle_is_lit_like_the_selected_track() {
+        let handle = |selected, focused| {
+            pan_bar(0.0, selected, focused).into_iter().find(|s| s.content == "┃").expect("a handle").style
+        };
+        assert_eq!(handle(true, true), Style::new().fg(highlight()).add_modifier(Modifier::BOLD));
+        assert_eq!(handle(true, false), Style::new().add_modifier(Modifier::BOLD));
+        assert_eq!(handle(false, true), Style::new().add_modifier(Modifier::BOLD));
+    }
+
+    #[test]
+    fn the_passed_marker_time_is_bright_even_in_a_dim_border() {
+        let mut deck = Deck::new(48_000);
+        deck.position = 48_000 * 2;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.focus = Focus::Mixer;
+        app.song = crate::app::SongView { length: 48_000 * 222, start: Some(48_000 * 2), end: None };
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer();
+        let y = (0..10).find(|&y| (0..100).any(|x| buf[(x, y)].symbol() == "╭")).unwrap();
+        let x = (0..100).find(|&x| buf[(x, y)].symbol() == "L").unwrap() + 2;
+        assert_eq!(buf[(x, y)].symbol(), "0", "the time of L");
+        assert_eq!(buf[(x, y)].fg, accent());
+        assert!(buf[(x, y)].modifier.contains(Modifier::BOLD) && !buf[(x, y)].modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn locate_points_sit_in_the_counter_box() {
+        let mut deck = Deck::new(48_000);
+        deck.locates[0] = Some(48_000 * 20);
+        deck.position = 48_000 * 25;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let app = App::new();
+        for height in [40, 24] {
+            let mut term = Terminal::new(TestBackend::new(100, height)).unwrap();
+            term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer();
+            let lines: Vec<String> =
+                (0..height).map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+            let loc = lines.iter().position(|l| l.contains("LOC")).expect("a LOC line");
+            assert!(lines[loc].contains(" 1  00:20:000") && lines[loc].contains(" 2  --:--:---"));
+            assert!(lines[loc + 1].contains("╰──"), "last line inside the counter box (height {height})");
+            assert_eq!(lines.iter().filter(|l| l.contains("LOC")).count(), 1, "not in the mixer too");
+        }
+    }
+
+    #[test]
+    fn only_the_last_passed_marker_lights_up() {
+        use Marker::*;
+        let mut deck = Deck::new(48_000);
+        deck.locates[0] = Some(48_000 * 20);
+        deck.locates[1] = Some(48_000 * 5);
+        deck.locates[3] = Some(48_000 * 40);
+        deck.position = 48_000 * 25;
+        let mut snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let (l, r) = (48_000 * 3, 48_000 * 30);
+        assert_eq!(passed_marker(&snap, l, r), Some(Locate(0)), "20 s, not 5 s: the closest behind");
+        snap.position = 48_000 * 20;
+        assert_eq!(passed_marker(&snap, l, r), Some(Locate(0)), "exactly at a point counts");
+        snap.position = 48_000 * 4;
+        assert_eq!(passed_marker(&snap, l, r), Some(L), "past L, before every locate point");
+        snap.position = 48_000;
+        assert_eq!(passed_marker(&snap, l, r), None, "before everything");
+        snap.position = 48_000 * 35;
+        assert_eq!(passed_marker(&snap, l, r), Some(R), "R, not locate point 1 before it");
+        snap.position = 48_000 * 50;
+        assert_eq!(passed_marker(&snap, l, r), Some(Locate(3)));
+        assert_eq!(passed_marker(&snap, l, 48_000 * 40), Some(R), "R wins a tie");
+    }
+
+    #[test]
     fn track_info_shows_where_there_is_audio() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use tape_core::Command;
@@ -1733,6 +1913,58 @@ mod tests {
         assert!(app.track_info);
         press(&mut app, KeyCode::Esc);
         assert!(!app.track_info);
+    }
+
+    #[test]
+    fn an_untitled_song_is_named_in_a_dialog() {
+        use crate::app::NameSong;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let root = std::env::temp_dir().join(format!("tape-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Taken")).unwrap();
+        let info = EngineInfo {
+            project_name: "Untitled".into(),
+            project_dir: root.join("Untitled"),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let deck = Deck::new(48_000);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        app.song_name = Some(NameSong::default());
+        let press = |app: &mut App, c| app.handle_key(KeyEvent::new(c, KeyModifiers::NONE), &snap, &info);
+
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("NAME THE SONG") && text.contains("esc keeps Untitled"));
+
+        // Keys type the name: r and space don't record or play.
+        for c in "Taken".chars() {
+            assert!(press(&mut app, KeyCode::Char(c)).is_empty());
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.song_name.as_ref().unwrap().error.as_ref().unwrap().contains("already"), "a song has it");
+        assert_eq!(app.song_renamed, None);
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        for c in "Sun rise".chars() {
+            assert!(press(&mut app, KeyCode::Char(c)).is_empty());
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, Some("Sun rise".into())));
+
+        // Esc keeps the name.
+        app.song_renamed = None;
+        app.song_name = Some(NameSong::default());
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, None));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

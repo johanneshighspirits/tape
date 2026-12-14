@@ -1,5 +1,5 @@
 //! Screens shown before a song is open: the first-run question about where songs
-//! live, and the song picker (open, create, purge unused takes).
+//! live, and the song picker (open, create, import, purge unused takes).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -8,9 +8,11 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use tape_core::NUM_TRACKS;
 use tape_core::time::counter_parts;
+use tape_engine::import::{self, ImportTrack};
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
 use crate::config::{default_songs_dir, expand_tilde, tilde};
@@ -148,7 +150,11 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
 enum Mode {
     Browse,
     NewSong(Input),
+    /// Files chosen for import, shown with their track names; the input is the
+    /// new song's name.
+    Import(Vec<ImportTrack>, Input),
     ConfirmPurge(PurgeMethod),
+    ConfirmDelete(PurgeMethod),
 }
 
 struct Picker {
@@ -157,6 +163,8 @@ struct Picker {
     table: TableState,
     mode: Mode,
     status: Option<(String, Color)>,
+    /// The Mac's file window is open for an import.
+    choosing: bool,
 }
 
 impl Picker {
@@ -189,12 +197,13 @@ impl Picker {
 
 /// Let the user choose or create a song in `root`. `last` is the song that was
 /// just closed, selected again; `message` is shown in the status line (for
-/// example why a song failed to open).
+/// example why a song failed to open). `rate` is the sample rate for new songs.
 pub fn pick(
     terminal: &mut DefaultTerminal,
     root: &Path,
     last: Option<&Path>,
     message: Option<String>,
+    rate: u32,
     reload: ReloadCheck,
 ) -> Res<Outcome<PathBuf>> {
     let mut p = Picker {
@@ -203,6 +212,7 @@ pub fn pick(
         table: TableState::default(),
         mode: Mode::Browse,
         status: message.map(|m| (m, RED)),
+        choosing: false,
     };
     p.rescan(last);
     loop {
@@ -229,6 +239,24 @@ pub fn pick(
                         }
                     }
                     KeyCode::Char('n') => p.mode = Mode::NewSong(Input::default()),
+                    KeyCode::Char('i') => {
+                        p.choosing = true;
+                        terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
+                        let chosen = choose_import(root);
+                        p.choosing = false;
+                        match chosen {
+                            Ok(Some((tracks, name))) => {
+                                p.status = None;
+                                p.mode = Mode::Import(tracks, Input(name));
+                            }
+                            Ok(None) => p.status = Some(("Nothing imported".into(), Color::Reset)),
+                            Err(e) => p.status = Some((e, RED)),
+                        }
+                        // Keys typed while the window was open are not for the picker.
+                        while event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+                            let _ = event::read();
+                        }
+                    }
                     KeyCode::Char('p') => match p.selected() {
                         Some(song) if song.unused.is_empty() => {
                             p.status = Some((format!("{} has no unused takes", song.name), Color::Reset));
@@ -236,6 +264,11 @@ pub fn pick(
                         Some(song) => p.mode = Mode::ConfirmPurge(library::purge_method(&song.dir)),
                         None => {}
                     },
+                    KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace => {
+                        if let Some(song) = p.selected() {
+                            p.mode = Mode::ConfirmDelete(library::purge_method(&song.dir));
+                        }
+                    }
                     KeyCode::Char('r') => {
                         p.rescan(None);
                         p.status = Some(("Sizes updated".into(), Color::Reset));
@@ -259,6 +292,36 @@ pub fn pick(
                     p.mode = Mode::NewSong(input);
                 }
             },
+            Mode::Import(tracks, mut input) => match key.code {
+                KeyCode::Esc => p.status = Some(("Nothing imported".into(), Color::Reset)),
+                KeyCode::Enter => match new_song_dir(root, &input.0) {
+                    Ok(dir) => {
+                        let song_rate = import::song_rate(&tracks, rate);
+                        let result = import::import_song(&dir, &tracks, song_rate, |i| {
+                            let name = file_name(&tracks[i].file);
+                            p.status = Some((format!("Importing {}/{}: {name}…", i + 1, tracks.len()), Color::Reset));
+                            let _ = terminal.draw(|f| draw_picker(f, &mut p));
+                        });
+                        match result {
+                            Ok(()) => return Ok(Outcome::Done(dir)),
+                            Err(e) => {
+                                p.status = Some((format!("Import stopped: {e}"), RED));
+                                p.mode = Mode::Import(tracks, input);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        p.status = Some((e, RED));
+                        p.mode = Mode::Import(tracks, input);
+                    }
+                },
+                _ => {
+                    if input.edit(&key) {
+                        p.status = None;
+                    }
+                    p.mode = Mode::Import(tracks, input);
+                }
+            },
             Mode::ConfirmPurge(method) => {
                 if key.code == KeyCode::Char('y')
                     && let Some(song) = p.selected().cloned()
@@ -276,8 +339,101 @@ pub fn pick(
                     p.status = Some(("Nothing purged".into(), Color::Reset));
                 }
             }
+            Mode::ConfirmDelete(method) => {
+                if key.code == KeyCode::Char('y')
+                    && let Some(song) = p.selected().cloned()
+                {
+                    p.status = Some(match library::delete_song(&song, method) {
+                        Ok(()) if method == PurgeMethod::Trash => (format!("Moved {} to the Trash", song.name), GREEN),
+                        Ok(()) => (format!("Deleted {}", song.name), GREEN),
+                        Err(e) => (format!("Couldn't delete {}: {e}", song.name), RED),
+                    });
+                    p.rescan(None);
+                } else {
+                    p.status = Some(("Nothing deleted".into(), Color::Reset));
+                }
+            }
         }
     }
+}
+
+/// Ask for files to import and check them. Returns the tracks and a name for
+/// the song, or None if the user cancelled.
+fn choose_import(root: &Path) -> Res<Option<(Vec<ImportTrack>, String)>> {
+    let chosen = import::choose_files()?;
+    if chosen.is_empty() {
+        return Ok(None);
+    }
+    let files = import::audio_files(&chosen);
+    match files.len() {
+        0 => return Err("No audio files there (WAV, AIFF, CAF, MP3, M4A or FLAC)".into()),
+        n if n > NUM_TRACKS => {
+            return Err(format!(
+                "That is {n} audio files, and a song has {NUM_TRACKS} tracks: choose {NUM_TRACKS} or fewer, \
+                 or combine some stems first"
+            ));
+        }
+        _ => {}
+    }
+    let guesses = import::track_names(&files, crate::app::NAME_MAX);
+    let mut tracks = Vec::new();
+    for (file, guess) in files.into_iter().zip(guesses) {
+        let info = import::probe(&file).map_err(|e| format!("{}: {e}", file_name(&file)))?;
+        tracks.push(ImportTrack { file, name: guess.name, pan: guess.pan, info });
+    }
+    // Named after the folder the stems came from, like "My Song Stems".
+    let folder = match chosen.as_slice() {
+        [dir] if dir.is_dir() => dir.clone(),
+        _ => tracks[0].file.parent().map(Path::to_path_buf).unwrap_or_default(),
+    };
+    let base = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = base.trim_start_matches('.').replace([':', '/'], " ");
+    let base = if base.trim().is_empty() { "Imported".to_string() } else { base };
+    let name = (1..)
+        .map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
+        .find(|n| !root.join(n).exists())
+        .expect("some name is free");
+    Ok(Some((tracks, name)))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// What deleting a song does, in words: the folder goes, audio included.
+fn delete_question(song: &SongInfo, method: PurgeMethod) -> Vec<Line<'static>> {
+    let files = match library::audio_file_count(&song.dir) {
+        0 => "no takes recorded yet".to_string(),
+        1 => "its 1 audio file".to_string(),
+        n => format!("all {n} of its audio files"),
+    };
+    let size = format_size(song.total_bytes);
+    let (question, what, after, color) = match method {
+        PurgeMethod::Trash => (
+            format!("Move {} to the Trash?", song.name),
+            format!("The whole song folder goes, audio included: {files}, mixdowns and exports ({size})."),
+            "You can put it back from the Trash in Finder until you empty it.".to_string(),
+            YELLOW,
+        ),
+        PurgeMethod::Delete => (
+            format!("Delete {} for good?", song.name),
+            format!("The whole song folder is deleted, audio included: {files}, mixdowns and exports ({size})."),
+            "This drive has no Trash Tejp can use, so this can't be undone.".to_string(),
+            RED,
+        ),
+    };
+    let mut lines = vec![
+        Line::styled(question, Style::new().fg(color).add_modifier(Modifier::BOLD)),
+        Line::raw(""),
+        Line::raw(what),
+        Line::styled(after, dim()),
+    ];
+    if crate::share::ShareRecord::load(&song.dir).is_some() {
+        lines.push(Line::styled("Its shared link stays online.", dim()));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("y / n", Style::new().add_modifier(Modifier::BOLD)));
+    lines
 }
 
 fn takes(n: usize) -> String {
@@ -285,7 +441,7 @@ fn takes(n: usize) -> String {
 }
 
 /// Check a new song name and return its folder.
-fn new_song_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn new_song_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Type a name for the song".into());
@@ -325,19 +481,45 @@ fn length(song: &SongInfo) -> String {
 const SIZE_W: u16 = 9;
 
 fn draw_picker(f: &mut Frame, p: &mut Picker) {
+    let hint = match p.mode {
+        Mode::Browse if p.songs.is_empty() => " n new song · i import · q quit",
+        Mode::Browse => {
+            " ↑↓ choose · enter open · n new song · i import · d delete · p purge unused takes · r refresh · q quit"
+        }
+        Mode::NewSong(_) => " enter create and open · esc cancel",
+        Mode::Import(..) => " type the song's name · enter import and open · esc cancel",
+        Mode::ConfirmPurge(_) => " y purge · any other key cancels",
+        Mode::ConfirmDelete(PurgeMethod::Trash) => " y move to the Trash · any other key cancels",
+        Mode::ConfirmDelete(PurgeMethod::Delete) => " y delete for good · any other key cancels",
+    };
+    let area = crate::ui::app_area(f.area());
+    let hint = wrap_keys(hint, area.width as usize);
+    // Questions and text fields go in a box in the middle; the status line is
+    // for messages while browsing.
+    let status_line = match (&p.mode, &p.status) {
+        (Mode::Browse, Some((text, color))) => Line::styled(format!(" {text}"), Style::new().fg(*color)),
+        _ => Line::raw(""),
+    };
+    let status_rows = (status_line.width() as u16).div_ceil(area.width.max(1)).max(1);
     let [title, _, list, _, totals, status, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(status_rows),
+        Constraint::Length(hint.len() as u16),
     ])
-    .areas(crate::ui::app_area(f.area()));
+    .areas(area);
 
     f.render_widget(Paragraph::new(title_line(&format!("songs in {}", tilde(&p.root)))), title);
-    draw_list(f, list, p);
+    let box_area = match &p.mode {
+        Mode::Import(tracks, _) => draw_import(f, list, tracks, &p.root),
+        _ => {
+            draw_list(f, list, p);
+            list
+        }
+    };
 
     let total: u64 = p.songs.iter().map(|s| s.total_bytes).sum();
     let unused: u64 = p.songs.iter().map(|s| s.unused_bytes).sum();
@@ -352,36 +534,159 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
     }
     f.render_widget(Paragraph::new(Line::from(parts)), totals);
 
-    let status_line = match &p.mode {
-        Mode::NewSong(input) => input.line(" new song name  "),
+    f.render_widget(Paragraph::new(status_line).wrap(Wrap { trim: false }), status);
+
+    let lines: Vec<Line> = hint.into_iter().map(|l| Line::styled(l, dim())).collect();
+    f.render_widget(Paragraph::new(lines), keys);
+    // An error or progress, under the question in the box.
+    let note = p.status.as_ref().map(|(text, color)| Line::styled(text.clone(), Style::new().fg(*color)));
+    if p.choosing {
+        draw_choosing(f, area);
+        return;
+    }
+    match &p.mode {
+        Mode::Browse => {}
+        Mode::NewSong(input) => {
+            let mut lines = vec![input.line("Name  ")];
+            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            draw_box(f, box_area, " NEW SONG ", lines, false);
+        }
+        Mode::Import(_, input) => {
+            let mut lines = vec![input.line("Song name  ")];
+            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            draw_box(f, box_area, " IMPORT ", lines, false);
+        }
         Mode::ConfirmPurge(method) => {
             let song = p.selected().expect("purge needs a song");
             let what = format!("{} ({})", takes(song.unused.len()), format_size(song.unused_bytes));
-            let text = match method {
-                PurgeMethod::Trash => format!(" Move {what} from {} to the Trash?", song.name),
+            let question = match method {
+                PurgeMethod::Trash => format!("Move {what} from {} to the Trash?", song.name),
                 PurgeMethod::Delete => {
-                    format!(" Delete {what} from {} for good? This drive has no Trash Tejp can use.", song.name)
+                    format!("Delete {what} from {} for good? This drive has no Trash Tejp can use.", song.name)
                 }
             };
-            Line::from(vec![
-                Span::styled(text, Style::new().fg(YELLOW).add_modifier(Modifier::BOLD)),
-                Span::styled("  y / n", Style::new().add_modifier(Modifier::BOLD)),
-            ])
+            let lines = vec![
+                Line::styled(question, Style::new().fg(YELLOW).add_modifier(Modifier::BOLD)),
+                Line::raw(""),
+                Line::styled("y / n", Style::new().add_modifier(Modifier::BOLD)),
+            ];
+            draw_box(f, box_area, " PURGE ", lines, true);
         }
-        Mode::Browse => match &p.status {
-            Some((text, color)) => Line::styled(format!(" {text}"), Style::new().fg(*color)),
-            None => Line::raw(""),
-        },
-    };
-    f.render_widget(Paragraph::new(status_line), status);
+        Mode::ConfirmDelete(method) => {
+            let song = p.selected().expect("delete needs a song");
+            draw_box(f, box_area, " DELETE SONG ", delete_question(song, *method), true);
+        }
+    }
+}
 
-    let hint = match p.mode {
-        Mode::Browse if p.songs.is_empty() => " n new song · q quit",
-        Mode::Browse => " ↑↓ choose · enter open · n new song · p purge unused takes · r refresh · q quit",
-        Mode::NewSong(_) => " enter create and open · esc cancel",
-        Mode::ConfirmPurge(_) => " y purge · any other key cancels",
+/// While the file window is open: a box in the middle saying where to look.
+fn draw_choosing(f: &mut Frame, area: Rect) {
+    let lines = vec![
+        Line::styled("Choose audio files or a folder", Style::new().add_modifier(Modifier::BOLD)),
+        Line::raw("in the window that opened."),
+        Line::raw(""),
+        Line::styled(format!("Up to {NUM_TRACKS} files, one per track."), dim()),
+        Line::styled("Cancel there to come back.", dim()),
+    ];
+    draw_box(f, area, " IMPORT ", lines, true);
+}
+
+/// A box in the middle of `area` with a rounded border like the counter's,
+/// for a question or a text field. Long lines wrap.
+pub fn draw_box(f: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, centered: bool) {
+    const PAD_X: u16 = 3;
+    let widest = lines.iter().map(|l| l.width() as u16).max().unwrap_or(0);
+    let width = (widest + 2 * PAD_X + 2).clamp(46, 72).min(area.width);
+    let inner = width.saturating_sub(2 * PAD_X + 2).max(1);
+    let rows: u16 = lines.iter().map(|l| (l.width() as u16).div_ceil(inner).max(1)).sum();
+    // Padding above and below only when there is room for it.
+    let pad_y = if area.height >= rows + 4 { 1 } else { 0 };
+    let height = (rows + 2 + 2 * pad_y).min(area.height);
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
     };
-    f.render_widget(Paragraph::new(Line::styled(hint, dim())), keys);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(highlight()))
+        .title(Line::styled(title.to_string(), Style::new().fg(accent())).centered())
+        .padding(Padding::new(PAD_X, PAD_X, pad_y, pad_y));
+    let mut text = Paragraph::new(lines).wrap(Wrap { trim: false }).block(block);
+    if centered {
+        text = text.centered();
+    }
+    f.render_widget(Clear, rect);
+    f.render_widget(text, rect);
+}
+
+/// Key hints ("enter open · n new song · …") as lines of at most `width`
+/// characters, broken between hints so a key stays with what it does.
+fn wrap_keys(hint: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in hint.trim_start().split(" · ") {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 3 + part.chars().count() <= width => {
+                line.push_str(" · ");
+                line.push_str(part);
+            }
+            _ => lines.push(format!(" {part}")),
+        }
+    }
+    lines
+}
+
+/// The files about to be imported: which track each goes on, and how.
+/// Returns the space under the table.
+fn draw_import(f: &mut Frame, area: Rect, tracks: &[ImportTrack], root: &Path) -> Rect {
+    let rate = import::song_rate(tracks, 0);
+    let header = Row::new(["TRACK", "NAME", "FILE", "LENGTH", ""].map(|h| {
+        let cell = Cell::from(h);
+        cell.style(dim().add_modifier(Modifier::BOLD))
+    }));
+    let rows = tracks.iter().enumerate().map(|(i, t)| {
+        let secs = t.info.frames / t.info.sample_rate.max(1) as u64;
+        let mut notes = Vec::new();
+        if t.info.channels > 1 {
+            notes.push("stereo → mono".to_string());
+        }
+        if rate == 0 {
+            notes.push(format!("{} kHz", t.info.sample_rate as f32 / 1000.0));
+        }
+        if t.pan != 0.0 {
+            notes.push(if t.pan < 0.0 { "panned left" } else { "panned right" }.to_string());
+        }
+        Row::new(vec![
+            Cell::from(Line::from(format!("{}", i + 1)).right_aligned()),
+            Cell::from(t.name.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
+            Cell::from(file_name(&t.file)),
+            Cell::from(Line::from(format!("{:02}:{:02}", secs / 60, secs % 60)).right_aligned()).style(dim()),
+            Cell::from(notes.join(", ")).style(Style::new().fg(YELLOW)),
+        ])
+    });
+    let widths = [
+        Constraint::Length(5),
+        Constraint::Length(crate::app::NAME_MAX as u16 + 1),
+        Constraint::Fill(1),
+        Constraint::Length(6),
+        Constraint::Fill(1),
+    ];
+    let [intro, _, table, below] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(tracks.len() as u16 + 1),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let what = if tracks.len() == 1 { "1 file".to_string() } else { format!("{} files", tracks.len()) };
+    let how = if rate == 0 { "converted to the new-song rate" } else { "kept at their own rate" };
+    let text = format!("Import {what} as a new song in {}, one per track ({how}).", tilde(root));
+    let intro = Rect { x: intro.x + 3, width: intro.width.min(100).saturating_sub(3), ..intro };
+    f.render_widget(Paragraph::new(Line::styled(text, dim())).wrap(Wrap { trim: true }), intro);
+    let table_area = Rect { x: table.x + 1, width: table.width.min(100).saturating_sub(1), ..table };
+    f.render_widget(Table::new(rows, widths).header(header).column_spacing(2), table_area);
+    below
 }
 
 fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
@@ -389,7 +694,7 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
         let lines = vec![
             Line::raw(""),
             Line::styled("   No songs here yet.", dim()),
-            Line::styled("   Press n to start one.", dim()),
+            Line::styled("   Press n to start one, or i to import stems from another program.", dim()),
         ];
         f.render_widget(Paragraph::new(lines), area);
         return;
@@ -462,6 +767,7 @@ mod tests {
             table: TableState::default().with_selected(Some(0)),
             mode: Mode::Browse,
             status: None,
+            choosing: false,
         };
         let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
@@ -469,10 +775,6 @@ mod tests {
         for want in ["first-takes", "03:42", "2 h ago", "12 MB", "3.4 MB", "98 MB", "2 songs · 110 MB", "unused"] {
             assert!(text.contains(want), "missing {want:?}");
         }
-        p.mode = Mode::ConfirmPurge(PurgeMethod::Trash);
-        term.draw(|f| draw_picker(f, &mut p)).unwrap();
-        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("Move 1 unused take (3.4 MB) from first-takes to the Trash?"));
         // The selected song is a blue bar across the whole row (reverse video,
         // so the theme's blue).
         let buf = term.backend().buffer();
@@ -484,6 +786,80 @@ mod tests {
                 .iter()
                 .all(|&x| buf[(x, y)].fg == highlight() && buf[(x, y)].modifier.contains(Modifier::REVERSED))
         );
+        p.mode = Mode::ConfirmPurge(PurgeMethod::Trash);
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Move 1 unused take (3.4 MB) from first-takes to the Trash?"));
+    }
+
+    #[test]
+    fn import_shows_each_file_on_its_track() {
+        use tape_engine::import::AudioInfo;
+        let track = |file: &str, name: &str, channels| ImportTrack {
+            file: PathBuf::from(format!("/stems/{file}")),
+            name: name.into(),
+            pan: 0.0,
+            info: AudioInfo { sample_rate: 44_100, channels, frames: 44_100 * 200 },
+        };
+        let tracks = vec![track("Song_01_Kick.wav", "Kick", 1), track("Song_02_Lead Vocal.wav", "LdVox", 2)];
+        let mut p = Picker {
+            root: PathBuf::from("/songs"),
+            songs: Vec::new(),
+            table: TableState::default(),
+            mode: Mode::Import(tracks, Input("Song Stems".into())),
+            status: None,
+            choosing: false,
+        };
+        p.choosing = true;
+        let mut term = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("╭─") && text.contains("Choose audio files or a folder"));
+        p.choosing = false;
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        for want in [
+            "Import 2 files",
+            "kept at their own rate",
+            "LdVox",
+            "Song_02_Lead Vocal.wav",
+            "03:20",
+            "stereo → mono",
+            "Song name  Song Stems",
+            "IMPORT",
+        ] {
+            assert!(text.contains(want), "missing {want:?}");
+        }
+    }
+
+    #[test]
+    fn key_hints_wrap_between_hints() {
+        let lines = wrap_keys(" ↑↓ choose · enter open · n new song · i import", 26);
+        assert_eq!(lines, [" ↑↓ choose · enter open", " n new song · i import"]);
+    }
+
+    #[test]
+    fn delete_explains_that_the_audio_goes_too() {
+        let mut p = Picker {
+            root: PathBuf::from("/songs"),
+            songs: vec![song("demo", 98_000_000, 0)],
+            table: TableState::default().with_selected(Some(0)),
+            mode: Mode::ConfirmDelete(PurgeMethod::Trash),
+            status: None,
+            choosing: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        for want in ["DELETE SONG", "Move demo to the Trash?", "audio", "98 MB", "put it back", "y / n"] {
+            assert!(text.contains(want), "missing {want:?}");
+        }
+        p.mode = Mode::ConfirmDelete(PurgeMethod::Delete);
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        for want in ["Delete demo for good?", "can't be undone", "y delete for good"] {
+            assert!(text.contains(want), "missing {want:?}");
+        }
     }
 
     #[test]

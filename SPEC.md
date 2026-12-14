@@ -14,7 +14,7 @@ Status: draft. Open decisions are listed at the end.
   lock-free ring buffers.
 - **Minimal display.** Tape counter, transport state, track status, and an input
   level meter for each armed track only (to avoid clipped takes), one line
-  per armed track. The locate-point line only shows once a point is stored.
+  per armed track. The locate-point line only shows once a point is set.
 - **Keyboard driven, latching transport.** Transport keys latch like a real deck:
   press fast forward and it winds until you press stop or another transport key.
   The stop key (`.`) stops; pressed again on a stopped tape it returns to where
@@ -113,7 +113,7 @@ Status: draft. Open decisions are listed at the end.
   Light and hot are meant to be subtle: at the level check's −10 dBFS target
   light squashes about 0.3 dB, hot 0.6 dB and distorted 1.6 dB (at −6 dBFS:
   0.7, 1.4 and 3.4 dB), loud highs more. No noise, wow or flutter. Exports go
-  through it too (tracks for a DAW included). It costs about 3% of one core for
+  through it too (stems for a DAW included). It costs about 3% of one core for
   8 tracks and delays playback by 15 frames (0.3 ms) while on.
 - Smoothed parameter changes (no zipper noise).
 
@@ -127,11 +127,11 @@ Status: draft. Open decisions are listed at the end.
 - Record is entered as on a deck: record + play (or punch into record while playing).
 - Wind speed for rewind and fast forward: fixed, for example 10× (configurable later).
 - Return to zero.
-- Locate points: store and recall four memory positions (like an auto-locator).
+- Locate points: set and recall four memory positions (like an auto-locator).
 - **L and R markers** mark where the song starts and ends; every export covers
   L to R. `<` sets L at the current position and `>` sets R; pressing it again at
   the same position clears it. Without markers L is the start of the tape and R
-  is where the last audio ends. L must be before R. `l <` and `l >` go to them.
+  is where the last audio ends. L must be before R. `l l` and `l r` go to them.
   Both are saved in the song and shown in the counter box (dimmed when automatic).
 - Wind (rewind / fast forward) accelerates like a tape transport: it starts slow
   and speeds up to about 30× while held latched.
@@ -189,14 +189,17 @@ Status: draft. Open decisions are listed at the end.
 - An optional 000–999 counter mode is a later idea.
 
 ### Export
-`e` then a letter exports the song from L to R, faster than real time:
-- `w` **mix**: the master bus, with the current faders, pans, mutes and solos, to
-  a stereo 24-bit WAV at the song's rate: `mixdown/mixdown-NNN.wav`.
-- `m` **mix + MP3**: the same WAV plus `mixdown/mixdown-NNN.mp3`: 320 kbps
-  constant bit rate, joint stereo, LAME at its best quality setting, the song
-  name as its title. Songs above 48 kHz are resampled to 48 kHz for the MP3.
-- `t` **tracks for a DAW**: one mono 24-bit WAV per track in
-  `tracks/tracks-NNN/`, named by number and name (`02 El.Bass.wav`,
+`e` then a letter exports the song from L to R, faster than real time. Pressing
+`e` twice does the usual thing:
+- `e` **mix, WAV + MP3**: the master bus, with the current faders, pans, mutes
+  and solos, to a stereo 24-bit WAV at the song's rate,
+  `mixdown/mixdown-NNN.wav`, plus `mixdown/mixdown-NNN.mp3`: 320 kbps constant
+  bit rate, joint stereo, LAME at its best quality setting, the song name as its
+  title. Songs above 48 kHz are resampled to 48 kHz for the MP3.
+- `w` **mix, WAV only**.
+- `m` **mix, MP3 only**.
+- `t` **stems for a DAW**: one mono 24-bit WAV per track in
+  `stems/stems-NNN/`, named by number and name (`02 El.Bass.wav`,
   `03 Track 3.wav`). Unprocessed (no fader, pan, mute or solo), all starting at
   L and the same length, with silence where nothing is recorded, so they line up
   when dropped into a DAW at the same point. Tracks with no audio between L and R

@@ -96,9 +96,9 @@ pub fn next_mixdown_base(dir: &Path) -> PathBuf {
         .expect("unbounded range")
 }
 
-/// Next free `tracks-NNN` folder in `dir`.
-pub fn next_tracks_dir(dir: &Path) -> PathBuf {
-    (1..).map(|i| dir.join(format!("tracks-{i:03}"))).find(|p| !p.exists()).expect("unbounded range")
+/// Next free `stems-NNN` folder in `dir`.
+pub fn next_stems_dir(dir: &Path) -> PathBuf {
+    (1..).map(|i| dir.join(format!("stems-{i:03}"))).find(|p| !p.exists()).expect("unbounded range")
 }
 
 /// File name for a track in a DAW export: "01 El.Bass.wav", "02 Track 2.wav".
@@ -148,7 +148,7 @@ pub fn start(spec: ExportSpec, target: String) -> BounceJob {
     let handle = std::thread::Builder::new()
         .name("tape-export".into())
         .spawn(move || match spec.kind {
-            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Share => render_mix(&spec, &p, &c),
+            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Mp3 | ExportKind::Share => render_mix(&spec, &p, &c),
             ExportKind::Tracks => render_tracks(&spec, &p, &c),
         })
         .expect("spawn export thread");
@@ -185,15 +185,15 @@ fn for_each_chunk(
 fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
     let wav_path = spec.out.with_extension("wav");
     let mp3_path = spec.out.with_extension("mp3");
-    // A share is the MP3 alone; the others always have the WAV.
+    // An MP3 export and a share are the MP3 alone; the others have the WAV.
     let mut wav = match spec.kind {
-        ExportKind::Share => None,
+        ExportKind::Mp3 | ExportKind::Share => None,
         _ => Some(
             hound::WavWriter::create(&wav_path, wav_spec(2, spec.session.sample_rate)).map_err(|e| e.to_string())?,
         ),
     };
     let mut mp3 = match spec.kind {
-        ExportKind::MixAndMp3 | ExportKind::Share => {
+        ExportKind::MixAndMp3 | ExportKind::Mp3 | ExportKind::Share => {
             Some(Mp3Writer::create(&mp3_path, spec.session.sample_rate, &spec.title)?)
         }
         _ => None,
@@ -279,8 +279,8 @@ fn render_tracks(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -
         w.finalize().map_err(|e| e.to_string())?;
     }
     let folder = spec.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let count = if used.len() == 1 { "1 track".to_string() } else { format!("{} tracks", used.len()) };
-    Ok(format!("{count} in tracks/{folder}/"))
+    let count = if used.len() == 1 { "1 stem".to_string() } else { format!("{} stems", used.len()) };
+    Ok(format!("{count} in stems/{folder}/"))
 }
 
 /// A stereo MP3 file: 320 kbps constant bit rate, LAME's best quality.
@@ -418,15 +418,15 @@ mod tests {
         };
         let (p, c) = (AtomicU32::new(0), AtomicBool::new(false));
 
-        let msg = render_tracks(&spec(ExportKind::Tracks, dir.join("tracks/tracks-001")), &p, &c).unwrap();
-        assert_eq!(msg, "1 track in tracks/tracks-001/");
-        let mut r = hound::WavReader::open(dir.join("tracks/tracks-001/02 El.Bass.wav")).unwrap();
+        let msg = render_tracks(&spec(ExportKind::Tracks, dir.join("stems/stems-001")), &p, &c).unwrap();
+        assert_eq!(msg, "1 stem in stems/stems-001/");
+        let mut r = hound::WavReader::open(dir.join("stems/stems-001/02 El.Bass.wav")).unwrap();
         assert_eq!(r.duration(), 96_000, "L to R");
         let samples: Vec<i32> = r.samples::<i32>().map(Result::unwrap).collect();
         assert_eq!(samples[23_999], 0, "silence before the take");
         assert_eq!(samples[24_000], to_24(0.5), "the take, unprocessed");
         assert_eq!(samples[72_000], 0, "silence after it");
-        assert!(!dir.join("tracks/tracks-001/01 Track 1.wav").exists(), "empty tracks are left out");
+        assert!(!dir.join("stems/stems-001/01 Track 1.wav").exists(), "empty tracks are left out");
         assert_eq!(p.load(Ordering::Relaxed), 1000);
 
         std::fs::create_dir_all(dir.join("mixdown")).unwrap();
@@ -435,12 +435,16 @@ mod tests {
         let r = hound::WavReader::open(dir.join("mixdown/mixdown-001.wav")).unwrap();
         assert_eq!((r.spec().channels, r.duration()), (2, 96_000));
         assert!(std::fs::metadata(dir.join("mixdown/mixdown-001.mp3")).unwrap().len() > 50_000);
+        let msg = render_mix(&spec(ExportKind::Mp3, dir.join("mixdown/mixdown-002")), &p, &c).unwrap();
+        assert_eq!(msg, "mixdown/mixdown-002.mp3");
+        assert!(!dir.join("mixdown/mixdown-002.wav").exists(), "MP3 only");
+        assert!(std::fs::metadata(dir.join("mixdown/mixdown-002.mp3")).unwrap().len() > 50_000);
 
         // With tape on, the take is shaped but stays where it was on the counter.
-        let mut taped = spec(ExportKind::Tracks, dir.join("tracks/tracks-002"));
+        let mut taped = spec(ExportKind::Tracks, dir.join("stems/stems-002"));
         taped.snap.tape = TapeMode::Light;
         render_tracks(&taped, &p, &c).unwrap();
-        let mut r = hound::WavReader::open(dir.join("tracks/tracks-002/02 El.Bass.wav")).unwrap();
+        let mut r = hound::WavReader::open(dir.join("stems/stems-002/02 El.Bass.wav")).unwrap();
         let taped: Vec<i32> = r.samples::<i32>().map(Result::unwrap).collect();
         assert_eq!(taped.len(), 96_000);
         assert!(taped[..23_980].iter().all(|&s| s == 0), "nothing before the take");

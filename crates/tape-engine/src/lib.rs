@@ -8,6 +8,7 @@
 mod bounce;
 pub mod ca;
 mod disk;
+pub mod import;
 pub mod library;
 pub mod midi;
 pub mod project;
@@ -641,15 +642,15 @@ impl Engine {
         let (out, target) = match kind {
             // Sharing replaces one file: the song's shared mix, not a mixdown to keep.
             ExportKind::Share => (self.project.mixdown_dir().join("share"), "mixdown/share.mp3".to_string()),
-            ExportKind::Mix | ExportKind::MixAndMp3 => {
+            ExportKind::Mix | ExportKind::MixAndMp3 | ExportKind::Mp3 => {
                 let base = bounce::next_mixdown_base(&self.project.mixdown_dir());
                 let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 (base, format!("mixdown/{name}"))
             }
             ExportKind::Tracks => {
-                let dir = bounce::next_tracks_dir(&self.project.tracks_dir());
+                let dir = bounce::next_stems_dir(&self.project.stems_dir());
                 let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (dir, format!("tracks/{name}/"))
+                (dir, format!("stems/{name}/"))
             }
         };
         let spec = bounce::ExportSpec {

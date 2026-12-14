@@ -26,17 +26,30 @@ cargo run --bin tejp
 ```
 
 The first time, Tejp asks where to keep songs (Enter accepts `~/Music/Tejp`).
-After that it opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
-new one and `p` purges takes a song no longer uses. Sizes in the list cover the
-whole song folder; UNUSED is what a purge would free. `q` in a song goes back to
-the list.
+Then it opens straight into a song: the one you had open last time, or with no
+songs yet a new "Untitled" with track 1 armed, so `r` starts recording. When the
+first take of an untitled song stops, Tejp asks what the song is called.
+
+`q` in a song opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
+new one, `d` moves a song's whole folder (audio included) to the Trash, and `p`
+purges takes a song no longer uses. Sizes in the list cover the
+whole song folder; UNUSED is what a purge would free.
+
+`i` imports a song from another program: pick up to 8 audio files, or a folder
+of stems, in the Mac's file window. Each file becomes a track that starts at
+the top of the tape (mixed to mono; WAV, AIFF, CAF, MP3, M4A and FLAC). Track
+names come from the file names: track numbers, the song name repeated in every
+file and words like "Stem" or "120bpm" are dropped, and long names get the usual
+studio short forms ("Lead Vocal" → LdVox, "Overheads" → OH). Files named "… L"
+and "… R" are panned. Stems at 44.1 or 48 kHz keep their rate; others are
+converted.
 
 To open a song directly, name it: `cargo run --bin tejp -- my-song` opens or
 creates `my-song` in the songs folder. Anything with a `/` is a path instead
 (`./somewhere/my-song`).
 
 Each song is a folder: `session.json`, every take in `audio/` as a 24-bit WAV,
-and exports in `mixdown/` and `tracks/`. Copy, rename or delete songs in Finder.
+and exports in `mixdown/` and `stems/`. Copy, rename or delete songs in Finder.
 
 The first time, macOS asks whether your terminal may use the microphone. Allow it.
 Until you answer, Tejp waits at startup.
@@ -82,10 +95,10 @@ Every key works whatever section has focus, so you can set L while recording.
 | o | monitor mode (auto / input / off) |
 | , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitor mode (this song) |
 | w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
-| l 1–4 / L 1–4 | go to / store locate point |
-| < / > | set L / R, where the song starts and ends (again clears); `l <` / `l >` go there |
+| l 1–4 / L 1–4 | go to / set locate point |
+| < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `l l` / `l r` go there |
 | u | undo the last take (every track recorded in it) |
-| e w / e m / e t / e s | export L–R: mix WAV / mix WAV + 320 kbps MP3 / one WAV per track for a DAW / share link (MP3 to your server) |
+| e e / e w / e m / e t / e s | export L–R: mix as WAV + 320 kbps MP3 / WAV only / MP3 only / stems for a DAW (one WAV per track) / share link (MP3 to your server) |
 | q | back to the song list, or quit (everything is saved) |
 
 ## MIDI remote
