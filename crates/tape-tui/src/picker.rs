@@ -152,6 +152,8 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
 enum Mode {
     Browse,
     NewSong(Input),
+    /// The selected song's new name.
+    Rename(Input),
     /// Files chosen for import, shown with their track names; the input is the
     /// new song's name.
     Import(Vec<ImportTrack>, Input),
@@ -243,6 +245,11 @@ pub fn pick(
                         }
                     }
                     KeyCode::Char('n') => p.mode = Mode::NewSong(Input::default()),
+                    KeyCode::Char('N') => {
+                        if let Some(song) = p.selected() {
+                            p.mode = Mode::Rename(Input(song.name.clone()));
+                        }
+                    }
                     KeyCode::Char('i') => {
                         p.choosing = true;
                         terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
@@ -294,6 +301,29 @@ pub fn pick(
                         p.status = None;
                     }
                     p.mode = Mode::NewSong(input);
+                }
+            },
+            Mode::Rename(mut input) => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    let Some(song) = p.selected().cloned() else { continue };
+                    match rename_song(&song.dir, &input.0) {
+                        Ok(Some(dir)) => {
+                            p.rescan(Some(&dir));
+                            p.status = Some((format!("Renamed {} to {}", song.name, input.0.trim()), GREEN));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            p.status = Some((e, RED));
+                            p.mode = Mode::Rename(input);
+                        }
+                    }
+                }
+                _ => {
+                    if input.edit(&key) {
+                        p.status = None;
+                    }
+                    p.mode = Mode::Rename(input);
                 }
             },
             Mode::Import(tracks, mut input) => match key.code {
@@ -439,17 +469,47 @@ fn takes(n: usize) -> String {
 /// Check a new song name and return its folder.
 pub fn new_song_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
+    check_name(name)?;
+    let dir = root.join(name);
+    if dir.exists() {
+        return Err(format!("There is already a {name} in {}", tilde(root)));
+    }
+    Ok(dir)
+}
+
+fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Type a name for the song".into());
     }
     if name.contains('/') || name.contains(':') || name.starts_with('.') {
         return Err("A song name can't contain / or : or start with a dot".into());
     }
-    let dir = root.join(name);
-    if dir.exists() {
+    Ok(())
+}
+
+/// Check a new name for the song in `dir` and return its new folder, or
+/// None if the name is the same. Only the case may change too ("sun rise" to
+/// "Sun Rise"), though the Mac sees those as the same folder.
+pub fn renamed_song_dir(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let name = name.trim();
+    check_name(name)?;
+    let old = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if name == old {
+        return Ok(None);
+    }
+    let root = dir.parent().unwrap_or(dir);
+    let new = root.join(name);
+    if new.exists() && name.to_lowercase() != old.to_lowercase() {
         return Err(format!("There is already a {name} in {}", tilde(root)));
     }
-    Ok(dir)
+    Ok(Some(new))
+}
+
+/// Rename the song in `dir` to `name`; its new folder, or None if unchanged.
+pub fn rename_song(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let Some(new) = renamed_song_dir(dir, name)? else { return Ok(None) };
+    std::fs::rename(dir, &new).map_err(|e| format!("Couldn't rename the song: {e}"))?;
+    Ok(Some(new))
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago", "4 months ago".
@@ -480,9 +540,10 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
     let hint = match p.mode {
         Mode::Browse if p.songs.is_empty() => " `n` new song · `i` import · `q` quit",
         Mode::Browse => {
-            " `↑↓` choose · `enter` open · `n` new song · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+            " `↑↓` choose · `enter` open · `n` new song · `N` rename · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
         }
         Mode::NewSong(_) => " `enter` create and open · `esc` cancel",
+        Mode::Rename(_) => " `enter` rename · `esc` cancel",
         Mode::Import(..) => " type the song's name · `enter` import and open · `esc` cancel",
         Mode::ConfirmPurge(_) => " `y` purge · any other key cancels",
         Mode::ConfirmDelete(PurgeMethod::Trash) => " `y` move to the Trash · any other key cancels",
@@ -546,6 +607,11 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
             let mut lines = vec![input.line("Name  ")];
             lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
             draw_box(f, box_area, " NEW SONG ", lines, false);
+        }
+        Mode::Rename(input) => {
+            let mut lines = vec![input.line("Name  ")];
+            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            draw_box(f, box_area, " RENAME SONG ", lines, false);
         }
         Mode::Import(_, input) => {
             let mut lines = vec![input.line("Song name  ")];
@@ -893,5 +959,27 @@ mod tests {
         assert!(new_song_dir(&root, "a/b").is_err());
         assert!(new_song_dir(&root, ".hidden").is_err());
         assert_eq!(new_song_dir(&root, " my song ").unwrap(), root.join("my song"));
+    }
+
+    #[test]
+    fn songs_are_renamed_with_their_folder() {
+        let root = std::env::temp_dir().join(format!("tape-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sun rise/audio")).unwrap();
+        std::fs::create_dir_all(root.join("Taken")).unwrap();
+        let song = root.join("sun rise");
+        assert_eq!(renamed_song_dir(&song, " sun rise ").unwrap(), None, "the same name changes nothing");
+        assert!(renamed_song_dir(&song, "Taken").unwrap_err().contains("already"));
+        assert!(renamed_song_dir(&song, "a:b").is_err());
+
+        // Only the case: the Mac's disks see the same folder, which is fine.
+        let cased = rename_song(&song, "Sun Rise").unwrap().unwrap();
+        assert_eq!(cased, root.join("Sun Rise"));
+        let names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.contains(&"Sun Rise".into()), "{names:?}");
+
+        let moved = rename_song(&cased, "Sunset").unwrap().unwrap();
+        assert!(moved.join("audio").is_dir() && !cased.exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

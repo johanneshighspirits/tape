@@ -33,7 +33,7 @@ Finder, the songs folder and every song folder Tejp opens wear its icon (made
 from `assets/icon.svg` by `scripts/make-icon.sh`).
 
 `q` in a song opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
-new one, `d` moves a song's whole folder (audio included) to the Trash, and `p`
+new one, `N` renames one (`N` in a song does too), `d` moves a song's whole folder (audio included) to the Trash, and `p`
 purges takes a song no longer uses. Sizes in the list cover the
 whole song folder; UNUSED is what a purge would free.
 
@@ -92,6 +92,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | A | disarm all tracks |
 | g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
+| N | rename the song (when stopped): its folder gets the new name too |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
 | + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
 | i | input channel for the track |

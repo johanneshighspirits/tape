@@ -160,8 +160,10 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
 
 /// After the first take of an untitled song: what to call it.
 fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInfo) {
+    let question =
+        if dialog.renaming { "What should the song be called?" } else { "Nice take! What's the song called?" };
     let mut lines = vec![
-        Line::styled("Nice take! What's the song called?", Style::new().add_modifier(Modifier::BOLD)),
+        Line::styled(question, Style::new().add_modifier(Modifier::BOLD)),
         Line::raw(""),
         Line::from(vec![
             Span::styled("Name  ", dim()),
@@ -174,8 +176,10 @@ fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInf
         lines.push(Line::styled(e.clone(), Style::new().fg(RED)));
     }
     lines.push(Line::raw(""));
-    lines.push(keyed_line(&format!("`enter` saves it · `esc` keeps {}", info.project_name), dim()));
-    crate::picker::draw_box(f, app_area(f.area()), " NAME THE SONG ", lines, false);
+    let save = if dialog.renaming { "renames it" } else { "saves it" };
+    lines.push(keyed_line(&format!("`enter` {save} · `esc` keeps {}", info.project_name), dim()));
+    let title = if dialog.renaming { " RENAME THE SONG " } else { " NAME THE SONG " };
+    crate::picker::draw_box(f, app_area(f.area()), title, lines, false);
 }
 
 /// The settings page (`,`): preferences for every song, then this song's.
@@ -1519,6 +1523,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("A", "disarm all tracks"),
         ("g", "level check: play for 5 s, then the gain is set or suggested"),
         ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
+        ("N", "rename the song (when stopped)"),
         ("enter", "track info: where the tracks have audio, is the counter free"),
         ("i  I", "next / previous input channel"),
         ("k", "stereo: the track and its neighbour (1–2, 3–4…) as one, or mono again"),
@@ -2328,6 +2333,29 @@ mod tests {
         app.song_name = Some(NameSong::default());
         press(&mut app, KeyCode::Esc);
         assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, None));
+
+        // N renames a song, starting from its name; the same name changes nothing.
+        let shift =
+            |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT), &snap, &info);
+        shift(&mut app, 'N');
+        assert_eq!(app.song_name.as_ref().map(|d| (d.input.as_str(), d.renaming)), Some(("Untitled", true)));
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("RENAME THE SONG") && text.contains("enter renames it"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, None));
+        shift(&mut app, 'N');
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.song_renamed.as_deref(), Some("Untitled2"));
+
+        // Not while the tape moves: the song closes and opens again to rename.
+        app.song_renamed = None;
+        let mut moving = Deck::new(48_000);
+        moving.handle(&tape_core::Command::Play);
+        let snap = moving.snapshot(false, [false; NUM_TRACKS]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), &snap, &info);
+        assert!(app.song_name.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -83,11 +83,13 @@ pub const NAME_MAX: usize = 7;
 /// Longest song name (a folder name) typed in the app.
 pub const SONG_NAME_MAX: usize = 60;
 
-/// The dialog naming an untitled song.
+/// The dialog naming an untitled song, or renaming one (`N`).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct NameSong {
     pub input: String,
     pub error: Option<String>,
+    /// Renaming a song that has a name (not naming an untitled one).
+    pub renaming: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,16 +461,17 @@ impl App {
         if let Some(dialog) = &mut self.song_name {
             let input = &mut dialog.input;
             match key.code {
-                KeyCode::Enter => {
-                    let root = info.project_dir.parent().unwrap_or(&info.project_dir);
-                    match crate::picker::new_song_dir(root, input) {
-                        Ok(_) => {
-                            self.song_renamed = Some(input.trim().to_string());
-                            self.song_name = None;
-                        }
-                        Err(e) => dialog.error = Some(e),
+                KeyCode::Enter => match crate::picker::renamed_song_dir(&info.project_dir, input) {
+                    Ok(Some(_)) => {
+                        self.song_renamed = Some(input.trim().to_string());
+                        self.song_name = None;
                     }
-                }
+                    Ok(None) => {
+                        self.song_name = None;
+                        self.info(format!("Kept as {}", info.project_name));
+                    }
+                    Err(e) => dialog.error = Some(e),
+                },
                 KeyCode::Esc => {
                     self.song_name = None;
                     self.info(format!("Kept as {}", info.project_name));
@@ -851,6 +854,14 @@ impl App {
                     self.naming = Some(self.names[self.selected].clone());
                 } else {
                     self.info("The master can't be renamed: select a track with `1–8`");
+                }
+            }
+            KeyCode::Char('N') => {
+                if snap.transport == TransportState::Stopped {
+                    let input = info.project_name.clone();
+                    self.song_name = Some(NameSong { input, error: None, renaming: true });
+                } else {
+                    self.info("Stop first to rename the song");
                 }
             }
             KeyCode::Char('A') => {
