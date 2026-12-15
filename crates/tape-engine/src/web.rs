@@ -21,6 +21,11 @@ use tape_core::remote::Remote;
 pub const PORTS: std::ops::RangeInclusive<u16> = 7474..=7484;
 
 const PAGE: &str = include_str!("remote.html");
+/// The home-screen icon, for "Add to Home Screen".
+const ICON: &[u8] = include_bytes!("../../../web/public/apple-touch-icon.png");
+/// A tiny silent video: playing it keeps a phone's screen on where the page
+/// can't ask for that (plain http over Wi-Fi isn't a "secure" page).
+const AWAKE: &[u8] = include_bytes!("../../../assets/awake.mp4");
 /// Commands not collected yet are dropped past this many.
 const QUEUE_MAX: usize = 32;
 /// Longest request read (the phone's requests are a few hundred bytes).
@@ -181,11 +186,11 @@ fn serve(mut stream: TcpStream, st: &State) {
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
+    let _ = stream.write_all(&body);
 }
 
 /// The answer to a request: (status line, content type, body).
-fn respond(request: &str, st: &State) -> (&'static str, &'static str, String) {
+fn respond(request: &str, st: &State) -> (&'static str, &'static str, Vec<u8>) {
     const TEXT: &str = "text/plain; charset=utf-8";
     let mut words = request.lines().next().unwrap_or("").split(' ');
     let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
@@ -194,13 +199,15 @@ fn respond(request: &str, st: &State) -> (&'static str, &'static str, String) {
         query.split('&').find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('='))).unwrap_or("")
     };
     match (method, path) {
-        ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
+        ("GET", "/") => ("200 OK", "text/html; charset=utf-8", PAGE.into()),
+        ("GET", "/icon.png") => ("200 OK", "image/png", ICON.into()),
+        ("GET", "/awake.mp4") => ("200 OK", "video/mp4", AWAKE.into()),
         (_, "/state" | "/cmd") if !same(param("k"), &st.token) => {
-            ("403 Forbidden", TEXT, "Scan the QR code in Tejp again (w).".into())
+            ("403 Forbidden", TEXT, b"Scan the QR code in Tejp again (w).".into())
         }
         ("GET", "/state") => {
             *lock(&st.seen) = Some(Instant::now());
-            ("200 OK", "application/json", lock(&st.status).clone())
+            ("200 OK", "application/json", lock(&st.status).clone().into())
         }
         ("POST", "/cmd") => match Remote::from_name(param("c")) {
             Some(cmd) => {
@@ -208,11 +215,11 @@ fn respond(request: &str, st: &State) -> (&'static str, &'static str, String) {
                 if events.len() < QUEUE_MAX {
                     events.push_back(cmd);
                 }
-                ("204 No Content", TEXT, String::new())
+                ("204 No Content", TEXT, Vec::new())
             }
-            None => ("400 Bad Request", TEXT, "unknown command".into()),
+            None => ("400 Bad Request", TEXT, b"unknown command".into()),
         },
-        _ => ("404 Not Found", TEXT, "not here".into()),
+        _ => ("404 Not Found", TEXT, b"not here".into()),
     }
 }
 
@@ -228,9 +235,10 @@ mod tests {
     fn request(port: u16, line: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "{line} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
-        out
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        // The head is text; an image or video body need not be.
+        String::from_utf8_lossy(&out).into_owned()
     }
 
     #[test]
@@ -242,6 +250,8 @@ mod tests {
         assert!(web.url(Ipv4Addr::new(10, 0, 0, 2)).starts_with("http://10.0.0.2:"));
 
         assert!(request(port, "GET /").contains("<!DOCTYPE html>"));
+        assert!(request(port, "GET /icon.png").contains("Content-Type: image/png"));
+        assert!(request(port, "GET /awake.mp4").contains("Content-Type: video/mp4"));
         web.set_status(r#"{"pos":5}"#.into());
         assert!(!web.phone_connected());
         assert!(request(port, &format!("GET /state?k={token}")).ends_with(r#"{"pos":5}"#));

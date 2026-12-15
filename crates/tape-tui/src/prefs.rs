@@ -73,6 +73,8 @@ const VOLUME_MIN_DB: f32 = -30.0;
 const VOLUME_STEP_DB: f32 = 2.0;
 /// Scrub speeds to choose from (× play speed).
 const SCRUB_SPEEDS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+/// Screen rates to choose from, frames per second while anything moves.
+pub const SCREEN_RATES: [u32; 4] = [60, 30, 20, 12];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -92,6 +94,9 @@ pub struct Prefs {
     /// Let MIDI and the phone record (punch in). On by default; turn it off
     /// so a stray press on a controller can't record over a take.
     pub remote_record: bool,
+    /// Frames per second while the tape or a meter moves. A still screen is
+    /// never redrawn, whatever this is.
+    pub screen_rate: u32,
 }
 
 impl Default for Prefs {
@@ -104,6 +109,7 @@ impl Default for Prefs {
             scrub_speed: tape_core::deck::SCRUB_SPEED,
             midi_remote: true,
             remote_record: true,
+            screen_rate: 30,
         }
     }
 }
@@ -118,6 +124,7 @@ pub enum Pref {
     ScrubSpeed,
     MidiRemote,
     RemoteRecord,
+    ScreenRate,
 }
 
 impl Pref {
@@ -130,6 +137,7 @@ impl Pref {
             Pref::ScrubSpeed => "Scrub speed",
             Pref::MidiRemote => "MIDI remote (MMC)",
             Pref::RemoteRecord => "Remote may record",
+            Pref::ScreenRate => "Screen rate",
         }
     }
 
@@ -142,6 +150,7 @@ impl Pref {
             Pref::ScrubSpeed => "How fast a nudge plays the tape: slower is easier to follow.",
             Pref::MidiRemote => "Play, stop, wind and locate from MIDI Machine Control.",
             Pref::RemoteRecord => "MIDI and phone: off ignores record, so a stray press can't punch in.",
+            Pref::ScreenRate => "While anything moves. Lower is lighter on slow Macs.",
         }
     }
 }
@@ -183,6 +192,12 @@ impl Prefs {
             }
             Pref::MidiRemote => self.midi_remote = !self.midi_remote,
             Pref::RemoteRecord => self.remote_record = !self.remote_record,
+            Pref::ScreenRate => {
+                // → is smoother (higher), ← lighter (lower).
+                let i = SCREEN_RATES.iter().position(|&r| r <= self.screen_rate).unwrap_or(1);
+                let i = if up { i.saturating_sub(1) } else { (i + 1).min(SCREEN_RATES.len() - 1) };
+                self.screen_rate = SCREEN_RATES[i];
+            }
         }
     }
 
@@ -195,6 +210,7 @@ impl Prefs {
             Pref::ScrubSpeed => format!("{}×", self.scrub_speed),
             Pref::MidiRemote => on_off(self.midi_remote),
             Pref::RemoteRecord => on_off(self.remote_record),
+            Pref::ScreenRate => format!("{} fps", self.screen_rate),
         }
     }
 }
@@ -233,10 +249,25 @@ mod tests {
     }
 
     #[test]
+    fn screen_rates_step_and_stop_at_the_ends() {
+        let mut p = Prefs::default();
+        assert_eq!(p.screen_rate, 30);
+        p.step(Pref::ScreenRate, true);
+        assert_eq!(p.value_text(Pref::ScreenRate), "60 fps");
+        p.step(Pref::ScreenRate, true);
+        assert_eq!(p.screen_rate, 60, "60 is the most");
+        for _ in 0..5 {
+            p.step(Pref::ScreenRate, false);
+        }
+        assert_eq!(p.screen_rate, 12, "12 is the least");
+    }
+
+    #[test]
     fn missing_prefs_get_defaults() {
         let p: Prefs = serde_json::from_str(r#"{"highlight":"magenta"}"#).unwrap();
         assert_eq!(p.highlight, ThemeColor::Magenta);
         assert_eq!(p.accent, ThemeColor::Cyan);
         assert_eq!(p.scrub_speed, 2.0);
+        assert_eq!(p.screen_rate, 30);
     }
 }

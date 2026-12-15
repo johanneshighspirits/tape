@@ -141,6 +141,11 @@ pub enum Command {
     /// Move the tape by this many frames at once (no wind), e.g. to step back
     /// half a second. Ignored while recording.
     Nudge(i64),
+    /// Wind at this speed (× play speed, negative backwards), like holding the
+    /// reels: the phone remote's drag. It lasts half a second unless sent
+    /// again, so a lost remote can't leave the tape running; 0 stops at once.
+    /// Ignored while recording.
+    Wind(f32),
     StoreLocate(u8),
     RecallLocate(u8),
 

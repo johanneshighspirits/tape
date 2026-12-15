@@ -24,6 +24,8 @@ const LOCATE_SPEEDUP: f64 = 20.0;
 /// the default; the scrub speed preference sets it.
 pub const SCRUB_SPEED: f32 = 2.0;
 const SCRUB_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=8.0;
+/// How long a `Command::Wind` lasts unless sent again, in seconds.
+const HOLD_SECS: f64 = 0.5;
 
 /// A locate in progress: the tape winds from `from` to `to`, speeding up and
 /// slowing down, over `frames` frames of real time.
@@ -55,6 +57,8 @@ pub struct Deck {
     wind_elapsed: u64,
     scrub_speed: f32,
     shuttle: Option<Shuttle>,
+    /// A held wind (`Command::Wind`): speed (× play speed, signed), frames left.
+    held: Option<(f64, u64)>,
     jumped: bool,
 }
 
@@ -77,6 +81,7 @@ impl Deck {
             wind_elapsed: 0,
             scrub_speed: SCRUB_SPEED,
             shuttle: None,
+            held: None,
             jumped: true,
         }
     }
@@ -93,6 +98,21 @@ impl Deck {
     /// (project-level commands such as undo and mixdown).
     pub fn handle(&mut self, cmd: &Command) -> bool {
         use TransportState::*;
+        // Any transport command takes over from a held wind.
+        if matches!(
+            cmd,
+            Command::Play
+                | Command::Stop
+                | Command::Record
+                | Command::Rewind
+                | Command::FastForward
+                | Command::ReturnToZero
+                | Command::Locate(_)
+                | Command::Nudge(_)
+                | Command::RecallLocate(_)
+        ) {
+            self.held = None;
+        }
         match *cmd {
             Command::Play => {
                 self.shuttle = None;
@@ -119,6 +139,7 @@ impl Deck {
             Command::ReturnToZero => self.locate(0),
             Command::Locate(pos) => self.locate(pos),
             Command::Nudge(by) => self.nudge(by),
+            Command::Wind(speed) => self.hold_wind(speed as f64),
             Command::StoreLocate(i) => {
                 if let Some(slot) = self.locates.get_mut(i as usize) {
                     *slot = Some(self.position);
@@ -281,9 +302,31 @@ impl Deck {
         self.state = if to < from { TransportState::Rewinding } else { TransportState::FastForwarding };
     }
 
-    /// True while a nudge is scrubbing the tape.
+    /// Wind at `speed` for a moment (see `Command::Wind`).
+    fn hold_wind(&mut self, speed: f64) {
+        if self.state == TransportState::Recording {
+            return;
+        }
+        if speed == 0.0 || !speed.is_finite() {
+            if self.held.take().is_some() {
+                self.state = TransportState::Stopped;
+            }
+            return;
+        }
+        let speed = speed.signum() * speed.abs().clamp(0.25, WIND_MAX);
+        let dir = if speed < 0.0 { TransportState::Rewinding } else { TransportState::FastForwarding };
+        if self.state != dir || self.held.is_none() {
+            self.jumped = true;
+        }
+        self.shuttle = None;
+        self.state = dir;
+        self.held = Some((speed, (HOLD_SECS * self.sample_rate as f64) as u64));
+    }
+
+    /// True while the tape moves slowly enough to hear it like scrubbing: a
+    /// nudge, or a slow held wind.
     pub fn scrubbing(&self) -> bool {
-        self.shuttle.is_some_and(|s| !s.eased)
+        self.shuttle.is_some_and(|s| !s.eased) || self.held.is_some_and(|(v, _)| v.abs() <= 8.0)
     }
 
     /// True while a locate is winding the tape.
@@ -314,7 +357,19 @@ impl Deck {
             return;
         }
         let secs = self.wind_elapsed as f64 / self.sample_rate as f64;
-        let speed = (WIND_START + secs * WIND_ACCEL_PER_SEC).min(WIND_MAX);
+        let speed = match &mut self.held {
+            Some((_, left)) if *left <= frames as u64 => {
+                // Not sent again in time: let go.
+                self.held = None;
+                self.state = TransportState::Stopped;
+                return;
+            }
+            Some((v, left)) => {
+                *left -= frames as u64;
+                v.abs()
+            }
+            None => (WIND_START + secs * WIND_ACCEL_PER_SEC).min(WIND_MAX),
+        };
         let delta = (frames as f64 * speed) as u64;
         self.wind_elapsed += frames as u64;
         match self.state {
@@ -322,6 +377,7 @@ impl Deck {
                 if delta >= self.position {
                     self.position = 0;
                     self.state = TransportState::Stopped;
+                    self.held = None;
                 } else {
                     self.position -= delta;
                 }
@@ -331,6 +387,7 @@ impl Deck {
                 self.position = (self.position + delta).min(max);
                 if self.position == max {
                     self.state = TransportState::Stopped;
+                    self.held = None;
                 }
             }
             _ => {}
@@ -553,6 +610,46 @@ mod tests {
         assert!(frames <= 48_000 * 3 / 10 + 512, "{frames}");
         d.handle(&Command::Locate(48_000 * 2 + 100));
         assert_eq!((d.position, d.state), (48_000 * 2 + 100, Stopped));
+    }
+
+    #[test]
+    fn a_held_wind_runs_at_its_speed_and_lets_go_by_itself() {
+        let mut d = deck();
+        d.position = 48_000 * 10;
+        d.handle(&Command::Wind(-3.0));
+        assert_eq!(d.state, Rewinding);
+        assert!(d.scrubbing(), "slow: heard like scrubbing");
+        d.wind(4800);
+        assert_eq!(d.position, 48_000 * 10 - 14_400, "a steady 3×, no speeding up");
+        // Faster, forwards: sent again, it keeps going.
+        d.handle(&Command::Wind(20.0));
+        assert_eq!(d.state, FastForwarding);
+        assert!(!d.scrubbing());
+        for _ in 0..4 {
+            d.wind(4800);
+        }
+        assert_eq!(d.state, FastForwarding);
+        // Not sent again within half a second: it stops.
+        for _ in 0..2 {
+            d.wind(4800);
+        }
+        assert_eq!(d.state, Stopped);
+        // 0 stops at once; play takes over.
+        d.handle(&Command::Wind(5.0));
+        d.handle(&Command::Wind(0.0));
+        assert_eq!(d.state, Stopped);
+        d.handle(&Command::Wind(5.0));
+        d.handle(&Command::Play);
+        assert_eq!(d.state, Playing);
+        for _ in 0..20 {
+            d.advance(4800);
+        }
+        assert_eq!(d.state, Playing, "the old hold doesn't stop play");
+        // Never while recording.
+        d.tracks[0].armed = true;
+        d.handle(&Command::Record);
+        d.handle(&Command::Wind(5.0));
+        assert_eq!(d.state, Recording);
     }
 
     #[test]

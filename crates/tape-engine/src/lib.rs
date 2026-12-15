@@ -518,7 +518,7 @@ impl Engine {
             return;
         }
         if !self.snapshot().any_armed() {
-            self.notices.push_back(Notice::Info("Arm the tracks to check first: select with 1–8, press a".into()));
+            self.notices.push_back(Notice::Info("Arm the tracks to check first: select with `1–8`, press `a`".into()));
             return;
         }
         for p in &self.shared.check_peak {
@@ -750,7 +750,7 @@ impl GainResult {
                 let done = if applied != 0.0 { format!("gain lowered {}", amount(applied)) } else { String::new() };
                 match (done.is_empty(), left.abs() >= 0.5) {
                     (false, false) => {
-                        format!("Input {n} clipped: {done}. Play again and press g to check")
+                        format!("Input {n} clipped: {done}. Play again and press `g` to check")
                     }
                     (false, true) => {
                         format!(

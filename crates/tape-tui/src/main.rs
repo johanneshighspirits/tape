@@ -9,6 +9,7 @@ mod font;
 mod picker;
 mod prefs;
 mod remotes;
+mod screen;
 mod share;
 mod ui;
 
@@ -232,7 +233,7 @@ fn run() -> Result<(), String> {
     // the phone remote only when turned on in its panel.
     let mut remotes = Remotes::start(cfg.prefs.midi_remote);
 
-    let mut terminal = ratatui::init();
+    let mut terminal = screen::init();
     let what: Vec<&str> = moved.iter().filter_map(|m| m.split(':').next()).collect();
     let notice =
         (!what.is_empty()).then(|| format!("Tape is now Tejp: moved its {} to the new names", what.join(" and ")));
@@ -251,7 +252,7 @@ fn run() -> Result<(), String> {
 /// Everything that happens on screen: first-run setup, the song picker and the
 /// recorder. Returns true when a dev rebuild asks for a restart.
 fn session(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut screen::Screen,
     cfg: &mut Config,
     remotes: &mut Remotes,
     song: Option<&Path>,
@@ -349,11 +350,28 @@ fn session(
                 start = resume;
                 continue;
             }
+            Outcome::Done(Leave::Rebuffer(frames, mut resume)) => {
+                cfg.buffer = frames;
+                cfg.save();
+                resume.settings = true;
+                start = resume;
+                next = Some(dir.clone());
+                continue;
+            }
             Outcome::Quit => return Ok(false),
             Outcome::Reload => return Ok(true),
         }
         last = Some(dir);
     }
+}
+
+/// How long to wait for a key before the next frame: the screen rate from
+/// the settings while the tape or a meter moves (an armed track's input
+/// meter, a meter falling back), otherwise a slow look for anything new (the
+/// lamps blink every 400 ms).
+fn frame_time(snap: &tape_core::Snapshot, app: &app::App) -> Duration {
+    let moving = snap.transport != tape_core::TransportState::Stopped || snap.any_armed() || app.meters_moving();
+    if moving { Duration::from_secs(1) / app.prefs.screen_rate.clamp(1, 120) } else { Duration::from_millis(100) }
 }
 
 /// How a song opens: tracks to arm, where to put the counter, a message.
@@ -363,6 +381,8 @@ struct Start {
     locate: Option<u64>,
     selected: Option<usize>,
     notice: Option<String>,
+    /// Open with the settings page on the buffer row (after changing it there).
+    settings: bool,
 }
 
 /// How the user left a song (besides quitting).
@@ -371,6 +391,8 @@ enum Leave {
     Songs,
     /// Named an untitled song: rename it and open it again like this.
     Rename(String, Start),
+    /// Chose a new audio buffer size: open the song again with it, like this.
+    Rebuffer(u32, Start),
 }
 
 /// A folder for a new untitled song: "Untitled", or "Untitled 2"… if taken.
@@ -398,7 +420,7 @@ fn apply_prefs(engine: &mut Engine, prefs: &prefs::Prefs) {
 /// Runs one song until the user leaves it: Done for back to the song list,
 /// Quit to leave Tape, Reload for a dev rebuild.
 fn ui_loop(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut screen::Screen,
     mut engine: Engine,
     back_to_songs: bool,
     reload: picker::ReloadCheck,
@@ -412,7 +434,6 @@ fn ui_loop(
     remotes.clear(); // nothing from before the song opened
     app.back_to_songs = back_to_songs;
     app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
-    let frame_time = Duration::from_millis(33);
     let mut reloading = false;
     app.share_server = cfg.share.is_some();
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
@@ -436,11 +457,15 @@ fn ui_loop(
     if let Some(text) = start.notice {
         app.info(text);
     }
+    if start.settings {
+        app.settings = app::SettingsRow::ALL.iter().position(|r| *r == app::SettingsRow::Buffer);
+    }
     // An untitled song asks for a name once its first take is done.
     let untitled = is_untitled(&engine.info().project_name);
     let mut asked_name = false;
     let mut recorded = false;
     let mut rename: Option<String> = None;
+    let mut rebuffer: Option<u32> = None;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
         if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
@@ -501,7 +526,10 @@ fn ui_loop(
         }
         terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
 
-        if event::poll(frame_time).map_err(|e| e.to_string())? {
+        // Keys are answered at once. Otherwise: the screen rate from the
+        // settings while anything moves; unchanged frames cost the terminal
+        // nothing.
+        if event::poll(frame_time(&snap, &app)).map_err(|e| e.to_string())? {
             // Handle everything that queued up during the frame.
             loop {
                 if let Event::Key(key) = event::read().map_err(|e| e.to_string())?
@@ -533,6 +561,10 @@ fn ui_loop(
                         rename = Some(name);
                         break;
                     }
+                    if let Some(frames) = app.buffer_change.take() {
+                        rebuffer = Some(frames);
+                        break;
+                    }
                     if let Some((track, name)) = app.renamed.take() {
                         engine.rename_track(track, &name);
                         app.names[track] = engine.track_name(track).to_string();
@@ -548,20 +580,26 @@ fn ui_loop(
                 }
             }
         }
-        if rename.is_some() {
+        if rename.is_some() || rebuffer.is_some() {
             break;
         }
     }
-    if let Some(name) = rename {
+    if rename.is_some() || rebuffer.is_some() {
+        // Open the song again as it is now (armed tracks, counter, selection).
         let snap = engine.snapshot();
         let resume = Start {
             arm: snap.armed_tracks().collect(),
             locate: Some(snap.position),
             selected: Some(app.selected),
             notice: None,
+            settings: false,
         };
         drop(engine);
-        return Ok(Outcome::Done(Leave::Rename(name, resume)));
+        return Ok(Outcome::Done(match (rename, rebuffer) {
+            (Some(name), _) => Leave::Rename(name, resume),
+            (None, Some(frames)) => Leave::Rebuffer(frames, resume),
+            (None, None) => unreachable!("checked above"),
+        }));
     }
     // Dropping the engine stops audio, finishes any take and saves the song.
     drop(engine);

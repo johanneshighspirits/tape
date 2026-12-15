@@ -122,12 +122,28 @@ impl SongView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRow {
     Pref(Pref),
+    /// The audio buffer, for this Mac (in the config, not the prefs).
+    Buffer,
     Tape,
     Monitor,
 }
 
+/// Audio buffer sizes to choose from, in samples: smaller is less delay and
+/// more work for the computer.
+pub const BUFFER_SIZES: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
+
+/// The next buffer size up or down from `now` (which the device may have
+/// rounded to a size not in the list).
+pub fn step_buffer(now: u32, up: bool) -> u32 {
+    if up {
+        BUFFER_SIZES.iter().copied().find(|&b| b > now).unwrap_or(now)
+    } else {
+        BUFFER_SIZES.iter().rev().copied().find(|&b| b < now).unwrap_or(now)
+    }
+}
+
 impl SettingsRow {
-    pub const ALL: [SettingsRow; 9] = [
+    pub const ALL: [SettingsRow; 11] = [
         SettingsRow::Pref(Pref::Highlight),
         SettingsRow::Pref(Pref::Accent),
         SettingsRow::Pref(Pref::Wind),
@@ -135,6 +151,8 @@ impl SettingsRow {
         SettingsRow::Pref(Pref::ScrubSpeed),
         SettingsRow::Pref(Pref::MidiRemote),
         SettingsRow::Pref(Pref::RemoteRecord),
+        SettingsRow::Pref(Pref::ScreenRate),
+        SettingsRow::Buffer,
         SettingsRow::Tape,
         SettingsRow::Monitor,
     ];
@@ -181,31 +199,77 @@ pub enum TransportKey {
     Zero,
 }
 
-/// Where the stop key sends a stopped tape.
+/// A marker the stop key can step back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Zero,
+    L,
+    R,
+    /// Locate point 1–4 (0–3).
+    Point(u8),
+}
+
+/// Where the stop key sends the tape: first back to where play last started
+/// (stopping there if it was moving), then, pressed again, to the marker
+/// before it, and the one before that, down to zero. Never forwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReturn {
-    /// Back to where play last started.
     PlayStart(u64),
-    /// Then on to L.
-    L(u64),
+    Marker(u64, Mark),
 }
 
 impl StopReturn {
-    /// For a stopped tape: the play start first, then L, then nowhere. `l` is
-    /// the L marker (or 0).
-    pub fn next(snap: &Snapshot, l: u64) -> Option<Self> {
-        if snap.transport != TransportState::Stopped || snap.position == l {
-            return None;
-        }
-        match snap.play_start {
-            Some(p) if p != snap.position && p != l => Some(StopReturn::PlayStart(p)),
-            _ => Some(StopReturn::L(l)),
+    /// Where the next press goes, if anywhere. Winding, the key just stops.
+    pub fn next(snap: &Snapshot, song: &SongView) -> Option<Self> {
+        use TransportState::*;
+        let here = snap.position;
+        match snap.transport {
+            Playing | Recording => snap.play_start.map(StopReturn::PlayStart),
+            Rewinding | FastForwarding => None,
+            // Always backwards: the play start if the tape is past it, else
+            // the marker before, so presses walk back towards zero.
+            Stopped => match snap.play_start {
+                Some(p) if p < here => Some(StopReturn::PlayStart(p)),
+                _ => {
+                    // The nearest marker before the tape; where two meet, the
+                    // first named here (L before a locate point before zero).
+                    let marks = song
+                        .start
+                        .map(|l| (l, Mark::L))
+                        .into_iter()
+                        .chain(
+                            snap.locates.iter().enumerate().filter_map(|(i, p)| p.map(|p| (p, Mark::Point(i as u8)))),
+                        )
+                        .chain(song.end.map(|r| (r, Mark::R)))
+                        .chain([(0, Mark::Zero)]);
+                    let mut best: Option<(u64, Mark)> = None;
+                    for (at, mark) in marks.filter(|&(at, _)| at < here) {
+                        if best.is_none_or(|(b, _)| at > b) {
+                            best = Some((at, mark));
+                        }
+                    }
+                    best.map(|(at, mark)| StopReturn::Marker(at, mark))
+                }
+            },
         }
     }
 
     pub fn position(self) -> u64 {
         match self {
-            StopReturn::PlayStart(p) | StopReturn::L(p) => p,
+            StopReturn::PlayStart(p) | StopReturn::Marker(p, _) => p,
+        }
+    }
+
+    /// What the next press does, in a word or two: "back", "to L".
+    pub fn says(self) -> &'static str {
+        match self {
+            StopReturn::PlayStart(_) => "back",
+            StopReturn::Marker(_, m) => match m {
+                Mark::Zero => "to zero",
+                Mark::L => "to L",
+                Mark::R => "to R",
+                Mark::Point(i) => ["to 1", "to 2", "to 3", "to 4"][i as usize % 4],
+            },
         }
     }
 }
@@ -268,10 +332,14 @@ pub struct App {
     pub song_name: Option<NameSong>,
     /// The name given: the song folder is renamed to it.
     pub song_renamed: Option<String>,
+    /// A new audio buffer size chosen in settings: the song reopens with it.
+    pub buffer_change: Option<u32>,
     pub song: SongView,
     /// Seconds left in a running level check.
     pub checking: Option<f32>,
     started: Instant,
+    /// When the meters last fell back (they fall by time, not by frame).
+    meters_at: Option<Instant>,
 }
 
 impl App {
@@ -309,9 +377,11 @@ impl App {
             renamed: None,
             song_name: None,
             song_renamed: None,
+            buffer_change: None,
             song: SongView::default(),
             checking: None,
             started: Instant::now(),
+            meters_at: None,
         }
     }
 
@@ -333,24 +403,37 @@ impl App {
     }
 
     pub fn update_meters(&mut self, snap: &Snapshot, meters: &Meters) {
-        const FALL: f32 = 0.82;
         let now = Instant::now();
+        // Meters fall back by 0.82 every 33 ms, however often they are drawn.
+        let dt = self.meters_at.map_or(0.033, |at| now.duration_since(at).as_secs_f32()).min(1.0);
+        self.meters_at = Some(now);
+        let fall = 0.82f32.powf(dt / 0.033);
+        self.fall_meters(snap, meters, fall, now);
+    }
+
+    fn fall_meters(&mut self, snap: &Snapshot, meters: &Meters, fall: f32, now: Instant) {
+        const FLOOR: f32 = 1e-4;
         for t in 0..NUM_TRACKS {
             let input = if snap.tracks[t].armed { meters.input[t] } else { 0.0 };
-            self.input_levels[t] = input.max(self.input_levels[t] * FALL);
+            self.input_levels[t] = settle(input.max(self.input_levels[t] * fall), FLOOR);
             if input >= tape_core::level::CLIP_LEVEL {
                 self.input_clip_until[t] = Some(now + Duration::from_secs(2));
             }
         }
         for (shown, new) in self.track_levels.iter_mut().zip(meters.track) {
-            *shown = new.max(*shown * FALL);
+            *shown = settle(new.max(*shown * fall), FLOOR);
         }
         for (shown, new) in self.master_levels.iter_mut().zip(meters.master) {
-            *shown = new.max(*shown * FALL);
+            *shown = settle(new.max(*shown * fall), FLOOR);
         }
         if meters.master.iter().any(|&m| m >= 0.999) {
             self.master_clip_until = Some(now + Duration::from_secs(2));
         }
+    }
+
+    /// Whether a meter is still showing something (falling back included).
+    pub fn meters_moving(&self) -> bool {
+        self.track_levels.iter().chain(&self.master_levels).chain(&self.input_levels).any(|&l| l > 0.0)
     }
 
     pub fn input_clipping(&self, track: usize) -> bool {
@@ -467,6 +550,16 @@ impl App {
                         SettingsRow::Pref(pref) => {
                             self.prefs.step(pref, up);
                             self.prefs_changed = true;
+                        }
+                        SettingsRow::Buffer => {
+                            let frames = step_buffer(info.buffer_frames, up);
+                            if frames != info.buffer_frames {
+                                if snap.transport == TransportState::Stopped {
+                                    self.buffer_change = Some(frames);
+                                } else {
+                                    self.info("Stop first: the audio restarts with a new buffer");
+                                }
+                            }
                         }
                         SettingsRow::Tape => {
                             cmds.push(Command::SetTape(if up { snap.tape.next() } else { snap.tape.prev() }))
@@ -596,7 +689,11 @@ impl App {
                         if snap.locates[slot as usize].is_some() {
                             cmds.push(Command::RecallLocate(slot));
                         } else {
-                            self.info(format!("Locate point {} is empty (set it with L then {})", slot + 1, slot + 1));
+                            self.info(format!(
+                                "Locate point {} is empty (set it with `L` then `{}`)",
+                                slot + 1,
+                                slot + 1
+                            ));
                         }
                     }
                     Prefix::Store => {
@@ -631,7 +728,7 @@ impl App {
                 cmds.push(if snap.transport == TransportState::Stopped { Command::Play } else { Command::Stop })
             }
             KeyCode::Char('p') => self.press(TransportKey::Play, snap, &mut cmds),
-            // Stop; pressed again, back to where play started; again, to L.
+            // Stop and back to where play started; again, the marker before.
             KeyCode::Char('.') => self.press(TransportKey::Stop, snap, &mut cmds),
             KeyCode::Char('r' | '*') => self.press(TransportKey::Record, snap, &mut cmds),
             KeyCode::Char('b') => self.press(TransportKey::Rewind, snap, &mut cmds),
@@ -706,7 +803,7 @@ impl App {
             // k: the selected track and its neighbour (1–2, 3–4, 5–6, 7–8)
             // become one stereo track, or two mono tracks again.
             KeyCode::Char('k') => match track {
-                None => self.info("Select a track to make stereo with 1–8"),
+                None => self.info("Select a track to make stereo with `1–8`"),
                 Some(_) if snap.transport == TransportState::Recording => self.info("Stop recording first"),
                 Some(t) => {
                     let first = tape_core::pair_of(t as usize);
@@ -724,7 +821,7 @@ impl App {
             // Per-track controls.
             KeyCode::Char(c @ ('z' | 'x' | 'Z' | 'X' | 'm' | 's' | 'a' | 'i' | 'I')) => {
                 match track {
-                    None => self.info("That control is for tracks; select one with 1–8"),
+                    None => self.info("That control is for tracks; select one with `1–8`"),
                     Some(track) => {
                         let ts = snap.tracks[track as usize];
                         match c {
@@ -753,7 +850,7 @@ impl App {
                 if self.selected < MASTER {
                     self.naming = Some(self.names[self.selected].clone());
                 } else {
-                    self.info("The master can't be renamed: select a track with 1–8");
+                    self.info("The master can't be renamed: select a track with `1–8`");
                 }
             }
             KeyCode::Char('A') => {
@@ -837,7 +934,7 @@ impl App {
                 "rewind"
             }
             Remote::Record if !self.prefs.remote_record => {
-                self.info(format!("{who} record ignored: allow it in settings (,)"));
+                self.info(format!("{who} record ignored: allow it in settings (`,`)"));
                 return cmds;
             }
             Remote::Record => {
@@ -865,6 +962,35 @@ impl App {
             Remote::SongEnd => {
                 cmds.push(Command::Locate(self.song.r()));
                 "to R"
+            }
+            Remote::Wind(hundredths) => {
+                // Sent many times a second while held: no message for it.
+                if snap.transport != TransportState::Recording {
+                    cmds.push(Command::Wind(hundredths as f32 / 100.0));
+                }
+                return cmds;
+            }
+            Remote::StorePoint(i) => {
+                cmds.push(Command::StoreLocate(i));
+                self.info(format!("{who}: set locate point {}", i + 1));
+                return cmds;
+            }
+            Remote::Arm(t) => {
+                let Some(ts) = snap.tracks.get(t as usize) else { return cmds };
+                cmds.push(Command::SetArm { track: t, armed: !ts.armed });
+                let what = if ts.armed { "disarmed" } else { "armed" };
+                self.info(format!("{who}: track {} {what}", t + 1));
+                return cmds;
+            }
+            Remote::SetSongStart => {
+                cmds.push(Command::SetSongStart(Some(snap.position)));
+                self.info(format!("{who}: L set here"));
+                return cmds;
+            }
+            Remote::SetSongEnd => {
+                cmds.push(Command::SetSongEnd(Some(snap.position)));
+                self.info(format!("{who}: R set here"));
+                return cmds;
             }
             Remote::LocatePoint(i) => match snap.locates.get(i as usize) {
                 Some(Some(_)) => {
@@ -908,7 +1034,8 @@ impl App {
                 let snap = &snap;
                 if snap.transport != TransportState::Stopped {
                     cmds.push(Command::Stop);
-                } else if let Some(to) = StopReturn::next(snap, self.song.l()) {
+                }
+                if let Some(to) = StopReturn::next(snap, &self.song) {
                     cmds.push(Command::Locate(to.position()));
                 }
             }
@@ -917,7 +1044,7 @@ impl App {
                 if snap.any_armed() {
                     cmds.push(Command::Record);
                 } else {
-                    self.notify(Notice::Warn("Arm a track first: select it with 1–8 and press a".into()));
+                    self.notify(Notice::Warn("Arm a track first: select it with `1–8` and press `a`".into()));
                 }
             }
             TransportKey::Zero => cmds.push(Command::ReturnToZero),
@@ -933,4 +1060,9 @@ fn step_up(db: f32, step: f32) -> f32 {
 /// Whole percent, so nudges never drift.
 fn round_pan(p: f32) -> f32 {
     ((p * 100.0).round() / 100.0).clamp(-1.0, 1.0)
+}
+/// A falling meter that has dropped below `floor` (-80 dB) is silent, so a
+/// still screen stops changing.
+fn settle(level: f32, floor: f32) -> f32 {
+    if level < floor { 0.0 } else { level }
 }

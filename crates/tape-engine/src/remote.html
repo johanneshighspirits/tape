@@ -4,90 +4,465 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tejp">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#101312">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
 <title>Tejp remote</title>
 <style>
-  :root { --bg: #111; --fg: #eee; --dim: #777; --key: #222; --line: #444; --play: #3c3; --rec: #e33; --wind: #db3; }
+  /* A terminal screen up top (flat, no borders, phosphor green), hardware
+     transport keys below, like an old multitrack: they light from inside when
+     latched. */
+  :root { --bg: #101312; --panel: #181d1b; --fg: #e8efe9; --dim: #6f7c74; --line: #2a322e; --accent: #5fd38d;
+          --rec: #ff4d4d; --wind: #e6c14a; --r: 3px;
+          --cap-top: #3b3f3d; --cap-bot: #242826; --cap-ink: #d9dcd9; --cap-edge: #0a0c0b; }
   @media (prefers-color-scheme: light) {
-    :root { --bg: #f4f4f4; --fg: #111; --dim: #888; --key: #fff; --line: #bbb; --play: #191; --rec: #c11; --wind: #a80; }
+    :root { --bg: #f2f5f3; --panel: #e3e8e5; --fg: #101312; --dim: #66736b; --line: #c9d2cc; --accent: #17803f;
+            --rec: #d01f1f; --wind: #9a7400;
+            --cap-top: #fbfbfa; --cap-bot: #d7dad7; --cap-ink: #2a2d2b; --cap-edge: #9da39f; }
   }
   [hidden] { display: none !important; }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; padding: 16px; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--fg);
-         font: 16px ui-monospace, Menlo, monospace; display: flex; flex-direction: column; gap: 14px;
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+  html { background: var(--bg); }
+  body { margin: 0; padding: 14px 16px; padding-top: max(14px, env(safe-area-inset-top));
+         min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--fg);
+         font: 16px ui-monospace, Menlo, monospace; display: flex; flex-direction: column; gap: 12px;
          user-select: none; -webkit-user-select: none; }
-  header { display: flex; justify-content: space-between; color: var(--dim); font-size: 14px; }
-  #counter { font-size: min(15vw, 72px); text-align: center; letter-spacing: .04em; padding: 8px 0;
-             font-variant-numeric: tabular-nums; }
-  #state { text-align: center; color: var(--dim); letter-spacing: .3em; font-size: 13px; min-height: 1em; }
-  .row { display: grid; gap: 10px; }
-  /* Transport at the bottom, under the thumb; locators up top. */
-  #bottom { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: env(safe-area-inset-bottom); }
-  .r4 { grid-template-columns: repeat(4, 1fr); }
+
+  header { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 13px; }
+  #song { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #song::before { content: "~/"; opacity: .6; }
+  .brand { color: var(--accent); letter-spacing: .15em; font-weight: 700; }
+  .brand::after { content: "_"; animation: caret 1.2s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
+
+  /* The counter glows a little, like phosphor; red while recording. */
+  #top { padding: 4px 0; }
+  #counter { font-size: min(15vw, 72px); text-align: center; letter-spacing: .03em; font-variant-numeric: tabular-nums;
+             color: var(--accent); text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent); }
+  #state { text-align: center; color: var(--dim); letter-spacing: .25em; font-size: 12px; min-height: 1.3em; }
+  #state.wind { color: var(--wind); }
+  body.rec #counter { color: var(--rec); text-shadow: 0 0 6px color-mix(in srgb, var(--rec) 22%, transparent); }
+  body.rec #state { color: var(--rec); }
+  /* On a light screen a glow only blurs. */
+  @media (prefers-color-scheme: light) { #counter, body.rec #counter { text-shadow: none; } }
+  .hint { text-align: center; color: var(--dim); font-size: 11px; letter-spacing: .08em; }
+
+  /* The song map: the tape from start to past the end. Tap or drag to go there.
+     --lane: where the lane starts, under the labels (more rows when they'd overlap). */
+  #map { --lane: 18px; position: relative; height: calc(var(--lane) + 46px); margin-top: 4px; touch-action: none; }
+  #lane { position: absolute; left: 0; right: 0; top: var(--lane); height: 26px; border-radius: var(--r);
+          background: var(--panel); overflow: hidden; }
+  #audio { position: absolute; top: 0; bottom: 0; left: 0; background: var(--line); }
+  #song-lr { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--accent);
+             border-right: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .mark { position: absolute; top: 0; transform: translateX(-50%); font-size: 11px; line-height: 13px; color: var(--dim); }
+  .mark.lr { color: var(--accent); }
+  /* A locate point's line is on the lane only (L and R are the lane's green
+     edges); the space between the labels and the lane stays empty. */
+  .stem { position: absolute; top: var(--lane); height: 26px; border-left: 1px dashed var(--dim); }
+  #head { position: absolute; top: calc(var(--lane) - 6px); height: 38px; width: 2px; margin-left: -1px; background: var(--fg); }
+  body.rec #head { background: var(--rec); }
+  #ghost { position: absolute; top: calc(var(--lane) - 6px); height: 38px; width: 2px; background: var(--accent); }
+  #ends { display: flex; justify-content: space-between; position: absolute; bottom: 0; left: 0; right: 0;
+          font-size: 10px; color: var(--dim); }
+
+  .row { display: grid; gap: 6px; }
+  .r6 { grid-template-columns: repeat(6, 1fr); }
   .r3 { grid-template-columns: repeat(3, 1fr); }
-  button { font: inherit; color: var(--fg); background: var(--key); border: 2px solid var(--line);
-           border-radius: 12px; padding: 0; height: 72px; touch-action: manipulation; }
-  button.big { height: 96px; font-size: 22px; }
-  button small { display: block; font-size: 11px; color: var(--dim); margin-top: 4px; letter-spacing: .1em; }
-  button:active { transform: scale(.96); }
-  button:disabled { opacity: .3; }
-  button.lit { border-color: currentColor; }
-  #play.lit { color: var(--play); }
-  #rec, #rec.lit { color: var(--rec); }
-  #rew.lit, #ff.lit { color: var(--wind); }
+  .r2 { grid-template-columns: 1fr 1fr; }
+  button { position: relative; overflow: hidden; font: inherit; color: var(--fg); background: var(--panel);
+           border: 0; border-radius: var(--r); padding: 0; height: 56px; touch-action: none; }
+  button small { display: block; font-size: 10px; color: var(--dim); margin-top: 3px; letter-spacing: .08em; }
+  button.pressed { filter: brightness(1.25); }
+  /* An empty locate point: just its number, faint. */
+  button.empty { background: transparent; color: var(--dim); box-shadow: inset 0 0 0 1px var(--line); opacity: .6; }
+  /* Holding a button fills it; when full, the hold happens. */
+  button .fill { position: absolute; inset: 0; background: var(--accent); opacity: .22; transform: scaleX(0);
+                 transform-origin: left; pointer-events: none; }
+  button.holding .fill { transform: scaleX(1); transition: transform var(--hold) linear; }
+  .legend { text-align: center; font-size: 11px; color: var(--dim); letter-spacing: .05em; margin-top: -4px; }
+
+  /* Arm buttons, one per track (a stereo pair is one), each with a red lamp
+     like Tejp's: off when safe, blinking when armed, steady while recording. */
+  #arms { display: flex; gap: 6px; }
+  #arms button { flex: 1; min-width: 0; height: 62px; font-size: 16px; padding-top: 16px; }
+  #arms button.stereo { flex: 2; }
+  #arms small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 3px; }
+  .lamp { position: absolute; top: 7px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%;
+          background: color-mix(in srgb, var(--rec) 22%, var(--bg)); }
+  .armed .lamp { background: var(--rec); box-shadow: 0 0 8px var(--rec); animation: blink .8s steps(1) infinite; }
+  body.rec .armed .lamp { animation: none; }
+  @keyframes blink { 50% { background: color-mix(in srgb, var(--rec) 22%, var(--bg)); box-shadow: none; } }
+
+  /* The reels: a strip of tape under the thumb. Drag it sideways to wind; its
+     ticks move with the tape. */
+  #reels { flex: 1; min-height: 120px; position: relative; display: flex; flex-direction: column;
+           align-items: center; justify-content: center; touch-action: none; cursor: ew-resize;
+           border-radius: var(--r); background: var(--panel); overflow: hidden; }
+  #ticks { position: absolute; inset: 0; opacity: .5; pointer-events: none;
+           background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 16px); }
+  #reels.held { box-shadow: inset 0 0 0 1px var(--wind); }
+  #reels.held #ticks { opacity: 1; }
+  #speed { position: absolute; left: 0; right: 0; bottom: calc(50% + 12px); text-align: center;
+           font-size: 26px; color: var(--wind); }
+  #reels .hint { position: relative; }
+
+  /* Transport: hardware keys. A bevelled cap on a dark edge; pressed, it goes
+     down; latched, it lights from inside in its color. */
+  #bottom { display: flex; flex-direction: column; gap: 10px; padding: 12px 10px;
+            margin: 0 -6px; padding-bottom: max(12px, env(safe-area-inset-bottom));
+            background: color-mix(in srgb, var(--bg) 70%, #000); border-radius: 6px; }
+  .key { --glow: transparent; height: 70px; border-radius: 4px; color: var(--cap-ink);
+         background: linear-gradient(var(--cap-top), var(--cap-bot));
+         box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 -2px 0 rgba(0,0,0,.25),
+                     0 3px 0 var(--cap-edge), 0 4px 6px rgba(0,0,0,.45);
+         transition: transform .05s, box-shadow .05s; }
+  .key .sym { display: block; font-size: 22px; line-height: 1; }
+  .key small { color: inherit; opacity: .7; font-size: 10px; letter-spacing: .15em; margin-top: 6px; }
+  .key.pressed { filter: none; transform: translateY(2px);
+                 box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 -1px 0 rgba(0,0,0,.25),
+                             0 1px 0 var(--cap-edge), 0 1px 2px rgba(0,0,0,.4); }
+  .key.lit { color: var(--glow); text-shadow: 0 0 3px color-mix(in srgb, var(--glow) 35%, transparent);
+             background: linear-gradient(color-mix(in srgb, var(--glow) 16%, var(--cap-top)),
+                                         color-mix(in srgb, var(--glow) 10%, var(--cap-bot)));
+             box-shadow: inset 0 0 18px color-mix(in srgb, var(--glow) 55%, transparent),
+                         inset 0 0 3px var(--glow), 0 3px 0 var(--cap-edge), 0 4px 6px rgba(0,0,0,.45); }
+  .key.lit.pressed { transform: translateY(2px); }
+  #play { --glow: var(--accent); }
+  #rec { --glow: var(--rec); }
+  #rec .sym { color: var(--rec); }
+  #rew, #ff { --glow: var(--wind); }
+  #play, #stop { height: 92px; }
+  #play .sym, #stop .sym { font-size: 28px; }
+  #stop small { letter-spacing: .05em; text-transform: none; }
+  /* Nothing armed: REC would do nothing. */
+  #rec.idle { opacity: .45; }
+
+  #toast { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); padding: 8px 14px;
+           border-radius: var(--r); background: var(--fg); color: var(--bg); font-size: 14px; opacity: 0;
+           transition: opacity .2s; pointer-events: none; white-space: nowrap; }
+  #toast.on { opacity: .92; }
   #off { position: fixed; inset: 0; background: var(--bg); display: none; align-items: center;
          justify-content: center; text-align: center; padding: 32px; color: var(--dim); line-height: 1.6; }
   body.offline #off { display: flex; }
+  #awake { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>
 </head>
 <body>
-<header><span id="song">TEJP</span><span>remote</span></header>
-<div id="counter">--:--:---</div>
-<div id="state"></div>
-<div class="row r3">
-  <button data-c="zero">0<small>RTZ</small></button>
-  <button data-c="l">L<small>START</small></button>
-  <button data-c="r">R<small>END</small></button>
+<header><span class="brand">TEJP</span><span id="song"></span></header>
+
+<div id="top">
+  <div id="counter">--:--:---</div>
+  <div id="state"></div>
 </div>
-<div class="row r4">
-  <button data-c="p1" id="p1">1<small>LOCATE</small></button>
-  <button data-c="p2" id="p2">2<small>LOCATE</small></button>
-  <button data-c="p3" id="p3">3<small>LOCATE</small></button>
-  <button data-c="p4" id="p4">4<small>LOCATE</small></button>
+
+<div id="map">
+  <div id="lane"><div id="audio"></div><div id="song-lr"></div></div>
+  <div id="marks"></div>
+  <div id="ghost" hidden></div>
+  <div id="head"></div>
+  <div id="ends"><span>0:00</span><span id="end"></span></div>
 </div>
+
+<div class="row r6" id="points">
+  <button data-go="l" data-set="setl">L</button>
+  <button data-go="p1" data-set="set1">1</button>
+  <button data-go="p2" data-set="set2">2</button>
+  <button data-go="p3" data-set="set3">3</button>
+  <button data-go="p4" data-set="set4">4</button>
+  <button data-go="r" data-set="setr">R</button>
+</div>
+<div class="legend">tap: go there · hold: set it here</div>
+
+<div id="arms"></div>
+
+<div id="reels">
+  <div id="ticks"></div>
+  <div id="speed"></div>
+  <div class="hint">[ ◀ drag to wind ▶ ]</div>
+</div>
+
 <div id="bottom">
-<div class="row r3" id="recrow" hidden>
-  <button id="rec" data-c="rec">●<small>RECORD</small></button>
-  <button data-c="out">○<small>PUNCH OUT</small></button>
-  <span></span>
+  <div class="row r3" id="windrow">
+    <button id="rew" class="key" data-go="rew"><span class="sym">◀◀</span><small>REW</small></button>
+    <button id="ff" class="key" data-go="ff"><span class="sym">▶▶</span><small>F FWD</small></button>
+    <button id="rec" class="key" data-go="rec"><span class="sym">●</span><small>REC</small></button>
+  </div>
+  <div class="row r2">
+    <button id="stop" class="key" data-go="stop" data-hold="zero"><span class="sym">■</span><small id="stopsays">hold: to zero</small></button>
+    <button id="play" class="key" data-go="play"><span class="sym">▶</span><small>PLAY</small></button>
+  </div>
 </div>
-<div class="row r4">
-  <button id="rew" class="big" data-c="rew">◀◀</button>
-  <button id="play" class="big" data-c="play">▶</button>
-  <button id="stop" class="big" data-c="stop">■</button>
-  <button id="ff" class="big" data-c="ff">▶▶</button>
-</div>
-</div>
+
+<div id="toast"></div>
+<video id="awake" src="/awake.mp4" muted loop playsinline preload="auto"></video>
 <div id="off">Not connected to Tejp.<br>Is Tejp running, with the phone remote on (w, then s)?<br>Same Wi-Fi as the Mac?</div>
 <script>
   const key = new URLSearchParams(location.search).get("k") || "";
   const $ = (id) => document.getElementById(id);
+  const HOLD_MS = 550;
+  document.documentElement.style.setProperty("--hold", HOLD_MS + "ms");
   let last = null, at = 0, misses = 0;
+  let windSpeed = 0;      // × play speed while the reels are dragged
+  let ghost = null;       // where a finger on the map points, in frames
+
+  const send = (c) => fetch("/cmd?k=" + key + "&c=" + c, { method: "POST" }).catch(() => {});
+  const buzz = (ms) => navigator.vibrate && navigator.vibrate(ms);
+  const moving = () => last && (last.state === "playing" || last.state === "recording");
 
   function fmt(frames, rate) {
     const ms = Math.max(0, Math.floor(frames / rate * 1000));
     const m = Math.floor(ms / 60000), s = Math.floor(ms / 1000) % 60, f = ms % 1000;
     return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + ":" + String(f).padStart(3, "0");
   }
+  const short = (frames, rate) => {
+    const s = Math.round(frames / rate);
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  };
 
+  let toastTimer;
+  function toast(text) {
+    $("toast").textContent = text;
+    $("toast").classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $("toast").classList.remove("on"), 1100);
+  }
+
+  // Where the tape is now: the last report, run on by itself between reports.
+  function position() {
+    if (!last || !last.rate) return 0;
+    const dt = (performance.now() - at) / 1000;
+    const speed = windSpeed || (moving() ? 1 : 0);
+    return Math.max(0, last.pos + dt * speed * last.rate);
+  }
+
+  // ---- The song map --------------------------------------------------------
+  function mapEnd() {
+    const rate = last.rate;
+    const pts = (last.points || []).filter((p) => p != null);
+    return Math.max(last.len || 0, last.r || 0, last.pos, ...pts, 30 * rate) * 1.06;
+  }
+  const pct = (frames) => Math.min(100, Math.max(0, frames / mapEnd() * 100)) + "%";
+
+  function drawMap() {
+    const rate = last.rate;
+    $("audio").style.width = pct(last.len || 0);
+    $("song-lr").style.left = pct(last.l || 0);
+    $("song-lr").style.width = `calc(${pct(last.r || 0)} - ${pct(last.l || 0)})`;
+    const marks = [["L", last.l, "lr"], ["R", last.r, "lr"]];
+    (last.points || []).forEach((p, i) => p != null && marks.push([String(i + 1), p, ""]));
+    // Labels too close to share a row stack upwards, the earlier one on top
+    // (2 above 3). Placed from the right, so later ones take the lower rows.
+    const width = $("lane").clientWidth || 1, end = mapEnd(), GAP = 14, ROW = 13;
+    marks.sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]));
+    const rowEnds = [];
+    const placed = marks.map(([t, f, c]) => {
+      const x = f / end * width;
+      let row = rowEnds.findIndex((e) => e - x >= GAP);
+      if (row < 0) row = rowEnds.length;
+      rowEnds[row] = x;
+      return [t, f, c, row];
+    });
+    const rows = Math.max(1, rowEnds.length);
+    $("map").style.setProperty("--lane", rows * ROW + 6 + "px");
+    $("marks").innerHTML = placed
+      .map(([t, f, c, row]) => `<span class="mark ${c}" style="left:${pct(f)};top:${(rows - 1 - row) * ROW}px">${t}</span>`
+        + (c ? "" : `<span class="stem" style="left:${pct(f)}"></span>`)).join("");
+    $("end").textContent = short(mapEnd(), rate);
+  }
+
+  function framesAt(x) {
+    const r = $("lane").getBoundingClientRect();
+    return Math.round(Math.min(1, Math.max(0, (x - r.left) / r.width)) * mapEnd());
+  }
+  $("map").addEventListener("pointerdown", (e) => {
+    if (!last) return;
+    $("map").setPointerCapture(e.pointerId);
+    ghost = framesAt(e.clientX);
+  });
+  $("map").addEventListener("pointermove", (e) => { if (ghost != null) ghost = framesAt(e.clientX); });
+  const mapUp = (e, go) => {
+    if (ghost == null) return;
+    if (go) { send("at" + ghost); buzz(10); }
+    ghost = null;
+  };
+  $("map").addEventListener("pointerup", (e) => mapUp(e, true));
+  $("map").addEventListener("pointercancel", (e) => mapUp(e, false));
+
+  // ---- Drag the reels to wind ----------------------------------------------
+  // The further from where the finger went down, the faster: from a slow
+  // scrub near it to full wind at about a thumb's width.
+  let reelX = null, windTimer = null;
+  function speedFor(dx) {
+    const d = Math.abs(dx) - 10;
+    if (d <= 0) return 0;
+    return Math.sign(dx) * Math.min(30, 0.5 * Math.pow(1.045, d));
+  }
+  // One after another, so a "let go" can never overtake a "wind".
+  let windChain = Promise.resolve();
+  function sendWind() {
+    const c = "w" + Math.round(windSpeed * 100);
+    windChain = windChain.then(() => send(c));
+  }
+  $("reels").addEventListener("pointerdown", (e) => {
+    if (!last || last.state === "recording") return;
+    $("reels").setPointerCapture(e.pointerId);
+    reelX = e.clientX;
+    $("reels").classList.add("held");
+    // Sent again while held: Tejp lets go by itself if the phone goes quiet.
+    windTimer = setInterval(() => windSpeed && sendWind(), 150);
+  });
+  $("reels").addEventListener("pointermove", (e) => {
+    if (reelX == null) return;
+    const s = speedFor(e.clientX - reelX);
+    if (Math.abs(s - windSpeed) > 0.05 || (s === 0) !== (windSpeed === 0)) {
+      // Keep the counter where it is while the speed changes.
+      if (last) { last.pos = position(); at = performance.now(); }
+      windSpeed = s;
+      sendWind();
+    }
+  });
+  function reelsUp() {
+    if (reelX == null) return;
+    reelX = null;
+    clearInterval(windTimer);
+    $("reels").classList.remove("held");
+    if (windSpeed) { if (last) { last.pos = position(); at = performance.now(); } windSpeed = 0; sendWind(); }
+  }
+  $("reels").addEventListener("pointerup", reelsUp);
+  $("reels").addEventListener("pointercancel", reelsUp);
+
+  // ---- Buttons: tap, and hold for a second meaning -------------------------
+  document.querySelectorAll("button[data-go]").forEach((b) => {
+    const hold = b.dataset.set || b.dataset.hold;
+    if (hold) b.insertAdjacentHTML("afterbegin", '<span class="fill"></span>');
+    let timer = null, held = false;
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+    b.addEventListener("pointerdown", (e) => {
+      b.setPointerCapture(e.pointerId);
+      b.classList.add("pressed");
+      held = false;
+      if (hold) {
+        b.classList.add("holding");
+        timer = setTimeout(() => { held = true; b.classList.remove("holding"); onHold(b); }, HOLD_MS);
+      }
+    });
+    const up = (tap) => {
+      clearTimeout(timer);
+      b.classList.remove("pressed", "holding");
+      if (tap && !held) onTap(b);
+    };
+    b.addEventListener("pointerup", () => up(true));
+    b.addEventListener("pointercancel", () => up(false));
+  });
+
+  function onTap(b) {
+    wakeUp();
+    let c = b.dataset.go;
+    if (c === "play" && moving()) c = "pause";
+    // REC punches in, and pressed again punches out and plays on.
+    if (c === "rec" && last && last.state === "recording") c = "out";
+    if (b.classList.contains("empty")) { toast("Not set · hold to set it here"); return; }
+    send(c);
+    buzz(12);
+  }
+  async function onHold(b) {
+    buzz([20, 40, 20]);
+    if (b.dataset.hold === "zero") {
+      await send("stop");
+      send("zero");
+      toast("Back to zero");
+    } else {
+      send(b.dataset.set);
+      toast((b.textContent.trim() === "L" || b.textContent.trim() === "R" ? b.textContent.trim() : "Point " + b.textContent.trim())
+        + " set here");
+    }
+  }
+
+  // ---- Keep the screen on --------------------------------------------------
+  // The proper way (wake lock) only works on https pages; this is plain http
+  // on the Wi-Fi, so a tiny silent video plays instead. Both need a tap first.
+  let lock = null;
+  async function wakeUp() {
+    try {
+      if (navigator.wakeLock && !lock) {
+        lock = await navigator.wakeLock.request("screen");
+        lock.addEventListener("release", () => (lock = null));
+        return;
+      }
+    } catch (e) { /* not allowed here: fall back to the video */ }
+    const v = $("awake");
+    if (!lock && v.paused) v.play().catch(() => {});
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeUp(); });
+
+  // ---- Drawing and asking Tejp -----------------------------------------------
   function draw() {
     if (last && last.rate) {
-      // Between updates the counter runs on by itself while playing.
-      const moving = last.state === "playing" || last.state === "recording";
-      const pos = last.pos + (moving ? (performance.now() - at) / 1000 * last.rate : 0);
+      const pos = position();
       $("counter").textContent = fmt(pos, last.rate);
+      $("head").style.left = pct(pos);
+      $("ghost").hidden = ghost == null;
+      if (ghost != null) $("ghost").style.left = pct(ghost);
+      $("speed").textContent = windSpeed
+        ? (windSpeed < 0 ? "◀◀ " : "▶▶ ") + Math.abs(windSpeed).toFixed(1) + "×" : "";
+      // The ticks move with the tape: 8 px a second of tape.
+      $("ticks").style.backgroundPositionX = (-(pos / last.rate) * 8 % 24) + "px";
     }
     requestAnimationFrame(draw);
+  }
+
+  function show() {
+    const s = last.state || "";
+    $("song").textContent = last.song || "";
+    $("state").textContent = s === "recording" ? "● RECORDING" : s.toUpperCase();
+    $("state").className = s === "rewinding" || s === "forwarding" ? "wind" : "";
+    document.body.classList.toggle("rec", s === "recording");
+    const playing = s === "playing" || s === "recording";
+    $("play").querySelector(".sym").textContent = playing ? "❚❚" : "▶";
+    $("play").querySelector("small").textContent = playing ? "PAUSE" : "PLAY";
+    $("play").classList.toggle("lit", playing);
+    $("rec").classList.toggle("lit", s === "recording");
+    $("rec").classList.toggle("idle", !(last.tracks || []).some((t) => t.armed));
+    $("rew").classList.toggle("lit", s === "rewinding");
+    $("ff").classList.toggle("lit", s === "forwarding");
+    (last.points || []).forEach((p, i) => $("points").children[i + 1].classList.toggle("empty", p == null));
+    $("rec").hidden = !last.rec;
+    $("stopsays").textContent = stopSays();
+    drawArms();
+    $("windrow").className = "row " + (last.rec ? "r3" : "r2");
+    drawMap();
+  }
+
+  // Arm buttons: rebuilt only when the tracks change, so a press isn't lost.
+  let armsShown = "";
+  function drawArms() {
+    const tracks = last.tracks || [];
+    const key = JSON.stringify(tracks);
+    if (key === armsShown) return;
+    armsShown = key;
+    const esc = (t) => t.replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
+    $("arms").innerHTML = tracks.map((t) =>
+      `<button data-arm="${t.t}" class="${t.armed ? "armed" : ""} ${t.label.includes("+") ? "stereo" : ""}">`
+      + `<span class="lamp"></span>${t.label}<small>${t.name ? esc(t.name) : "ARM"}</small></button>`).join("");
+  }
+  $("arms").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-arm]");
+    if (!b) return;
+    wakeUp();
+    // Show it at once; the next report confirms it.
+    b.classList.toggle("armed");
+    send("a" + b.dataset.arm);
+    buzz(12);
+  });
+
+  // What a tap on stop does next, as Tejp says: "back", "to L", "to 3", ….
+  function stopSays() {
+    return last.stop ? "tap: " + last.stop + " · hold: zero" : "hold: to zero";
   }
 
   async function poll() {
@@ -96,27 +471,14 @@
       if (r.status === 403) { $("off").textContent = "This code is out of date: scan the QR code in Tejp again."; throw 0; }
       last = await r.json(); at = performance.now(); misses = 0;
       document.body.classList.remove("offline");
-      $("song").textContent = last.song || "TEJP";
-      $("state").textContent = (last.state || "").toUpperCase();
-      $("play").classList.toggle("lit", last.state === "playing" || last.state === "recording");
-      $("rec").classList.toggle("lit", last.state === "recording");
-      $("rew").classList.toggle("lit", last.state === "rewinding");
-      $("ff").classList.toggle("lit", last.state === "forwarding");
-      (last.points || []).forEach((set, i) => { $("p" + (i + 1)).disabled = !set; });
-      $("recrow").hidden = !last.rec;
+      show();
     } catch (e) {
       if (++misses > 3) document.body.classList.add("offline");
     }
     // Hidden (screen locked, another app): ask rarely, so the Mac has less to do.
     setTimeout(poll, document.hidden ? 2000 : 150);
   }
-
-  document.querySelectorAll("button[data-c]").forEach((b) => {
-    b.addEventListener("click", () => {
-      fetch("/cmd?k=" + key + "&c=" + b.dataset.c, { method: "POST" }).catch(() => {});
-      if (navigator.vibrate) navigator.vibrate(15);
-    });
-  });
+  document.addEventListener("pointerdown", wakeUp, { once: true });
   poll();
   requestAnimationFrame(draw);
 </script>

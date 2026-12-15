@@ -51,6 +51,27 @@ pub(crate) fn dim() -> Style {
     Style::new().add_modifier(Modifier::DIM)
 }
 
+/// Hint text with its keys marked `like this`: the keys bold (and not dimmed,
+/// so they stand out of a dim hint), the rest in `style`.
+pub(crate) fn keyed(text: &str, style: Style) -> Vec<Span<'static>> {
+    let key = style.remove_modifier(Modifier::DIM).add_modifier(Modifier::BOLD);
+    text.split('`')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, part)| Span::styled(part.to_string(), if i % 2 == 1 { key } else { style }))
+        .collect()
+}
+
+/// A line of [`keyed`] text.
+pub(crate) fn keyed_line(text: &str, style: Style) -> Line<'static> {
+    Line::from(keyed(text, style))
+}
+
+/// How wide [`keyed`] text is on screen (the marks take no room).
+pub(crate) fn keyed_width(text: &str) -> usize {
+    text.chars().filter(|&c| c != '`').count()
+}
+
 /// Lit: a solid block of `color` with the theme's background as text.
 /// `Color::Reset` lights it in the theme's text color.
 pub(crate) fn lit(color: Color) -> Style {
@@ -121,7 +142,7 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
         draw_track_info(f, app, snap, info);
     }
     if let Some(row) = app.settings {
-        draw_settings(f, app, snap, row);
+        draw_settings(f, app, snap, info, row);
     }
     if app.phone_panel {
         draw_phone(f, app);
@@ -153,12 +174,12 @@ fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInf
         lines.push(Line::styled(e.clone(), Style::new().fg(RED)));
     }
     lines.push(Line::raw(""));
-    lines.push(Line::styled(format!("enter saves it · esc keeps {}", info.project_name), dim()));
+    lines.push(keyed_line(&format!("`enter` saves it · `esc` keeps {}", info.project_name), dim()));
     crate::picker::draw_box(f, app_area(f.area()), " NAME THE SONG ", lines, false);
 }
 
 /// The settings page (`,`): preferences for every song, then this song's.
-fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
+fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, row: usize) {
     const LABEL: usize = 20;
     let mut lines = vec![Line::default()];
     let heading = |text: &str| {
@@ -188,6 +209,12 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
                 };
                 (pref.label(), app.prefs.value_text(pref), swatch, pref.help().into())
             }
+            SettingsRow::Buffer => (
+                "Audio buffer",
+                format!("{} samples", info.buffer_frames),
+                None,
+                format!("Smaller: less delay, more work. Now {:.1} ms round trip.", info.latency_ms()),
+            ),
             SettingsRow::Tape => (
                 "Tape saturation",
                 snap.tape.label().to_string(),
@@ -198,7 +225,7 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
                 "Monitor",
                 snap.monitor.label().to_string(),
                 None,
-                "What armed tracks let you hear: auto, input or off.".into(),
+                "Hear armed tracks' inputs through Tejp: on or off.".into(),
             ),
         };
         let chosen = i == row;
@@ -212,7 +239,7 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
         ];
         let arrow = |a: &'static str| Span::styled(a, if chosen { Style::new() } else { dim() });
         spans.push(arrow("◂ "));
-        spans.push(Span::styled(format!("{value:<9}"), Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(format!("{value:<12}"), Style::new().add_modifier(Modifier::BOLD)));
         spans.push(arrow(" ▸"));
         if let Some(color) = swatch {
             spans.push(Span::raw("  "));
@@ -231,7 +258,7 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, row: usize) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(" SETTINGS · ↑ ↓ choose · ← → change · esc closes ");
+        .title(keyed_line(" SETTINGS · `↑ ↓` choose · `← →` change · `esc` closes ", Style::new()));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -273,8 +300,8 @@ fn draw_phone(f: &mut Frame, app: &App) {
     let qr = p.url.as_deref().map(qr_lines).unwrap_or_default();
     let qr_w = qr.first().map_or(0, |l| l.width()) as u16;
     let mut text: Vec<Line> = vec![Line::default()];
-    let say = |t: String| Line::from(Span::raw(format!("  {t}")));
-    let note = |t: String| Line::from(Span::styled(format!("  {t}"), dim()));
+    let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
+    let note = |t: String| keyed_line(&format!("  {t}"), dim());
     if p.connected {
         text.push(Line::from(Span::styled("  ● phone connected", Style::new().fg(GREEN).add_modifier(Modifier::BOLD))));
     } else if p.url.is_some() {
@@ -287,9 +314,9 @@ fn draw_phone(f: &mut Frame, app: &App) {
     match (p.on, &p.own_network, &p.url) {
         (false, _, _) => {
             text.push(say("The phone remote is off: nothing runs, nothing listens.".into()));
-            text.push(say("s turns it on and shows a QR code to scan.".into()));
+            text.push(say("`s` turns it on and shows a QR code to scan.".into()));
             text.push(Line::default());
-            text.push(note("No Wi-Fi here? n turns it on with a Wi-Fi network".into()));
+            text.push(note("No Wi-Fi here? `n` turns it on with a Wi-Fi network".into()));
             text.push(note("of the Mac's own (leaves the current Wi-Fi).".into()));
         }
         (true, Some(name), _) => {
@@ -298,19 +325,19 @@ fn draw_phone(f: &mut Frame, app: &App) {
             if p.url.is_none() {
                 text.push(note("Waiting for the Mac's address on it…".into()));
             }
-            text.push(note("n stops it (the Mac goes back to its usual Wi-Fi)".into()));
+            text.push(note("`n` stops it (the Mac goes back to its usual Wi-Fi)".into()));
         }
         (true, None, None) => {
             text.push(say("The Mac is on no network.".into()));
-            text.push(say("n makes a Wi-Fi network “Tejp” for the phone.".into()));
+            text.push(say("`n` makes a Wi-Fi network “Tejp” for the phone.".into()));
         }
         (true, None, Some(_)) => {
             text.push(note("Phone and Mac must be on the same Wi-Fi.".into()));
-            text.push(note("No Wi-Fi here? n makes one (leaves the current Wi-Fi).".into()));
+            text.push(note("No Wi-Fi here? `n` makes one (leaves the current Wi-Fi).".into()));
         }
     }
     if p.on {
-        text.push(note("s turns the phone remote off".into()));
+        text.push(note("`s` turns the phone remote off".into()));
     }
     if let Some(e) = &p.error {
         text.push(Line::default());
@@ -331,18 +358,19 @@ fn draw_phone(f: &mut Frame, app: &App) {
     let h = (lines.len() as u16 + 2).min(area.height);
     let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
     f.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(accent()))
-        .title(if p.on { " PHONE REMOTE · on · w closes " } else { " PHONE REMOTE · off · w closes " });
+    let block =
+        Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(accent())).title(keyed_line(
+            if p.on { " PHONE REMOTE · on · `w` closes " } else { " PHONE REMOTE · off · `w` closes " },
+            Style::new(),
+        ));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Sharing a song (e s): progress, then the link with its QR code and the
 /// password to send to the band.
 fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
-    let say = |t: String| Line::from(Span::raw(format!("  {t}")));
-    let note = |t: String| Line::from(Span::styled(format!("  {t}"), dim()));
+    let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
+    let note = |t: String| keyed_line(&format!("  {t}"), dim());
     let mut lines = vec![Line::default()];
     let mut qr = Vec::new();
     match share {
@@ -359,7 +387,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             lines.push(Line::default());
             lines.push(note("Keep one password for all of a band's songs, so they".into()));
             lines.push(note("only remember one. Case, spaces and dashes don't matter.".into()));
-            lines.push(note("enter mixes and shares · esc cancels".into()));
+            lines.push(note("`enter` mixes and shares · `esc` cancels".into()));
         }
         ShareView::Mixing => {
             let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
@@ -404,10 +432,10 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             }
             if band.is_some() {
                 lines.push(note("Send the band page and password once: new songs show".into()));
-                lines.push(note("up there. Sharing again (e s) updates this song.".into()));
-                lines.push(note("c copies the other link".into()));
+                lines.push(note("up there. Sharing again (`e s`) updates this song.".into()));
+                lines.push(note("`c` copies the other link".into()));
             } else {
-                lines.push(note("Send both to the band. Sharing again (e s) puts the".into()));
+                lines.push(note("Send both to the band. Sharing again (`e s`) puts the".into()));
                 lines.push(note("new mix behind the same link.".into()));
             }
         }
@@ -416,7 +444,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
                 lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
             }
             lines.push(Line::default());
-            lines.push(note("e s tries again".into()));
+            lines.push(note("`e s` tries again".into()));
         }
     }
     lines.push(Line::default());
@@ -439,7 +467,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(" SHARE · listening link · esc closes ");
+        .title(keyed_line(" SHARE · listening link · `esc` closes ", Style::new()));
     f.render_widget(Paragraph::new(all).block(block), rect);
 }
 
@@ -601,7 +629,7 @@ fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo)
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(" TRACK INFO · ↑ ↓ track · enter / esc closes ");
+        .title(keyed_line(" TRACK INFO · `↑ ↓` track · `enter` / `esc` closes ", Style::new()));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -740,6 +768,11 @@ fn cell(text: impl Into<String>, style: Style) -> Span<'static> {
     Span::styled(format!("{text:^COL_W$}"), style)
 }
 
+/// Columns a mixer strip takes: a stereo pair has one more, for its R meter.
+fn strip_width(stereo: bool) -> usize {
+    COL_W + usize::from(stereo)
+}
+
 fn master_cell(text: impl Into<String>, style: Style) -> Span<'static> {
     let text = text.into();
     Span::styled(format!("{text:^MASTER_W$}"), style)
@@ -841,20 +874,7 @@ fn handle_text(db: f32, width: usize) -> String {
 /// The fader slot (`width` wide, line in the middle): track with a 0 dB tick, or
 /// the handle.
 fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, active: bool) -> Span<'static> {
-    fader_slot_at(db, row, rows, width, (width - 1) / 2, selected, active)
-}
-
-/// A fader slot with its line at column `mid` (a stereo strip's is narrower,
-/// for its second meter, but its line stays where a mono strip's is).
-fn fader_slot_at(
-    db: f32,
-    row: usize,
-    rows: usize,
-    width: usize,
-    mid: usize,
-    selected: bool,
-    active: bool,
-) -> Span<'static> {
+    let mid = (width - 1) / 2;
     if row == fader_row(db, rows) {
         let style = if selected {
             lit(highlight())
@@ -865,7 +885,7 @@ fn fader_slot_at(
         };
         let text = handle_text(db, width);
         // Center the handle on the fader line.
-        let left = mid.saturating_sub((text.chars().count() - 1) / 2).min(width.saturating_sub(text.chars().count()));
+        let left = mid.saturating_sub((text.chars().count() - 1) / 2);
         let right = width.saturating_sub(left + text.chars().count());
         Span::styled(format!("{}{text}{}", " ".repeat(left), " ".repeat(right)), style.add_modifier(Modifier::BOLD))
     } else if row == fader_row(0.0, rows) {
@@ -1004,10 +1024,13 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     f.render_widget(block, area);
     // The strips keep their width and sit in the middle of a wider box.
     let strips = snap.strips();
-    let area = center_width(inner, (LABEL_W + strips.len() * COL_W + MASTER_W) as u16);
+    let strips_w: usize = strips.iter().map(|&(_, stereo)| strip_width(stereo)).sum();
+    let area = center_width(inner, (LABEL_W + strips_w + MASTER_W) as u16);
     let mut lines = Vec::new();
 
-    // The strips: a mono track, or a stereo pair (as wide, with two meters).
+    // The strips: a mono track, or a stereo pair: a mono strip with one more
+    // column on the right, for the R meter.
+    let extra = |stereo: bool| Span::raw(if stereo { " " } else { "" });
     let is_selected = |first: usize, stereo: bool| app.selected == first || (stereo && app.selected == first + 1);
 
     // Track numbers.
@@ -1024,6 +1047,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     for &(first, stereo) in &strips {
         let text = if stereo { format!("{} + {}", first + 1, first + 2) } else { (first + 1).to_string() };
         row.push(cell(text, number_style(is_selected(first, stereo))));
+        row.push(extra(stereo));
     }
     row.push(master_cell("MASTER", number_style(app.selected == MASTER)));
     lines.push(Line::from(row));
@@ -1043,6 +1067,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
             _ if selected => cell(name.clone(), Style::new().add_modifier(Modifier::BOLD)),
             _ => cell(name.clone(), Style::new()),
         });
+        row.push(extra(stereo));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
@@ -1053,6 +1078,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         let input = snap.tracks[first].input + 1;
         let text = if stereo { format!("in {input}+{}", input + 1) } else { format!("in {input}") };
         row.push(cell(text, dim()));
+        row.push(extra(stereo));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
@@ -1064,6 +1090,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         let lit_now = tracks.iter().any(|t| t.recording || (t.armed && app.blink_on()));
         let lamp = if lit_now { ("●", Style::new().fg(RED).add_modifier(Modifier::BOLD)) } else { ("○", dim()) };
         row.push(cell(lamp.0, lamp.1));
+        row.push(extra(stereo));
     }
     row.push(if app.master_clipping() { master_cell("CLIP", lit(RED)) } else { master_cell("", Style::new()) });
     lines.push(Line::from(row));
@@ -1079,9 +1106,8 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
             let active = !t.mute && (!any_solo || t.solo);
             let selected = focused && is_selected(first, stereo);
             // Fader line under the track number, meter at the strip's right edge.
-            // A stereo strip gives a column to its second meter; its line stays put.
-            let width = if stereo { COL_W - 2 } else { COL_W - 1 };
-            row.push(fader_slot_at(t.volume_db, r, fader_rows, width, (COL_W - 2) / 2, selected, active));
+            // A stereo strip's R meter is its extra column.
+            row.push(fader_slot(t.volume_db, r, fader_rows, COL_W - 1, selected, active));
             row.push(meter_char(app.track_levels[first], r, fader_rows));
             if stereo {
                 row.push(meter_char(app.track_levels[first + 1], r, fader_rows));
@@ -1103,19 +1129,21 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         // Center tick under the fader line.
         row.extend(pan_bar(snap.tracks[first].pan, is_selected(first, stereo), focused));
         row.push(Span::raw(" "));
+        row.push(extra(stereo));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for &(first, _) in &strips {
+    for &(first, stereo) in &strips {
         row.push(cell(pan_text(snap.tracks[first].pan), dim()));
+        row.push(extra(stereo));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
 
     // Mute / solo.
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for &(first, _) in &strips {
+    for &(first, stereo) in &strips {
         let t = &snap.tracks[first];
         let m = if t.mute { lit(YELLOW) } else { dim() };
         let s = if t.solo { lit(GREEN) } else { dim() };
@@ -1123,13 +1151,14 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         row.push(Span::styled(" M ", m));
         row.push(Span::styled(" S ", s));
         row.push(Span::styled(" ", plain));
+        row.push(extra(stereo));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
     lines.push(Line::raw(""));
 
     // Input meters for the armed tracks, and whether they are heard: not tied
-    // to the strips, so they may run wider (a stereo pair narrows the strips).
+    // to the strips, so they may run wider than they do.
     let strip_rows = lines.len() as u16;
     f.render_widget(Paragraph::new(lines), area);
     let mut below = input_meter_lines(app, snap);
@@ -1242,7 +1271,9 @@ fn monitor_line(snap: &Snapshot) -> Line<'static> {
 fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
     let armed: Vec<usize> = snap.armed_tracks().collect();
     if armed.is_empty() {
-        return vec![Line::from(vec![label("IN"), Span::styled("no track armed (select a track and press a)", dim())])];
+        let mut spans = vec![label("IN")];
+        spans.extend(keyed("no track armed (select a track and press `a`)", dim()));
+        return vec![Line::from(spans)];
     }
     armed
         .iter()
@@ -1265,8 +1296,8 @@ fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
 
 /// Shortcuts under REW, PLAY, STOP, FF, REC and RTZ. A hint only shows when that
 /// key would do something right now (space means play when stopped, stop otherwise;
-/// `.` stops, then returns to where play started, then to L, whose position is `l`).
-fn shortcut_hints(snap: &Snapshot, l: u64) -> [&'static str; 6] {
+/// `.` goes back to where play started, then to the marker before).
+fn shortcut_hints(snap: &Snapshot, song: &crate::app::SongView) -> [&'static str; 6] {
     use TransportState::*;
     let s = snap.transport;
     let at_zero = snap.position == 0;
@@ -1276,10 +1307,18 @@ fn shortcut_hints(snap: &Snapshot, l: u64) -> [&'static str; 6] {
         Recording => "p  punch out",
         Playing | Rewinding | FastForwarding => "",
     };
-    let stop = match StopReturn::next(snap, l) {
+    let stop = match StopReturn::next(snap, song) {
         _ if s != Stopped => "space  .",
-        Some(StopReturn::PlayStart(_)) => ".  back",
-        Some(StopReturn::L(_)) => ".  to L",
+        Some(to) => match to.says() {
+            "back" => ".  back",
+            "to zero" => ".  to 0",
+            "to L" => ".  to L",
+            "to R" => ".  to R",
+            "to 1" => ".  to 1",
+            "to 2" => ".  to 2",
+            "to 3" => ".  to 3",
+            _ => ".  to 4",
+        },
         None => "",
     };
     let ff = if s == FastForwarding { "" } else { "f" };
@@ -1292,6 +1331,26 @@ fn shortcut_hints(snap: &Snapshot, l: u64) -> [&'static str; 6] {
     };
     let rtz = if at_zero && s != Playing { "" } else { "0" };
     [rew, play, stop, ff, rec, rtz]
+}
+
+/// A shortcut hint under a transport key, centered in `width`: its keys bold
+/// ("space  ." is two keys, "r  punch in" a key and what it does).
+fn shortcut_spans(hint: &str, width: usize) -> Vec<Span<'static>> {
+    let marked: Vec<String> = hint
+        .split("  ")
+        .enumerate()
+        .map(|(i, part)| if i == 0 || part.chars().count() == 1 { format!("`{part}`") } else { part.to_string() })
+        .collect();
+    let marked = marked.join("  ");
+    let w = keyed_width(&marked);
+    let left = width.saturating_sub(w) / 2;
+    let right = width.saturating_sub(w + left);
+    let mut spans = vec![Span::raw(" ".repeat(left))];
+    if !hint.is_empty() {
+        spans.extend(keyed(&marked, dim()));
+    }
+    spans.push(Span::raw(" ".repeat(right)));
+    spans
 }
 
 /// How a transport key looks.
@@ -1350,7 +1409,7 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
     };
     let when = |on: bool, look: Look| if on { look } else { off };
     // (label, shortcut shown under the key, look)
-    let [h_rew, h_play, h_stop, h_ff, h_rec, h_rtz] = shortcut_hints(snap, app.song.l());
+    let [h_rew, h_play, h_stop, h_ff, h_rec, h_rtz] = shortcut_hints(snap, &app.song);
     let keys = [
         ("◀◀  REW", h_rew, when(s == Rewinding, Look::Solid(accent()))),
         ("▶  PLAY", h_play, play),
@@ -1379,44 +1438,45 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         if i > 0 {
             hints.push(Span::raw(" "));
         }
-        hints.push(Span::styled(format!("{shortcut:^width$}"), dim()));
+        hints.extend(shortcut_spans(shortcut, width));
     }
     let [top, middle, bottom] = rows.map(Line::from);
     let hints = Line::from(hints);
 
+    // Keys in prompts and messages are marked `like this` and drawn bold.
     let status = if app.naming.is_some() {
-        Span::styled(
-            format!(
-                "  NAME track {}: up to {NAME_MAX} characters · enter save (empty clears) · esc cancel",
+        keyed_line(
+            &format!(
+                "  NAME track {}: up to {NAME_MAX} characters · `enter` save (empty clears) · `esc` cancel",
                 app.selected + 1
             ),
             Style::new().fg(accent()),
         )
     } else if let Some(p) = app.prefix {
         let text = match p {
-            Prefix::Locate => "LOCATE: 1–4 go to a locate point · l go to L · r go to R",
-            Prefix::Store => "SET: press 1–4, or L/R to set a locate point here",
+            Prefix::Locate => "LOCATE: `1–4` go to a locate point · `l` go to L · `r` go to R",
+            Prefix::Store => "SET: press `1–4`, or `L`/`R` to set a locate point here",
             Prefix::Export => {
-                "EXPORT L–R: e mix (WAV + MP3) · w WAV only · m MP3 only · t stems for a DAW · s share link · esc cancel"
+                "EXPORT L–R: `e` mix (WAV + MP3) · `w` WAV only · `m` MP3 only · `t` stems for a DAW · `s` share link · `esc` cancel"
             }
         };
-        Span::styled(format!("  {text}"), Style::new().fg(accent()))
+        keyed_line(&format!("  {text}"), Style::new().fg(accent()))
     } else if let Some(left) = app.checking {
-        Span::styled(
-            format!("  LEVEL CHECK {:.0} s · play as hard as in a real take · g cancels", left.ceil()),
+        keyed_line(
+            &format!("  LEVEL CHECK {:.0} s · play as hard as in a real take · `g` cancels", left.ceil()),
             Style::new().fg(accent()),
         )
     } else if let Some(progress) = export {
-        Span::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(accent()))
+        Line::styled(format!("  EXPORT {:>3.0}%", progress * 100.0), Style::new().fg(accent()))
     } else {
         match app.status_text() {
-            Some(Notice::Info(t)) => Span::styled(format!("  {t}"), Style::new()),
-            Some(Notice::Warn(t)) => Span::styled(format!("  ! {t}"), Style::new().fg(YELLOW)),
-            None => Span::styled(
+            Some(Notice::Info(t)) => keyed_line(&format!("  {t}"), Style::new()),
+            Some(Notice::Warn(t)) => keyed_line(&format!("  ! {t}"), Style::new().fg(YELLOW)),
+            None => keyed_line(
                 if app.back_to_songs {
-                    "  ↑ ↓ sections · ← → track · ? all keys · q songs"
+                    "  `↑ ↓` sections · `← →` track · `?` all keys · `q` songs"
                 } else {
-                    "  ↑ ↓ sections · ← → track · ? all keys · q quit"
+                    "  `↑ ↓` sections · `← →` track · `?` all keys · `q` quit"
                 },
                 dim(),
             ),
@@ -1424,7 +1484,7 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
     };
 
     f.render_widget(Paragraph::new(vec![top, middle, bottom, hints]), area);
-    f.render_widget(Paragraph::new(Line::from(status)), status_area);
+    f.render_widget(Paragraph::new(status), status_area);
 }
 
 fn draw_help(f: &mut Frame, app: &App) {
@@ -1432,28 +1492,28 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("MOVING AROUND", ""),
         ("↑ ↓", "switch section: counter / mixer / transport"),
         ("← →", "mixer: choose a track · counter: nudge the tape ½ second"),
-        ("⇧ + arrows", "change the value: mixer ⇧↑↓ level, ⇧←→ pan (with ⌥: finely);"),
-        ("", "counter ⇧←→ previous / next marker (0, L, R, locate points)"),
+        ("⇧ + arrows", "change the value: mixer `⇧↑↓` level, `⇧←→` pan (with `⌥`: finely);"),
+        ("", "counter `⇧←→` previous / next marker (0, L, R, locate points)"),
         ("", ""),
         ("TRANSPORT", ""),
         ("space", "play / stop"),
         ("p", "play (also punches out of record)"),
-        (".", "stop; again: back to where play started; again: to L"),
+        (".", "stop and back to where play started; again: the marker before (L, 1–4, R, 0)"),
         ("r  *", "record (from stop: record+play; while playing: punch in)"),
-        ("b  f", "rewind / fast forward (latching, stop with space)"),
-        ("0", "stop; when stopped, return to zero (also Home)"),
+        ("b  f", "rewind / fast forward (latching, stop with `space`)"),
+        ("0", "stop; when stopped, return to zero (also `Home`)"),
         ("", ""),
         ("LOCATE", ""),
         ("<  >", "set L / R (song start / end) here; again clears"),
         ("l l  l r", "go to L / R"),
         ("L 1–4", "set locate point"),
-        ("L l  L r", "set L / R here (like <  >)"),
+        ("L l  L r", "set L / R here (like `<  >`)"),
         ("l 1–4", "go to locate point"),
         ("", ""),
         ("TRACKS & MIXER", ""),
-        ("1–8", "select track (← → in the mixer; past 8 is master)"),
-        ("⇧↑ ⇧↓", "level ±1 dB   (⇧⌥↑ ⇧⌥↓ ±0.1 dB; + - the same)"),
-        ("⇧← ⇧→", "pan left / right 10   (⇧⌥← ⇧⌥→ by 1; z x Z X the same)"),
+        ("1–8", "select track (`← →` in the mixer; past 8 is master)"),
+        ("⇧↑ ⇧↓", "level ±1 dB   (`⇧⌥↑ ⇧⌥↓` ±0.1 dB; `+ -` the same)"),
+        ("⇧← ⇧→", "pan left / right 10   (`⇧⌥← ⇧⌥→` by 1; `z x Z X` the same)"),
         ("m  s", "mute / solo"),
         ("a", "arm / disarm; arm several tracks to record them together"),
         ("A", "disarm all tracks"),
@@ -1470,7 +1530,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("e w  e m", "export the mix as WAV only / MP3 only"),
         ("e t  e s", "export stems for a DAW / a share link (MP3)"),
         (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
-        ("w", "phone remote: s turns it on (QR code to scan); n makes a Wi-Fi network if there is none"),
+        ("w", "phone remote: `s` turns it on (QR code to scan); `n` makes a Wi-Fi network if there is none"),
         ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
     ];
     let lines: Vec<Line> = keys
@@ -1479,10 +1539,12 @@ fn draw_help(f: &mut Frame, app: &App) {
             if d.is_empty() {
                 Line::from(Span::styled(format!(" {k}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)))
             } else {
-                Line::from(vec![
-                    Span::styled(format!("  {k:<11}"), Style::new().add_modifier(Modifier::BOLD)),
-                    Span::styled(d.to_string(), Style::new()),
-                ])
+                Line::from(
+                    vec![Span::styled(format!("  {k:<11}"), Style::new().add_modifier(Modifier::BOLD))]
+                        .into_iter()
+                        .chain(keyed(d, Style::new()))
+                        .collect::<Vec<_>>(),
+                )
             }
         })
         .collect();
@@ -1494,7 +1556,7 @@ fn draw_help(f: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(" keys · any key closes ");
+        .title(keyed_line(" keys · any key closes ", Style::new()));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -1794,7 +1856,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_returns_to_the_play_start_then_to_l() {
+    fn stop_returns_to_the_play_start_then_the_markers_before() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use tape_core::Command;
         let info = EngineInfo {
@@ -1821,15 +1883,26 @@ mod tests {
         deck.position = 624_000; // 00:13:000
         deck.handle(&Command::Play);
         deck.advance(5_904); // 00:13:123
-        assert_eq!(stop(&mut deck, &mut app), [Command::Stop]);
-        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(624_000)], "back to where play started");
-        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then to L, even mid-wind");
-        assert!(stop(&mut deck, &mut app).is_empty(), "heading for L: nothing more");
+        deck.locates[2] = Some(300_000);
+        assert_eq!(
+            stop(&mut deck, &mut app),
+            [Command::Stop, Command::Locate(624_000)],
+            "stops and goes back to where play started"
+        );
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(300_000)], "then the marker before: 3, even mid-wind");
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then L");
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(0)], "then zero");
         while deck.state.is_winding() {
             deck.wind(512);
         }
-        assert_eq!(deck.position, 2_000);
-        assert!(stop(&mut deck, &mut app).is_empty(), "at L it stays");
+        assert_eq!(deck.position, 0);
+        assert!(stop(&mut deck, &mut app).is_empty(), "at zero it stays");
+        // Wound past where play started: back there first.
+        deck.position = 800_000;
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(624_000)]);
+        // Winding, it only stops.
+        deck.handle(&Command::Rewind);
+        assert_eq!(stop(&mut deck, &mut app), [Command::Stop]);
     }
 
     #[test]
@@ -1916,6 +1989,105 @@ mod tests {
     }
 
     #[test]
+    fn the_buffer_setting_steps_through_sizes_and_waits_for_stop() {
+        use crate::app::{BUFFER_SIZES, SettingsRow, step_buffer};
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        assert_eq!(step_buffer(128, false), 64);
+        assert_eq!(step_buffer(128, true), 256);
+        assert_eq!(step_buffer(16, false), 16, "the smallest stays");
+        assert_eq!(step_buffer(1024, true), 1024, "the largest stays");
+        assert_eq!(step_buffer(15, true), 16, "a size the device rounded to");
+        assert_eq!(step_buffer(100, false), 64);
+        assert!(BUFFER_SIZES.windows(2).all(|w| w[0] < w[1]));
+
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 640,
+        };
+        let mut deck = Deck::new(48_000);
+        let mut app = App::new();
+        app.settings = SettingsRow::ALL.iter().position(|r| *r == SettingsRow::Buffer);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Audio buffer") && text.contains("128 samples"));
+        assert!(text.contains("13.3 ms round trip"), "the help line, for the chosen row");
+
+        assert!(app.handle_key(key(KeyCode::Left), &snap, &info).is_empty());
+        assert_eq!(app.buffer_change.take(), Some(64), "stopped: the song reopens with it");
+        deck.handle(&Command::Play);
+        let playing = deck.snapshot(true, [false; NUM_TRACKS]);
+        app.handle_key(key(KeyCode::Left), &playing, &info);
+        assert_eq!(app.buffer_change, None, "not while the tape moves");
+    }
+
+    #[test]
+    fn keys_in_hints_are_bold_and_their_marks_never_show() {
+        use crate::app::{Prefix, SettingsRow};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 640,
+        };
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        // (what is open, a key to find bold, the text after it)
+        let mut cases: Vec<(App, &str, &str)> = Vec::new();
+        let mut app = App::new();
+        app.back_to_songs = false;
+        cases.push((app, "?", " all keys"));
+        let mut app = App::new();
+        app.prefix = Some(Prefix::Export);
+        cases.push((app, "w", " WAV only"));
+        let mut app = App::new();
+        app.help = true;
+        cases.push((app, "z x Z X", " the same"));
+        let mut app = App::new();
+        app.settings = SettingsRow::ALL.iter().position(|r| *r == SettingsRow::Buffer);
+        cases.push((app, "esc", " closes"));
+        let mut app = App::new();
+        app.info("Arm a track first: select it with `1–8` and press `a`");
+        cases.push((app, "1–8", " and press"));
+        for (app, key, after) in cases {
+            let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+            term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer();
+            let rows: Vec<String> =
+                (0..44).map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+            assert!(!rows.iter().any(|r| r.contains('`')), "a mark shows:\n{}", rows.join("\n"));
+            let wanted = format!("{key}{after}");
+            let (y, row) = rows.iter().enumerate().find(|(_, r)| r.contains(&wanted)).expect(&wanted);
+            let x = row[..row.find(&wanted).unwrap()].chars().count() as u16;
+            assert!(buf[(x, y as u16)].modifier.contains(Modifier::BOLD), "{key} is bold");
+            let x_after = x + key.chars().count() as u16 + 1;
+            assert!(!buf[(x_after, y as u16)].modifier.contains(Modifier::BOLD), "{after} is not");
+        }
+        // Under the transport keys: "space" under PLAY.
+        let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+        let app = App::new();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer();
+        let y =
+            (0..44).find(|&y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("space")).unwrap();
+        let row: String = (0..100).map(|x| buf[(x, y)].symbol()).collect();
+        let x = row[..row.rfind("space").unwrap()].chars().count() as u16;
+        assert!(buf[(x, y)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
     fn a_stereo_pair_is_one_strip_with_two_meters() {
         let mut deck = Deck::new(48_000);
         deck.handle(&tape_core::Command::SetLink { track: 0, on: true });
@@ -1954,8 +2126,8 @@ mod tests {
         let fader = lines.iter().find(|l| l.contains("-∞")).unwrap();
         let pan = lines.iter().find(|l| l.contains("PAN")).unwrap();
         let numbers_col = numbers.chars().position(|c| c == '+').unwrap();
-        assert_eq!(col(numbers, '3') - numbers_col, COL_W, "as wide as a mono strip");
-        assert!(fader.contains("│  ╎╎   │   ╎"), "two meters: {fader}");
+        assert_eq!(col(numbers, '3') - numbers_col, COL_W + 1, "a mono strip and one more column");
+        assert!(fader.contains("│   ╎╎   │   ╎"), "the R meter after the L meter: {fader}");
         assert_eq!(col(&fader.replacen('│', " ", 1), '│'), numbers_col, "fader line under 1 + 2");
         assert_eq!(col(pan, '┃'), numbers_col, "a centered pan's handle under it too");
     }
@@ -2501,7 +2673,11 @@ mod tests {
         assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Stop], "pause stops");
         assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Locate(48_000)], "stop steps back like .");
         assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Play], "pause again plays");
-        assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Stop]);
+        assert_eq!(
+            run(&mut app, &mut deck, Mmc::Stop),
+            [Command::Stop, Command::Locate(48_000)],
+            "stop while playing: back to where play started"
+        );
 
         // Record works by default, and is ignored when turned off in settings.
         assert!(app.prefs.remote_record);
@@ -2588,19 +2764,24 @@ mod tests {
         let mut deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
         // Stopped at zero: space plays, nothing to stop, rewind or zero.
-        assert_eq!(shortcut_hints(&snap, 0), ["", "space", "", "f", "", ""]);
+        let song = crate::app::SongView::default();
+        assert_eq!(shortcut_hints(&snap, &song), ["", "space", "", "f", "", ""]);
         deck.handle(&tape_core::Command::SetArm { track: 0, armed: true });
         deck.handle(&tape_core::Command::Play);
         deck.position = 48_000;
         let snap = deck.snapshot(true, [false; NUM_TRACKS]);
-        assert_eq!(shortcut_hints(&snap, 0), ["b", "", "space  .", "f", "r  punch in", "0"]);
+        assert_eq!(shortcut_hints(&snap, &song), ["b", "", "space  .", "f", "r  punch in", "0"]);
         deck.handle(&tape_core::Command::Stop);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
-        assert_eq!(shortcut_hints(&snap, 0), ["b", "space", ".  to L", "f", "r", "0"]);
+        assert_eq!(shortcut_hints(&snap, &song), ["b", "space", ".  back", "f", "r", "0"]);
+        deck.position = 0;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        assert_eq!(shortcut_hints(&snap, &song)[2], "", "at play start and zero: nothing before");
+        deck.position = 48_000;
         deck.handle(&tape_core::Command::Play);
         deck.handle(&tape_core::Command::Record);
         let snap = deck.snapshot(true, [true; NUM_TRACKS]);
-        assert_eq!(shortcut_hints(&snap, 0), ["b", "p  punch out", "space  .", "f", "", "0"]);
+        assert_eq!(shortcut_hints(&snap, &song), ["b", "p  punch out", "space  .", "f", "", "0"]);
     }
 
     #[test]

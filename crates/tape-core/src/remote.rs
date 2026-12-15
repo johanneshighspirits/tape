@@ -26,6 +26,17 @@ pub enum Remote {
     SongStart,
     /// Go to R, where the song ends.
     SongEnd,
+    /// Wind at a speed while held, in hundredths of play speed (negative:
+    /// backwards; 0 lets go). See `Command::Wind`.
+    Wind(i32),
+    /// Store the tape position as locate point 1–4 (0–3).
+    StorePoint(u8),
+    /// Set L (song start) here.
+    SetSongStart,
+    /// Set R (song end) here.
+    SetSongEnd,
+    /// Arm or disarm track 1–8 (0–7); a stereo pair as one.
+    Arm(u8),
 }
 
 impl Remote {
@@ -61,6 +72,21 @@ impl Remote {
             "p2" => Remote::LocatePoint(1),
             "p3" => Remote::LocatePoint(2),
             "p4" => Remote::LocatePoint(3),
+            "set1" => Remote::StorePoint(0),
+            "set2" => Remote::StorePoint(1),
+            "set3" => Remote::StorePoint(2),
+            "set4" => Remote::StorePoint(3),
+            "setl" => Remote::SetSongStart,
+            "setr" => Remote::SetSongEnd,
+            // "a3": arm or disarm track 3.
+            _ if name.starts_with('a') && name.len() == 2 => match name[1..].parse::<u8>().ok()? {
+                n @ 1..=8 => Remote::Arm(n - 1),
+                _ => return None,
+            },
+            // "at123456": go to frame 123456.
+            _ if name.starts_with("at") => Remote::Locate(name[2..].parse().ok()?),
+            // "w-450": wind backwards at 4.5×.
+            _ if name.starts_with('w') => Remote::Wind(name[1..].parse::<i32>().ok()?.clamp(-3000, 3000)),
             _ => return None,
         })
     }
@@ -74,6 +100,17 @@ mod tests {
     fn names_and_mmc() {
         assert_eq!(Remote::from_name("p3"), Some(Remote::LocatePoint(2)));
         assert_eq!(Remote::from_name("nope"), None);
+        assert_eq!(Remote::from_name("at96000"), Some(Remote::Locate(96_000)));
+        assert_eq!(Remote::from_name("at-1"), None);
+        assert_eq!(Remote::from_name("w-450"), Some(Remote::Wind(-450)));
+        assert_eq!(Remote::from_name("w99999"), Some(Remote::Wind(3000)));
+        assert_eq!(Remote::from_name("wx"), None);
+        assert_eq!(Remote::from_name("set2"), Some(Remote::StorePoint(1)));
+        assert_eq!(Remote::from_name("setr"), Some(Remote::SetSongEnd));
+        assert_eq!(Remote::from_name("a1"), Some(Remote::Arm(0)));
+        assert_eq!(Remote::from_name("a8"), Some(Remote::Arm(7)));
+        assert_eq!(Remote::from_name("a9"), None);
+        assert_eq!(Remote::from_name("a0"), None);
         assert_eq!(Remote::from_mmc(Mmc::DeferredPlay, 48_000), Remote::Play);
         assert_eq!(Remote::from_mmc(Mmc::LocateRegister(1), 48_000), Remote::LocatePoint(1));
     }

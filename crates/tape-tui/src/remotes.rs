@@ -160,12 +160,26 @@ fn status_json(app: &App, snap: &Snapshot, info: &EngineInfo) -> String {
         TransportState::Rewinding => "rewinding",
         TransportState::FastForwarding => "forwarding",
     };
-    let points: [bool; NUM_LOCATES] = std::array::from_fn(|i| snap.locates[i].is_some());
+    let points: [Option<u64>; NUM_LOCATES] = snap.locates;
     serde_json::json!({
         "pos": snap.position,
         "rate": info.sample_rate,
         "state": state,
+        // Where things are, for the song map: locate points (null: not set),
+        // L, R and where the last audio ends.
         "points": points,
+        "l": app.song.l(),
+        "r": app.song.r(),
+        "len": app.song.length,
+        // One per strip: a stereo pair is one ("1 + 2"), armed together.
+        "tracks": snap.strips().into_iter().map(|(t, stereo)| serde_json::json!({
+            "t": t + 1,
+            "label": if stereo { format!("{} + {}", t + 1, t + 2) } else { (t + 1).to_string() },
+            "name": app.names[t],
+            "armed": snap.tracks[t].armed,
+        })).collect::<Vec<_>>(),
+        // What the stop button does next: "back", "to L", … (null: just stops).
+        "stop": crate::app::StopReturn::next(snap, &app.song).map(|s| s.says()),
         "song": info.project_name,
         "rec": app.prefs.remote_record,
     })

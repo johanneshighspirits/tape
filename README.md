@@ -84,7 +84,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | space | play / stop |
 | r / * | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
-| . | stop; pressed again: back to where play started; again: to L |
+| . | stop and go back to where play started; pressed again: the marker before (L, 1–4, R, zero), and so on back to zero. Space stops where you are. |
 | b / f | rewind / fast forward (latching; you hear the tape go by, quietly) |
 | 0 | stop; when stopped, return to zero (locating winds there in at most a second; also Home) |
 | 1–8 | select track (and focus the mixer); in the mixer → past 8 selects master |
@@ -97,7 +97,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | i | input channel for the track |
 | k | stereo: the track and its neighbour (1–2, 3–4, 5–6, 7–8) become one stereo track with one fader, pan, mute, solo and arm, recording two inputs side by side; k again makes them two mono tracks |
 | o | monitor on / off: hear armed tracks' inputs through Tejp. Off by default (use your interface's direct monitoring, without the delay). A track that is recording never plays what was on it |
-| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitoring (this song) |
+| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote, screen rate (60, 30, 20 or 12 fps while anything moves; a still screen is never redrawn), audio buffer (16–1024 samples: smaller is less delay; changes while stopped) (all songs); tape saturation and monitoring (this song) |
 | w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
 | l 1–4 / L 1–4 | go to / set locate point |
 | < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `l l` / `l r` go there |

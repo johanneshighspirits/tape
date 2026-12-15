@@ -4,19 +4,21 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
-use ratatui::{DefaultTerminal, Frame};
+
+use crate::screen::Screen;
 use tape_core::NUM_TRACKS;
 use tape_core::time::counter_parts;
 use tape_engine::import::{self, ImportTrack};
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
 use crate::config::{default_songs_dir, expand_tilde, tilde};
-use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, lit};
+use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, keyed_line, keyed_width, lit};
 
 type Res<T> = Result<T, String>;
 
@@ -91,7 +93,7 @@ impl Input {
 // First run
 
 /// Ask where songs should live and create the folder.
-pub fn setup(terminal: &mut DefaultTerminal, reload: ReloadCheck) -> Res<Outcome<PathBuf>> {
+pub fn setup(terminal: &mut Screen, reload: ReloadCheck) -> Res<Outcome<PathBuf>> {
     let mut input = Input(tilde(&default_songs_dir()));
     let mut error: Option<String> = None;
     loop {
@@ -103,7 +105,7 @@ pub fn setup(terminal: &mut DefaultTerminal, reload: ReloadCheck) -> Res<Outcome
         if key.code == KeyCode::Enter {
             let text = input.0.trim();
             if text.is_empty() {
-                error = Some("Back to the default folder: press enter to use it".into());
+                error = Some("Back to the default folder: press `enter` to use it".into());
                 input = Input(tilde(&default_songs_dir()));
                 continue;
             }
@@ -132,14 +134,14 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
         input.line("   folder  "),
         Line::raw(""),
         match error {
-            Some(e) => Line::styled(format!(" {e}"), Style::new().fg(RED)),
+            Some(e) => keyed_line(&format!(" {e}"), Style::new().fg(RED)),
             None => Line::styled(
                 format!(" The default is {}. You can change it later with --songs-dir.", tilde(&default_songs_dir())),
                 dim(),
             ),
         },
         Line::raw(""),
-        Line::styled(" enter use this folder · type to change it · ctrl-u clear · esc quit", dim()),
+        keyed_line(" `enter` use this folder · type to change it · `ctrl-u` clear · `esc` quit", dim()),
     ];
     f.render_widget(Paragraph::new(lines), crate::ui::app_area(f.area()));
 }
@@ -199,7 +201,7 @@ impl Picker {
 /// just closed, selected again; `message` is shown in the status line (for
 /// example why a song failed to open). `rate` is the sample rate for new songs.
 pub fn pick(
-    terminal: &mut DefaultTerminal,
+    terminal: &mut Screen,
     root: &Path,
     last: Option<&Path>,
     message: Option<String>,
@@ -426,7 +428,7 @@ fn delete_question(song: &SongInfo, method: PurgeMethod) -> Vec<Line<'static>> {
         lines.push(Line::styled("Its shared link stays online.", dim()));
     }
     lines.push(Line::raw(""));
-    lines.push(Line::styled("y / n", Style::new().add_modifier(Modifier::BOLD)));
+    lines.push(keyed_line("`y` / `n`", Style::new()));
     lines
 }
 
@@ -476,15 +478,15 @@ const SIZE_W: u16 = 9;
 
 fn draw_picker(f: &mut Frame, p: &mut Picker) {
     let hint = match p.mode {
-        Mode::Browse if p.songs.is_empty() => " n new song · i import · q quit",
+        Mode::Browse if p.songs.is_empty() => " `n` new song · `i` import · `q` quit",
         Mode::Browse => {
-            " ↑↓ choose · enter open · n new song · i import · d delete · p purge unused takes · r refresh · q quit"
+            " `↑↓` choose · `enter` open · `n` new song · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
         }
-        Mode::NewSong(_) => " enter create and open · esc cancel",
-        Mode::Import(..) => " type the song's name · enter import and open · esc cancel",
-        Mode::ConfirmPurge(_) => " y purge · any other key cancels",
-        Mode::ConfirmDelete(PurgeMethod::Trash) => " y move to the Trash · any other key cancels",
-        Mode::ConfirmDelete(PurgeMethod::Delete) => " y delete for good · any other key cancels",
+        Mode::NewSong(_) => " `enter` create and open · `esc` cancel",
+        Mode::Import(..) => " type the song's name · `enter` import and open · `esc` cancel",
+        Mode::ConfirmPurge(_) => " `y` purge · any other key cancels",
+        Mode::ConfirmDelete(PurgeMethod::Trash) => " `y` move to the Trash · any other key cancels",
+        Mode::ConfirmDelete(PurgeMethod::Delete) => " `y` delete for good · any other key cancels",
     };
     let area = crate::ui::app_area(f.area());
     let hint = wrap_keys(hint, area.width as usize);
@@ -530,7 +532,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
 
     f.render_widget(Paragraph::new(status_line).wrap(Wrap { trim: false }), status);
 
-    let lines: Vec<Line> = hint.into_iter().map(|l| Line::styled(l, dim())).collect();
+    let lines: Vec<Line> = hint.into_iter().map(|l| keyed_line(&l, dim())).collect();
     f.render_widget(Paragraph::new(lines), keys);
     // An error or progress, under the question in the box.
     let note = p.status.as_ref().map(|(text, color)| Line::styled(text.clone(), Style::new().fg(*color)));
@@ -562,7 +564,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
             let lines = vec![
                 Line::styled(question, Style::new().fg(YELLOW).add_modifier(Modifier::BOLD)),
                 Line::raw(""),
-                Line::styled("y / n", Style::new().add_modifier(Modifier::BOLD)),
+                keyed_line("`y` / `n`", Style::new()),
             ];
             draw_box(f, box_area, " PURGE ", lines, true);
         }
@@ -615,13 +617,14 @@ pub fn draw_box(f: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, center
     f.render_widget(text, rect);
 }
 
-/// Key hints ("enter open · n new song · …") as lines of at most `width`
-/// characters, broken between hints so a key stays with what it does.
+/// Key hints ("`enter` open · `n` new song · …", keys marked as for
+/// [`keyed_line`]) as lines of at most `width` characters on screen, broken
+/// between hints so a key stays with what it does.
 fn wrap_keys(hint: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for part in hint.trim_start().split(" · ") {
         match lines.last_mut() {
-            Some(line) if line.chars().count() + 3 + part.chars().count() <= width => {
+            Some(line) if keyed_width(line) + 3 + keyed_width(part) <= width => {
                 line.push_str(" · ");
                 line.push_str(part);
             }
@@ -784,6 +787,16 @@ mod tests {
         for want in ["first-takes", "03:42", "2 h ago", "12 MB", "3.4 MB", "98 MB", "2 songs · 110 MB", "unused"] {
             assert!(text.contains(want), "missing {want:?}");
         }
+        // Keys in the hints are bold, and their marks never show.
+        assert!(!text.contains('`'));
+        let buf = term.backend().buffer();
+        let (w, h) = (buf.area.width, buf.area.height);
+        let y =
+            (0..h).find(|&y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>().contains("enter open")).unwrap();
+        let row: String = (0..w).map(|x| buf[(x, y)].symbol()).collect();
+        let x = row[..row.find("enter open").unwrap()].chars().count() as u16;
+        assert!(buf[(x, y)].modifier.contains(Modifier::BOLD), "enter");
+        assert!(!buf[(x + 6, y)].modifier.contains(Modifier::BOLD), "open");
         // The selected song is a blue bar across the whole row (reverse video,
         // so the theme's blue).
         let buf = term.backend().buffer();
