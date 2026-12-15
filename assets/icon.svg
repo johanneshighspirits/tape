@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Tejp: two reels and a prompt, phosphor green on black. One stroke width throughout. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#101312"/>
+  <g fill="none" stroke="#5fd38d" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="392" cy="395" r="88"/>
+    <circle cx="632" cy="395" r="88"/>
+    <line x1="392" y1="483" x2="632" y2="483"/>
+    <path d="M392 395v-44M392 395l38 22M392 395l-38 22"/>
+    <path d="M632 395v-44M632 395l38 22M632 395l-38 22"/>
+    <path d="M398 587l80 65l-80 65"/>
+    <line x1="526" y1="717" x2="626" y2="717"/>
+  </g>
+</svg>

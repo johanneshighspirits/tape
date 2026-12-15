@@ -206,6 +206,8 @@ pub fn pick(
     rate: u32,
     reload: ReloadCheck,
 ) -> Res<Outcome<PathBuf>> {
+    // The songs folder gets Tejp's icon too (on its own thread).
+    tape_engine::folder_icon::mark(root);
     let mut p = Picker {
         root: root.to_path_buf(),
         songs: Vec::new(),

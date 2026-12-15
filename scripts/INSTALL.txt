@@ -1,7 +1,7 @@
 Tejp: installing
 ================
 
-Tejp is one file, `tape`, that runs in Terminal. It works on Apple Silicon
+Tejp is one file, `tejp`, that runs in Terminal. It works on Apple Silicon
 Macs and on Intel Macs from 2008 on with OS X 10.10 Yosemite or later.
 
 1. Copy it into place (the first line makes the folder if it isn't there,

@@ -8,6 +8,7 @@
 mod bounce;
 pub mod ca;
 mod disk;
+pub mod folder_icon;
 pub mod import;
 pub mod library;
 pub mod midi;

@@ -28,7 +28,9 @@ cargo run --bin tejp
 The first time, Tejp asks where to keep songs (Enter accepts `~/Music/Tejp`).
 Then it opens straight into a song: the one you had open last time, or with no
 songs yet a new "Untitled" with track 1 armed, so `r` starts recording. When the
-first take of an untitled song stops, Tejp asks what the song is called.
+first take of an untitled song stops, Tejp asks what the song is called. In
+Finder, the songs folder and every song folder Tejp opens wear its icon (made
+from `assets/icon.svg` by `scripts/make-icon.sh`).
 
 `q` in a song opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
 new one, `d` moves a song's whole folder (audio included) to the Trash, and `p`

@@ -324,6 +324,8 @@ fn session(
             }
             Err(e) => return Err(e),
         };
+        // Tejp's icon on the song's folder in Finder (on its own thread).
+        tape_engine::folder_icon::mark(&dir);
         if cfg.last_song.as_ref() != Some(&dir) {
             cfg.last_song = Some(dir.clone());
             cfg.save();

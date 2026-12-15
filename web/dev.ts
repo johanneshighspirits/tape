@@ -49,7 +49,14 @@ const vercelHeaders: Record<string, string> = Object.fromEntries(
 delete vercelHeaders["Strict-Transport-Security"];
 
 const routes: Record<string, (req: Req, ctx: Ctx) => Promise<Result>> = { ready, unlock, lock, info, audio };
-const types: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mp3": "audio/mpeg" };
+const types: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".mp3": "audio/mpeg",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
 
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
