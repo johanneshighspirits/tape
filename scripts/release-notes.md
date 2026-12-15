@@ -1,3 +1,7 @@
+## What's new in 0.12.1
+
+- **Smoother, lighter drawing in modern terminals.** Tejp now sends each screen update as one finished frame. Ghostty, iTerm2, kitty, WezTerm and Alacritty paint it once, with no half-drawn meters, and do less work. The built-in Terminal ignores this and works as before; for a quiet fan, a GPU terminal such as Ghostty (free) is the better choice.
+
 ## What's new in 0.12.0
 
 - **Shared songs show their waveform.** The listening page draws a lo-res waveform in its progress bar, so a song's parts (intro, verse, chorus, a break) are easy to find; tap or drag on it to go there. Tejp measures it while mixing the share, at no extra cost. Songs shared before get it the next time their mix changes.
