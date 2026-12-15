@@ -1,3 +1,7 @@
+## What's new in 0.14.0
+
+- **Redo.** `U` puts back the take you undid last, exactly where it was, every track of it. Press it again to keep going. Like undo, it works after closing and reopening the song. Recording a new take or purging unused takes ends what can be redone.
+
 ## What's new in 0.13.0
 
 - **Rename songs.** `N` renames a song, in the song list or inside the song (while stopped). Its folder gets the new name too, and a song open in Tejp comes back just as it was. A shared song keeps its link and shows the new name the next time it's shared.
