@@ -1,3 +1,8 @@
+## What's new in 0.10.0
+
+- **Tejp has an icon:** two tape reels over a `>_` prompt, green on black. In Finder, the songs folder and every song folder Tejp opens show it (songs you already have get it the first time you open them). A folder that already has a custom icon of yours keeps it. The share site uses it too, in the browser tab and on an iPhone home screen.
+- INSTALL.txt now names the file `tejp`, not `tape`.
+
 ## What's new in 0.9.0
 
 - **Stereo tracks.** `k` makes a track and its neighbour (1 + 2, 3 + 4, 5 + 6, 7 + 8) one stereo track: one strip, as wide as the others, with two meters and one fader, pan, mute, solo and arm, recording two inputs side by side. On tape it is still two mono tracks; `k` again splits it. Its pan moves the stereo picture.
