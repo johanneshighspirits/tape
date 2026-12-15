@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use tape_core::mixer::gain_to_db;
 use tape_core::time::format_counter;
-use tape_core::{NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
+use tape_core::{MonitorMode, NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
 use crate::app::{App, Copied, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, StopReturn};
@@ -105,7 +105,7 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     .areas(area);
     // The mixer takes what it needs, the keys legend sits in the space below it.
     // Faders give up rows (down to 3) so the legend fits.
-    let legend = legend_lines(app);
+    let legend = legend_lines(app, snap);
     let fixed = mixer_fixed_rows(snap);
     let faders = middle.height.saturating_sub(fixed + legend.len() as u16).clamp(3, FADER_MAX_ROWS);
     let [mixer, legend_area] =
@@ -625,11 +625,10 @@ fn draw_info(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, info: &Engin
     };
     let line = Line::from(Span::styled(
         format!(
-            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · MON {} · TAPE {}{}",
+            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · TAPE {}{}",
             info.sample_rate as f32 / 1000.0,
             info.buffer_frames,
             info.latency_ms(),
-            snap.monitor.label(),
             snap.tape.label(),
             if app.phone.on { " · PHONE" } else { "" }
         ),
@@ -842,7 +841,20 @@ fn handle_text(db: f32, width: usize) -> String {
 /// The fader slot (`width` wide, line in the middle): track with a 0 dB tick, or
 /// the handle.
 fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, active: bool) -> Span<'static> {
-    let mid = (width - 1) / 2;
+    fader_slot_at(db, row, rows, width, (width - 1) / 2, selected, active)
+}
+
+/// A fader slot with its line at column `mid` (a stereo strip's is narrower,
+/// for its second meter, but its line stays where a mono strip's is).
+fn fader_slot_at(
+    db: f32,
+    row: usize,
+    rows: usize,
+    width: usize,
+    mid: usize,
+    selected: bool,
+    active: bool,
+) -> Span<'static> {
     if row == fader_row(db, rows) {
         let style = if selected {
             lit(highlight())
@@ -853,7 +865,7 @@ fn fader_slot(db: f32, row: usize, rows: usize, width: usize, selected: bool, ac
         };
         let text = handle_text(db, width);
         // Center the handle on the fader line.
-        let left = mid.saturating_sub((text.chars().count() - 1) / 2);
+        let left = mid.saturating_sub((text.chars().count() - 1) / 2).min(width.saturating_sub(text.chars().count()));
         let right = width.saturating_sub(left + text.chars().count());
         Span::styled(format!("{}{text}{}", " ".repeat(left), " ".repeat(right)), style.add_modifier(Modifier::BOLD))
     } else if row == fader_row(0.0, rows) {
@@ -900,9 +912,9 @@ fn pan_bar(pan: f32, selected: bool, focused: bool) -> Vec<Span<'static>> {
 }
 
 /// Rows of the mixer that are not fader (its border included), with one input
-/// line, plus the counter's LOC line (counted here for the full layout's
-/// height). More armed tracks add input lines.
-const MIXER_FIXED_ROWS: u16 = 12;
+/// line and the monitor line, plus the counter's LOC line (counted here for
+/// the full layout's height). More armed tracks add input lines.
+const MIXER_FIXED_ROWS: u16 = 13;
 const FADER_MIN_ROWS: u16 = 5;
 /// Terminal height needed for the big counter plus a usable fader.
 const FULL_LAYOUT_ROWS: u16 = 3 + font::HEIGHT as u16 + 4 + MIXER_FIXED_ROWS + FADER_MIN_ROWS + TRANSPORT_ROWS;
@@ -926,10 +938,15 @@ const LEGEND_DESC_W: usize = 16;
 /// Three columns of key and description, two spaces after each.
 const LEGEND_W: u16 = (3 * (LEGEND_KEY_W + LEGEND_DESC_W + 2)) as u16;
 
-fn legend_lines(app: &App) -> Vec<Line<'static>> {
+fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
     const KEY_W: usize = LEGEND_KEY_W;
     const DESC_W: usize = LEGEND_DESC_W;
     let quit = if app.back_to_songs { "back to songs" } else { "quit" };
+    // o says what it switches to.
+    let monitor = match snap.monitor {
+        MonitorMode::Off => "monitor on",
+        MonitorMode::On => "monitor off",
+    };
     let columns: [&[(&str, &str)]; 3] = match app.focus {
         Focus::Transport => [
             // Playing and winding.
@@ -950,7 +967,7 @@ fn legend_lines(app: &App) -> Vec<Line<'static>> {
             // Level and pan.
             &[("⇧↑ ⇧↓", "level ±1 dB"), ("⇧⌥↑ ⇧⌥↓", "level ±0.1 dB"), ("⇧← ⇧→", "pan ±10"), ("⇧⌥← ⇧⌥→", "pan ±1")],
             // Routing.
-            &[("m  s", "mute / solo"), ("i  I", "input channel"), ("o", "monitor mode")],
+            &[("m  s", "mute / solo"), ("i  I", "input channel"), ("o", monitor), ("k", "stereo / mono")],
         ],
         Focus::Counter => [
             // Moving.
@@ -986,69 +1003,89 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let inner = block.inner(area);
     f.render_widget(block, area);
     // The strips keep their width and sit in the middle of a wider box.
-    let area = center_width(inner, MIXER_W as u16);
+    let strips = snap.strips();
+    let area = center_width(inner, (LABEL_W + strips.len() * COL_W + MASTER_W) as u16);
     let mut lines = Vec::new();
+
+    // The strips: a mono track, or a stereo pair (as wide, with two meters).
+    let is_selected = |first: usize, stereo: bool| app.selected == first || (stereo && app.selected == first + 1);
 
     // Track numbers.
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for col in 0..=MASTER {
-        let style = if col == app.selected && focused {
+    let number_style = |selected: bool| {
+        if selected && focused {
             lit(highlight())
-        } else if col == app.selected {
+        } else if selected {
             Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
             Style::new().fg(accent()).add_modifier(Modifier::BOLD)
-        };
-        row.push(if col == MASTER { master_cell("MASTER", style) } else { cell((col + 1).to_string(), style) });
+        }
+    };
+    for &(first, stereo) in &strips {
+        let text = if stereo { format!("{} + {}", first + 1, first + 2) } else { (first + 1).to_string() };
+        row.push(cell(text, number_style(is_selected(first, stereo))));
     }
+    row.push(master_cell("MASTER", number_style(app.selected == MASTER)));
     lines.push(Line::from(row));
 
     // Track names ("—" when a track has none). The selected one is edited in place.
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for col in 0..MASTER {
-        let name = &app.names[col];
+    for &(first, stereo) in &strips {
+        let name = &app.names[first];
+        let selected = is_selected(first, stereo);
         row.push(match &app.naming {
-            Some(typing) if col == app.selected => {
+            Some(typing) if selected => {
                 let cursor = if typing.chars().count() < NAME_MAX { "▏" } else { "" };
-                cell(format!("{typing}{cursor}"), Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+                let style = Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                cell(format!("{typing}{cursor}"), style)
             }
             _ if name.is_empty() => cell("—", dim()),
-            _ if col == app.selected => cell(name.clone(), Style::new().add_modifier(Modifier::BOLD)),
+            _ if selected => cell(name.clone(), Style::new().add_modifier(Modifier::BOLD)),
             _ => cell(name.clone(), Style::new()),
         });
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
 
-    // Input channel.
+    // Input channel: a pair records two side by side.
     let mut row = vec![label("IN")];
-    for col in 0..MASTER {
-        row.push(cell(format!("in {}", snap.tracks[col].input + 1), dim()));
+    for &(first, stereo) in &strips {
+        let input = snap.tracks[first].input + 1;
+        let text = if stereo { format!("in {input}+{}", input + 1) } else { format!("in {input}") };
+        row.push(cell(text, dim()));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
 
     // Record lamp: off when safe, blinking red when armed, steady red while recording.
     let mut row = vec![label("ARM")];
-    for col in 0..MASTER {
-        let t = &snap.tracks[col];
-        let lit = t.recording || (t.armed && app.blink_on());
-        row.push(if lit { cell("●", Style::new().fg(RED).add_modifier(Modifier::BOLD)) } else { cell("○", dim()) });
+    for &(first, stereo) in &strips {
+        let tracks = &snap.tracks[first..first + if stereo { 2 } else { 1 }];
+        let lit_now = tracks.iter().any(|t| t.recording || (t.armed && app.blink_on()));
+        let lamp = if lit_now { ("●", Style::new().fg(RED).add_modifier(Modifier::BOLD)) } else { ("○", dim()) };
+        row.push(cell(lamp.0, lamp.1));
     }
     row.push(if app.master_clipping() { master_cell("CLIP", lit(RED)) } else { master_cell("", Style::new()) });
     lines.push(Line::from(row));
 
-    // Faders with meters beside them, and the fader scale on the left.
+    // Faders with meters beside them (a pair: L and R), and the fader scale on
+    // the left.
     let labels = scale_labels(fader_rows);
     for r in 0..fader_rows {
         let text = labels[r].unwrap_or("");
         let mut row = vec![Span::styled(format!("{text:>4} "), dim())];
-        for col in 0..MASTER {
-            let t = &snap.tracks[col];
+        for &(first, stereo) in &strips {
+            let t = &snap.tracks[first];
             let active = !t.mute && (!any_solo || t.solo);
-            // Fader line under the track number, meter at the column's right edge.
-            row.push(fader_slot(t.volume_db, r, fader_rows, COL_W - 1, focused && col == app.selected, active));
-            row.push(meter_char(app.track_levels[col], r, fader_rows));
+            let selected = focused && is_selected(first, stereo);
+            // Fader line under the track number, meter at the strip's right edge.
+            // A stereo strip gives a column to its second meter; its line stays put.
+            let width = if stereo { COL_W - 2 } else { COL_W - 1 };
+            row.push(fader_slot_at(t.volume_db, r, fader_rows, width, (COL_W - 2) / 2, selected, active));
+            row.push(meter_char(app.track_levels[first], r, fader_rows));
+            if stereo {
+                row.push(meter_char(app.track_levels[first + 1], r, fader_rows));
+            }
         }
         // Padding on both sides keeps fader and meters centered under MASTER.
         row.push(Span::styled(" ", Style::new()));
@@ -1059,26 +1096,27 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         lines.push(Line::from(row));
     }
 
-    // Pan: a position marker and the value.
+    // Pan: a position marker and the value. A pair's pan moves its stereo
+    // picture.
     let mut row = vec![label("PAN")];
-    for col in 0..MASTER {
+    for &(first, stereo) in &strips {
         // Center tick under the fader line.
-        row.extend(pan_bar(snap.tracks[col].pan, col == app.selected, focused));
-        row.push(Span::styled(" ", Style::new()));
+        row.extend(pan_bar(snap.tracks[first].pan, is_selected(first, stereo), focused));
+        row.push(Span::raw(" "));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for col in 0..MASTER {
-        row.push(cell(pan_text(snap.tracks[col].pan), dim()));
+    for &(first, _) in &strips {
+        row.push(cell(pan_text(snap.tracks[first].pan), dim()));
     }
     row.push(master_cell("", Style::new()));
     lines.push(Line::from(row));
 
     // Mute / solo.
     let mut row = vec![Span::raw(" ".repeat(LABEL_W))];
-    for col in 0..MASTER {
-        let t = &snap.tracks[col];
+    for &(first, _) in &strips {
+        let t = &snap.tracks[first];
         let m = if t.mute { lit(YELLOW) } else { dim() };
         let s = if t.solo { lit(GREEN) } else { dim() };
         row.push(Span::styled(" ", plain));
@@ -1090,10 +1128,19 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     lines.push(Line::from(row));
     lines.push(Line::raw(""));
 
-    // Input meters for the armed tracks.
-    lines.extend(input_meter_lines(app, snap));
-
+    // Input meters for the armed tracks, and whether they are heard: not tied
+    // to the strips, so they may run wider (a stereo pair narrows the strips).
+    let strip_rows = lines.len() as u16;
     f.render_widget(Paragraph::new(lines), area);
+    let mut below = input_meter_lines(app, snap);
+    below.push(monitor_line(snap));
+    let rest = Rect {
+        y: area.y + strip_rows,
+        height: area.height.saturating_sub(strip_rows),
+        width: inner.right().saturating_sub(area.x),
+        ..area
+    };
+    f.render_widget(Paragraph::new(below), rest);
 }
 
 /// The locate points, under the counter digits: the one the tape last passed
@@ -1174,6 +1221,24 @@ fn input_bar(level: f32, width: usize) -> Vec<Span<'static>> {
 }
 
 /// One input meter line per armed track: input → track, meter, level, CLIP.
+/// Monitoring on or off, under the input meters: whether armed tracks' inputs
+/// are heard through Tejp.
+fn monitor_line(snap: &Snapshot) -> Line<'static> {
+    let what = match snap.monitor {
+        MonitorMode::On => "armed tracks' inputs heard through Tejp (some delay)",
+        MonitorMode::Off => "armed tracks' inputs not heard here: monitor on your interface",
+    };
+    let state = match snap.monitor {
+        MonitorMode::On => lit(GREEN),
+        MonitorMode::Off => Style::new().add_modifier(Modifier::BOLD),
+    };
+    Line::from(vec![
+        label("MON"),
+        Span::styled(format!(" {} ", snap.monitor.label().to_uppercase()), state),
+        Span::styled(format!("  {what}"), dim()),
+    ])
+}
+
 fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
     let armed: Vec<usize> = snap.armed_tracks().collect();
     if armed.is_empty() {
@@ -1396,7 +1461,8 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
         ("enter", "track info: where the tracks have audio, is the counter free"),
         ("i  I", "next / previous input channel"),
-        ("o", "monitor mode: auto → input → off"),
+        ("k", "stereo: the track and its neighbour (1–2, 3–4…) as one, or mono again"),
+        ("o", "monitor on / off: hear armed tracks' inputs through Tejp (off: use your interface's)"),
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
@@ -1705,7 +1771,7 @@ mod tests {
             let was = app.focus;
             for focus in [Focus::Counter, Focus::Mixer, Focus::Transport] {
                 app.focus = focus;
-                let lines: Vec<String> = legend_lines(&app).iter().map(|l| l.to_string()).collect();
+                let lines: Vec<String> = legend_lines(&app, &snap).iter().map(|l| l.to_string()).collect();
                 eprintln!("{focus:?}:\n{}", lines.join("\n"));
             }
             app.focus = was;
@@ -1764,6 +1830,134 @@ mod tests {
         }
         assert_eq!(deck.position, 2_000);
         assert!(stop(&mut deck, &mut app).is_empty(), "at L it stays");
+    }
+
+    #[test]
+    fn k_links_a_pair_and_the_selection_treats_it_as_one() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 6,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        let mut app = App::new();
+        let press = |app: &mut App, deck: &mut Deck, code: KeyCode| {
+            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+            let cmds = app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info);
+            for c in &cmds {
+                deck.handle(c);
+            }
+            cmds
+        };
+        press(&mut app, &mut deck, KeyCode::Char('4'));
+        assert_eq!(press(&mut app, &mut deck, KeyCode::Char('k')), [Command::SetLink { track: 2, on: true }]);
+        assert_eq!(app.selected, 2, "the pair is selected by its first track");
+        press(&mut app, &mut deck, KeyCode::Char('2'));
+        press(&mut app, &mut deck, KeyCode::Right);
+        assert_eq!(app.selected, 2, "2 → the pair 3–4");
+        press(&mut app, &mut deck, KeyCode::Right);
+        assert_eq!(app.selected, 4, "past the pair in one step");
+        press(&mut app, &mut deck, KeyCode::Left);
+        assert_eq!(app.selected, 2, "back onto it");
+        press(&mut app, &mut deck, KeyCode::Char('4'));
+        assert_eq!(app.selected, 2, "4 selects the pair");
+        press(&mut app, &mut deck, KeyCode::Char('i'));
+        assert_eq!((deck.tracks[2].input, deck.tracks[3].input), (3, 4), "inputs move together");
+        press(&mut app, &mut deck, KeyCode::Char('i'));
+        press(&mut app, &mut deck, KeyCode::Char('i'));
+        assert_eq!((deck.tracks[2].input, deck.tracks[3].input), (0, 1), "and wrap so both fit (6 inputs)");
+        assert_eq!(press(&mut app, &mut deck, KeyCode::Char('k')), [Command::SetLink { track: 2, on: false }]);
+    }
+
+    #[test]
+    fn the_monitor_mode_sits_under_the_inputs_and_o_says_what_comes_next() {
+        use tape_core::{Command, MonitorMode};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.focus = Focus::Mixer;
+        let mut deck = Deck::new(48_000);
+        // A stereo pair makes the strips narrower; the MON line still fits.
+        deck.handle(&Command::SetLink { track: 4, on: true });
+        for (mode, state, next) in [(MonitorMode::Off, "OFF", "monitor on"), (MonitorMode::On, "ON", "monitor off")] {
+            deck.handle(&Command::SetMonitor(mode));
+            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+            let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+            term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer();
+            let lines: Vec<String> =
+                (0..44).map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+            if std::env::var_os("SHOW_MON").is_some() {
+                eprintln!("{}", lines[18..].join("\n"));
+            }
+            let at = |text: &str| lines.iter().position(|l| l.contains(text)).unwrap_or_else(|| panic!("{text}"));
+            let mon = at(&format!("MON  {state} "));
+            assert_eq!(mon, at("no track armed") + 1, "right under the input meters");
+            assert!(lines[mon].contains("armed tracks' inputs"));
+            assert!(lines[mon].contains("(some delay)") || lines[mon].contains("on your interface"), "fits");
+            assert!(lines.iter().any(|l| l.contains(&format!("o       {next}"))), "{next}");
+            assert!(!lines[1].contains("MON"), "not in the header any more");
+        }
+    }
+
+    #[test]
+    fn a_stereo_pair_is_one_strip_with_two_meters() {
+        let mut deck = Deck::new(48_000);
+        deck.handle(&tape_core::Command::SetLink { track: 0, on: true });
+        deck.handle(&tape_core::Command::SetMute { track: 0, on: true });
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.names[0] = "Keys".into();
+        app.focus = Focus::Mixer;
+        let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer();
+        let lines: Vec<String> = (0..40).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+        if std::env::var_os("SHOW_MIXER").is_some() {
+            eprintln!("{}", lines.join("\n"));
+        }
+        let numbers = lines.iter().find(|l| l.contains("MASTER")).unwrap();
+        assert!(numbers.contains("1 + 2"), "{numbers}");
+        assert!(lines.iter().any(|l| l.contains("in 1+2")));
+        // Every mixer row is as wide as the box.
+        let width = |l: &String| l.chars().count();
+        let rows: Vec<&String> = lines.iter().filter(|l| l.starts_with('│') && l.contains('│')).collect();
+        assert!(rows.iter().all(|l| width(l) == 80));
+        // The fader line and the pan handle sit under the "+", and the strip is
+        // as wide as a mono one, with two meters.
+        let col = |line: &str, c: char| line.chars().position(|x| x == c).unwrap();
+        let fader = lines.iter().find(|l| l.contains("-∞")).unwrap();
+        let pan = lines.iter().find(|l| l.contains("PAN")).unwrap();
+        let numbers_col = numbers.chars().position(|c| c == '+').unwrap();
+        assert_eq!(col(numbers, '3') - numbers_col, COL_W, "as wide as a mono strip");
+        assert!(fader.contains("│  ╎╎   │   ╎"), "two meters: {fader}");
+        assert_eq!(col(&fader.replacen('│', " ", 1), '│'), numbers_col, "fader line under 1 + 2");
+        assert_eq!(col(pan, '┃'), numbers_col, "a centered pan's handle under it too");
     }
 
     #[test]
@@ -2155,7 +2349,7 @@ mod tests {
         assert!(app.prefs_changed);
         // ↑ wraps to the last row (monitor), then the tape row above it.
         press(&mut app, KeyCode::Up);
-        assert_eq!(press(&mut app, KeyCode::Left), [Command::SetMonitor(MonitorMode::Off)]);
+        assert_eq!(press(&mut app, KeyCode::Left), [Command::SetMonitor(MonitorMode::On)]);
         press(&mut app, KeyCode::Up);
         assert_eq!(press(&mut app, KeyCode::Right), [Command::SetTape(TapeMode::Hot)]);
         assert_eq!(press(&mut app, KeyCode::Left), [Command::SetTape(TapeMode::Off)]);

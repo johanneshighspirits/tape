@@ -33,36 +33,43 @@ impl TransportState {
     }
 }
 
-/// What an armed (READY) track lets you hear.
+/// Whether armed tracks' inputs are heard through Tejp. Off by default: the
+/// round trip through the computer lags, and most interfaces monitor directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MonitorMode {
-    /// Input while stopped or recording, tape playback while playing.
+    /// Armed tracks play their input while stopped or recording.
+    #[serde(alias = "Input")]
+    On,
+    /// Inputs are not heard here (songs saved with the old "auto" open as off).
     #[default]
-    Auto,
-    /// Always the input.
-    Input,
-    /// Never the input (use the interface's direct monitoring).
+    #[serde(alias = "Auto")]
     Off,
 }
 
 impl MonitorMode {
     pub fn next(self) -> Self {
         match self {
-            Self::Auto => Self::Input,
-            Self::Input => Self::Off,
-            Self::Off => Self::Auto,
+            Self::On => Self::Off,
+            Self::Off => Self::On,
         }
     }
     pub fn prev(self) -> Self {
-        self.next().next()
+        self.next()
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
-            Self::Input => "input",
+            Self::On => "on",
             Self::Off => "off",
         }
     }
+}
+
+/// What a track plays into the mixer right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Tape,
+    Input,
+    Silence,
 }
 
 /// How hard the tracks hit the (simulated) tape: saturation, soft highs and
@@ -162,6 +169,12 @@ pub enum Command {
         track: u8,
         on: bool,
     },
+    /// Make a pair of tracks (1–2, 3–4, 5–6, 7–8) one stereo track, or two
+    /// mono tracks again. `track` is either of the two.
+    SetLink {
+        track: u8,
+        on: bool,
+    },
     SetMasterVolume(f32),
     SetMonitor(MonitorMode),
     SetTape(TapeMode),
@@ -199,12 +212,40 @@ pub struct TrackState {
     pub solo: bool,
     /// The track is currently writing a take.
     pub recording: bool,
+    /// On the first track of a pair (1, 3, 5, 7): it and the next track are
+    /// one stereo track. Both keep their own mono takes; volume, pan, mute,
+    /// solo and arm are shared, `pan` is the pair's (see [`stereo_pans`]) and
+    /// the inputs are a pair too.
+    #[serde(default)]
+    pub linked: bool,
 }
 
 impl Default for TrackState {
     fn default() -> Self {
-        Self { armed: false, input: 0, volume_db: 0.0, pan: 0.0, mute: false, solo: false, recording: false }
+        Self {
+            armed: false,
+            input: 0,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            recording: false,
+            linked: false,
+        }
     }
+}
+
+/// The first track of the pair `track` belongs to (1–2, 3–4, 5–6, 7–8).
+pub fn pair_of(track: usize) -> usize {
+    track & !1
+}
+
+/// Where a stereo pair's two tracks sit for the pair's pan: centered, left
+/// hard left and right hard right (the stereo picture as recorded); panned,
+/// the picture moves over and narrows against the side.
+pub fn stereo_pans(pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(-1.0, 1.0);
+    ((pan - 1.0).max(-1.0), (pan + 1.0).min(1.0))
 }
 
 /// The complete machine state, published by the engine for front ends to draw.
@@ -228,6 +269,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether `track` is half of a stereo pair.
+    pub fn is_stereo(&self, track: usize) -> bool {
+        self.tracks.get(pair_of(track)).is_some_and(|t| t.linked)
+    }
+
+    /// The mixer's strips, left to right: (first track, stereo).
+    pub fn strips(&self) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        let mut t = 0;
+        while t < NUM_TRACKS {
+            let stereo = self.tracks[t].linked && t % 2 == 0 && t + 1 < NUM_TRACKS;
+            out.push((t, stereo));
+            t += if stereo { 2 } else { 1 };
+        }
+        out
+    }
+
     /// Indexes of the armed (READY) tracks.
     pub fn armed_tracks(&self) -> impl Iterator<Item = usize> + '_ {
         self.tracks.iter().enumerate().filter(|(_, t)| t.armed).map(|(i, _)| i)

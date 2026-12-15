@@ -127,7 +127,13 @@ pub struct ExportSpec {
 /// again needs no mixing and no upload. Positions, meters and the monitor
 /// don't count.
 pub fn mix_fingerprint(session: &Session, snap: &Snapshot, range: &Range<u64>, title: &str) -> String {
-    let mixer: Vec<_> = snap.tracks.iter().map(|t| (t.volume_db.to_bits(), t.pan.to_bits(), t.mute, t.solo)).collect();
+    // Where each track sits as heard: a stereo pair's sides, not its pan setting.
+    let mixer: Vec<_> = snap
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.volume_db.to_bits(), tape_core::mixer::channel_pan(&snap.tracks, i).to_bits(), t.mute, t.solo))
+        .collect();
     let takes: Vec<_> = session.tracks.iter().map(|t| &t.segments).collect();
     let text = format!(
         "mp3 320k v1|{}|{range:?}|{takes:?}|{mixer:?}|{}|{:?}|{title}",
@@ -247,25 +253,38 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
 }
 
 fn render_tracks(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> Result<String, String> {
-    // Only tracks with something recorded between L and R.
-    let used: Vec<usize> = (0..NUM_TRACKS).filter(|&t| spec.session.has_audio_in(t, &spec.range)).collect();
+    // One stem per mixer strip (a stereo pair is one stereo file), and only
+    // strips with something recorded between L and R.
+    let used: Vec<Vec<usize>> = spec
+        .snap
+        .strips()
+        .into_iter()
+        .map(|(first, stereo)| if stereo { vec![first, first + 1] } else { vec![first] })
+        .filter(|ts| ts.iter().any(|&t| spec.session.has_audio_in(t, &spec.range)))
+        .collect();
     if used.is_empty() {
         return Err("no track has audio between L and R".into());
     }
     std::fs::create_dir_all(&spec.out).map_err(|e| e.to_string())?;
     let mut writers = Vec::new();
-    for &t in &used {
-        let path = spec.out.join(track_file_name(t, &spec.session.tracks[t].name));
-        let w = hound::WavWriter::create(&path, wav_spec(1, spec.session.sample_rate)).map_err(|e| e.to_string())?;
-        writers.push((t, w));
+    for ts in &used {
+        let path = spec.out.join(track_file_name(ts[0], &spec.session.tracks[ts[0]].name));
+        let channels = ts.len() as u16;
+        let w =
+            hound::WavWriter::create(&path, wav_spec(channels, spec.session.sample_rate)).map_err(|e| e.to_string())?;
+        writers.push((ts, w));
     }
     let mut reader = TapeReader::new(&spec.audio_dir, &spec.session, spec.snap.tape);
-    let mut buf = vec![0.0f32; CHUNK];
+    let mut bufs = [vec![0.0f32; CHUNK], vec![0.0f32; CHUNK]];
     let result = for_each_chunk(&spec.range, progress, cancel, |pos, n| {
-        for (t, w) in writers.iter_mut() {
-            reader.read(&spec.session, *t, pos, &mut buf[..n]);
-            for &s in &buf[..n] {
-                w.write_sample(to_24(s)).map_err(|e| e.to_string())?;
+        for (ts, w) in writers.iter_mut() {
+            for (&t, buf) in ts.iter().zip(bufs.iter_mut()) {
+                reader.read(&spec.session, t, pos, &mut buf[..n]);
+            }
+            for i in 0..n {
+                for buf in &bufs[..ts.len()] {
+                    w.write_sample(to_24(buf[i])).map_err(|e| e.to_string())?;
+                }
             }
         }
         Ok(())
@@ -451,6 +470,15 @@ mod tests {
         let onset = taped.iter().position(|&s| s > to_24(0.25)).unwrap();
         assert!((24_000..24_004).contains(&onset), "the take starts on time: {onset}");
         assert_ne!(taped, samples, "and it went through the tape");
+
+        // Tracks 1–2 as a stereo pair: one stereo stem, track 1 on the left.
+        let mut pair = spec(ExportKind::Tracks, dir.join("stems/stems-003"));
+        pair.snap.tracks[0].linked = true;
+        assert_eq!(render_tracks(&pair, &p, &c).unwrap(), "1 stem in stems/stems-003/");
+        let mut r = hound::WavReader::open(dir.join("stems/stems-003/01 Track 1.wav")).unwrap();
+        assert_eq!((r.spec().channels, r.duration()), (2, 96_000));
+        let lr: Vec<i32> = r.samples::<i32>().map(Result::unwrap).collect();
+        assert_eq!((lr[2 * 24_000], lr[2 * 24_000 + 1]), (0, to_24(0.5)), "left silent, right the take");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

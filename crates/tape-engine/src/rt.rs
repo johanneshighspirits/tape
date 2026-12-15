@@ -8,7 +8,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use tape_core::{Command, Deck, Mixer, NUM_TRACKS, Snapshot, Tape};
+use tape_core::{Command, Deck, Mixer, NUM_TRACKS, Snapshot, Source, Tape};
 
 use crate::ca::{AudioBuffer, AudioBufferList, AudioUnit, AudioUnitRender, OSStatus};
 use crate::disk::{Block, GRAIN, Grain, REC_CHUNK, RecMsg};
@@ -330,15 +330,18 @@ impl Rt {
             }
         }
 
-        // 5. Mix. Armed tracks hear their input when the monitor mode says so.
+        // 5. Mix: tape, the input (monitoring on) or, for a track recording
+        // with monitoring off, silence.
         {
             let mut sources: [&[f32]; NUM_TRACKS] = [&self.silence[..n]; NUM_TRACKS];
             for (t, src) in sources.iter_mut().enumerate() {
-                *src = if self.in_channels > 0 && self.deck.monitors_input(t, rolling) {
-                    let ch = (self.deck.tracks[t].input as usize).min(self.in_channels - 1);
-                    &self.in_bufs[ch][..n]
-                } else {
-                    &self.play_bufs[t][..n]
+                *src = match self.deck.source(t, rolling) {
+                    Source::Tape => &self.play_bufs[t][..n],
+                    Source::Input if self.in_channels > 0 => {
+                        let ch = (self.deck.tracks[t].input as usize).min(self.in_channels - 1);
+                        &self.in_bufs[ch][..n]
+                    }
+                    Source::Input | Source::Silence => &self.silence[..n],
                 };
             }
             self.mixer.process(&self.deck.tracks, self.deck.master_db, &sources, out_l, &mut out_r[..n]);

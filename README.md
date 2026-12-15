@@ -35,14 +35,15 @@ new one, `d` moves a song's whole folder (audio included) to the Trash, and `p`
 purges takes a song no longer uses. Sizes in the list cover the
 whole song folder; UNUSED is what a purge would free.
 
-`i` imports a song from another program: pick up to 8 audio files, or a folder
-of stems, in the Mac's file window. Each file becomes a track that starts at
-the top of the tape (mixed to mono; WAV, AIFF, CAF, MP3, M4A and FLAC). Track
+`i` imports a song from another program: pick audio files, or a folder of
+stems, in the Mac's file window (up to 8 tracks; WAV, AIFF, CAF, MP3, M4A and
+FLAC). Each file becomes a track that starts at the top of the tape; a stereo
+file becomes a stereo track on a pair (1–2, 3–4, 5–6 or 7–8), and so do two
+files named "… L" and "… R". Track
 names come from the file names: track numbers, the song name repeated in every
 file and words like "Stem" or "120bpm" are dropped, and long names get the usual
-studio short forms ("Lead Vocal" → LdVox, "Overheads" → OH). Files named "… L"
-and "… R" are panned. Stems at 44.1 or 48 kHz keep their rate; others are
-converted.
+studio short forms ("Lead Vocal" → LdVox, "Overheads" → OH). Stems at 44.1 or
+48 kHz keep their rate; others are converted.
 
 To open a song directly, name it: `cargo run --bin tejp -- my-song` opens or
 creates `my-song` in the songs folder. Anything with a `/` is a path instead
@@ -92,8 +93,9 @@ Every key works whatever section has focus, so you can set L while recording.
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
 | + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
 | i | input channel for the track |
-| o | monitor mode (auto / input / off) |
-| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitor mode (this song) |
+| k | stereo: the track and its neighbour (1–2, 3–4, 5–6, 7–8) become one stereo track with one fader, pan, mute, solo and arm, recording two inputs side by side; k again makes them two mono tracks |
+| o | monitor on / off: hear armed tracks' inputs through Tejp. Off by default (use your interface's direct monitoring, without the delay). A track that is recording never plays what was on it |
+| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote (all songs); tape saturation and monitoring (this song) |
 | w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
 | l 1–4 / L 1–4 | go to / set locate point |
 | < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `l l` / `l r` go there |

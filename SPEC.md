@@ -61,7 +61,12 @@ Status: draft. Open decisions are listed at the end.
 ## v1 features
 
 ### Tracks and recording
-- 8 mono tracks.
+- 8 mono tracks. Neighbouring tracks (1–2, 3–4, 5–6, 7–8) can be linked into a
+  **stereo track** (`k`): still two mono takes on tape, but one strip in the
+  mixer with one fader, pan, mute, solo and arm, recording two inputs side by
+  side. Its pan moves the stereo picture: centered, the tracks are hard left and
+  right; panned, the picture moves over and narrows against the side. Unlinked,
+  each track keeps the pan it was heard at. The link is saved in the song.
 - Each track has an **arm** switch (safe / armed), as on a tape machine. An armed
   track records when the transport is in record. Its record lamp is off (`○`) when
   safe, blinks red (`●`) when armed, and is steady red while recording.
@@ -78,11 +83,14 @@ Status: draft. Open decisions are listed at the end.
   A clipped input has an unknown true level, so the advice is to lower it at
   least 6 dB and check again. Tejp never scales recorded audio to fix the gain:
   once the converter clips, no digital gain can repair it.
-- **Monitoring modes** (from tape machines' input/sync/repro):
-  - *Auto:* the armed track monitors its input while recording or stopped, and
-    playback otherwise.
-  - *Input:* always monitor the input.
-  - *Off:* use the interface's direct monitoring instead.
+- **Monitoring** (`o`, shown as MON under the input meters), on or off:
+  - *Off* (the default): armed tracks' inputs are not heard through Tejp, since
+    the round trip through the computer lags; use the interface's direct
+    monitoring.
+  - *On:* armed tracks play their input while stopped or recording.
+  - Either way, an armed track that is recording never plays what was on it:
+    from the punch-in it is silent (off) or its input (on). While playing, armed
+    tracks play their tape, to hear where to punch in.
 - **Latency compensation:** recordings are shifted by the measured round-trip
   latency so overdubs line up. Default comes from the device's reported latency;
   an optional loopback calibration measures it exactly.
@@ -198,7 +206,7 @@ Status: draft. Open decisions are listed at the end.
   title. Songs above 48 kHz are resampled to 48 kHz for the MP3.
 - `w` **mix, WAV only**.
 - `m` **mix, MP3 only**.
-- `t` **stems for a DAW**: one mono 24-bit WAV per track in
+- `t` **stems for a DAW**: one 24-bit WAV per track (stereo for a stereo track) in
   `stems/stems-NNN/`, named by number and name (`02 El.Bass.wav`,
   `03 Track 3.wav`). Unprocessed (no fader, pan, mute or solo), all starting at
   L and the same length, with silence where nothing is recorded, so they line up
@@ -290,7 +298,7 @@ Status: draft. Open decisions are listed at the end.
 ## Terminal UI
 
 A single screen, no scrolling: a title line (TAPE and the song name), an info line
-(sample rate, device, buffer, latency, monitor mode), then three zones:
+(sample rate, device, buffer, latency, tape), then three zones:
 **counter at the top, mixer in the middle, transport at the bottom.** Layout at
 80×40:
 
@@ -421,7 +429,6 @@ Rules that keep this split possible:
 - **Effects:** per-track insert slots (empty in v1) before the fader, plus aux sends
   to shared effects (reverb, delay) returning to the master bus.
   Planned built-in effects: compressor, EQ, delay, reverb.
-- Recording a stereo pair onto two tracks.
 - Bounce / ping-pong tracks onto a free track.
 - Varispeed (speed and pitch together, like tape).
 - MIDI controller for faders (transport is done: MMC).

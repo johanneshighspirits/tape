@@ -3,7 +3,7 @@
 //! Constant-power panning (-3 dB at center) and gain changes ramped across each
 //! block so fader moves never click. No allocation; real-time safe.
 
-use crate::protocol::{NUM_TRACKS, TrackState, VOL_MIN_DB};
+use crate::protocol::{NUM_TRACKS, TrackState, VOL_MIN_DB, pair_of, stereo_pans};
 
 /// Convert a fader value in dB to linear gain. The fader floor means off.
 pub fn db_to_gain(db: f32) -> f32 {
@@ -24,15 +24,27 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
 pub fn channel_gains(tracks: &[TrackState; NUM_TRACKS]) -> [(f32, f32); NUM_TRACKS] {
     let any_solo = tracks.iter().any(|t| t.solo);
     let mut out = [(0.0, 0.0); NUM_TRACKS];
-    for (g, t) in out.iter_mut().zip(tracks) {
+    for (i, (g, t)) in out.iter_mut().zip(tracks).enumerate() {
         let audible = !t.mute && (!any_solo || t.solo);
         if audible {
             let level = db_to_gain(t.volume_db);
-            let (l, r) = pan_gains(t.pan);
+            let (l, r) = pan_gains(channel_pan(tracks, i));
             *g = (l * level, r * level);
         }
     }
     out
+}
+
+/// Where a track sits in the stereo picture: its own pan, or for half of a
+/// stereo pair its side of the pair's pan.
+pub fn channel_pan(tracks: &[TrackState; NUM_TRACKS], track: usize) -> f32 {
+    let first = pair_of(track);
+    if first + 1 < NUM_TRACKS && tracks[first].linked {
+        let (l, r) = stereo_pans(tracks[first].pan);
+        if track == first { l } else { r }
+    } else {
+        tracks[track].pan
+    }
 }
 
 /// Each channel's fader gain including mute and solo (before pan): the level a
@@ -113,6 +125,20 @@ impl Mixer {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_centered_stereo_pair_plays_its_sides_as_recorded() {
+        let mut tracks = [TrackState::default(); NUM_TRACKS];
+        tracks[0].linked = true;
+        let g = channel_gains(&tracks);
+        assert!((g[0].0 - 1.0).abs() < 1e-6 && g[0].1.abs() < 1e-6, "left track: left only");
+        assert!(g[1].0.abs() < 1e-6 && (g[1].1 - 1.0).abs() < 1e-6, "right track: right only");
+        assert_eq!(channel_pan(&tracks, 2), 0.0, "mono tracks keep their pan");
+        tracks[0].pan = 1.0;
+        assert_eq!((channel_pan(&tracks, 0), channel_pan(&tracks, 1)), (0.0, 1.0), "panned: the picture moves over");
+        assert_eq!(stereo_pans(-0.5), (-1.0, 0.5));
+    }
+
     use super::*;
 
     #[test]

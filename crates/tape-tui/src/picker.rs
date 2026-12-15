@@ -365,22 +365,14 @@ fn choose_import(root: &Path) -> Res<Option<(Vec<ImportTrack>, String)>> {
         return Ok(None);
     }
     let files = import::audio_files(&chosen);
-    match files.len() {
-        0 => return Err("No audio files there (WAV, AIFF, CAF, MP3, M4A or FLAC)".into()),
-        n if n > NUM_TRACKS => {
-            return Err(format!(
-                "That is {n} audio files, and a song has {NUM_TRACKS} tracks: choose {NUM_TRACKS} or fewer, \
-                 or combine some stems first"
-            ));
-        }
-        _ => {}
+    if files.is_empty() {
+        return Err("No audio files there (WAV, AIFF, CAF, MP3, M4A or FLAC)".into());
     }
-    let guesses = import::track_names(&files, crate::app::NAME_MAX);
-    let mut tracks = Vec::new();
-    for (file, guess) in files.into_iter().zip(guesses) {
-        let info = import::probe(&file).map_err(|e| format!("{}: {e}", file_name(&file)))?;
-        tracks.push(ImportTrack { file, name: guess.name, pan: guess.pan, info });
+    if files.len() > 2 * NUM_TRACKS {
+        return Err(format!("That is {} audio files, and a song has {NUM_TRACKS} tracks", files.len()));
     }
+    let tracks = import::prepare(files, crate::app::NAME_MAX)?;
+    import::placement(&tracks)?;
     // Named after the folder the stems came from, like "My Song Stems".
     let folder = match chosen.as_slice() {
         [dir] if dir.is_dir() => dir.clone(),
@@ -585,7 +577,7 @@ fn draw_choosing(f: &mut Frame, area: Rect) {
         Line::styled("Choose audio files or a folder", Style::new().add_modifier(Modifier::BOLD)),
         Line::raw("in the window that opened."),
         Line::raw(""),
-        Line::styled(format!("Up to {NUM_TRACKS} files, one per track."), dim()),
+        Line::styled(format!("Up to {NUM_TRACKS} tracks; a stereo file takes two."), dim()),
         Line::styled("Cancel there to come back.", dim()),
     ];
     draw_box(f, area, " IMPORT ", lines, true);
@@ -645,11 +637,16 @@ fn draw_import(f: &mut Frame, area: Rect, tracks: &[ImportTrack], root: &Path) -
         let cell = Cell::from(h);
         cell.style(dim().add_modifier(Modifier::BOLD))
     }));
+    let at = import::placement(tracks).unwrap_or_default();
     let rows = tracks.iter().enumerate().map(|(i, t)| {
         let secs = t.info.frames / t.info.sample_rate.max(1) as u64;
         let mut notes = Vec::new();
-        if t.info.channels > 1 {
-            notes.push("stereo → mono".to_string());
+        if t.right.is_some() {
+            notes.push("stereo, from two files".to_string());
+        } else if t.info.channels == 2 {
+            notes.push("stereo".to_string());
+        } else if t.info.channels > 2 {
+            notes.push(format!("{} channels → mono", t.info.channels));
         }
         if rate == 0 {
             notes.push(format!("{} kHz", t.info.sample_rate as f32 / 1000.0));
@@ -658,9 +655,19 @@ fn draw_import(f: &mut Frame, area: Rect, tracks: &[ImportTrack], root: &Path) -
             notes.push(if t.pan < 0.0 { "panned left" } else { "panned right" }.to_string());
         }
         Row::new(vec![
-            Cell::from(Line::from(format!("{}", i + 1)).right_aligned()),
+            Cell::from(
+                Line::from(match at.get(i) {
+                    Some(&n) if t.stereo() => format!("{} + {}", n + 1, n + 2),
+                    Some(&n) => format!("{}", n + 1),
+                    None => "–".into(),
+                })
+                .right_aligned(),
+            ),
             Cell::from(t.name.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
-            Cell::from(file_name(&t.file)),
+            Cell::from(match &t.right {
+                Some(r) => format!("{} + {}", file_name(&t.file), file_name(r)),
+                None => file_name(&t.file),
+            }),
             Cell::from(Line::from(format!("{:02}:{:02}", secs / 60, secs % 60)).right_aligned()).style(dim()),
             Cell::from(notes.join(", ")).style(Style::new().fg(YELLOW)),
         ])
@@ -681,7 +688,7 @@ fn draw_import(f: &mut Frame, area: Rect, tracks: &[ImportTrack], root: &Path) -
     .areas(area);
     let what = if tracks.len() == 1 { "1 file".to_string() } else { format!("{} files", tracks.len()) };
     let how = if rate == 0 { "converted to the new-song rate" } else { "kept at their own rate" };
-    let text = format!("Import {what} as a new song in {}, one per track ({how}).", tilde(root));
+    let text = format!("Import {what} as a new song in {} ({how}).", tilde(root));
     let intro = Rect { x: intro.x + 3, width: intro.width.min(100).saturating_sub(3), ..intro };
     f.render_widget(Paragraph::new(Line::styled(text, dim())).wrap(Wrap { trim: true }), intro);
     let table_area = Rect { x: table.x + 1, width: table.width.min(100).saturating_sub(1), ..table };
@@ -797,6 +804,7 @@ mod tests {
         use tape_engine::import::AudioInfo;
         let track = |file: &str, name: &str, channels| ImportTrack {
             file: PathBuf::from(format!("/stems/{file}")),
+            right: None,
             name: name.into(),
             pan: 0.0,
             info: AudioInfo { sample_rate: 44_100, channels, frames: 44_100 * 200 },
@@ -824,7 +832,8 @@ mod tests {
             "LdVox",
             "Song_02_Lead Vocal.wav",
             "03:20",
-            "stereo → mono",
+            "3 + 4",
+            "stereo",
             "Song name  Song Stems",
             "IMPORT",
         ] {

@@ -55,6 +55,9 @@ pub struct TrackData {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// First track of a stereo pair (see `TrackState::linked`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +104,7 @@ impl Session {
                 pan: 0.0,
                 mute: false,
                 solo: false,
+                linked: false,
             })
             .collect();
         Self {
@@ -109,7 +113,7 @@ impl Session {
             next_take: 1,
             tracks,
             master_db: 0.0,
-            monitor: MonitorMode::Auto,
+            monitor: MonitorMode::Off,
             tape: TapeMode::default(),
             locates: [None; NUM_LOCATES],
             song_start: None,
@@ -249,6 +253,7 @@ impl Session {
             td.pan = ts.pan;
             td.mute = ts.mute;
             td.solo = ts.solo;
+            td.linked = ts.linked;
         }
         self.master_db = snap.master_db;
         self.monitor = snap.monitor;
@@ -266,6 +271,12 @@ impl Session {
     /// Commands that restore this session's settings into a deck.
     pub fn restore_commands(&self) -> Vec<Command> {
         let mut cmds = Vec::new();
+        // Pairs first: the settings below then land on both tracks alike.
+        for (i, td) in self.tracks.iter().enumerate() {
+            if td.linked && i % 2 == 0 {
+                cmds.push(Command::SetLink { track: i as u8, on: true });
+            }
+        }
         for (i, td) in self.tracks.iter().enumerate() {
             let track = i as u8;
             cmds.push(Command::SetInput { track, channel: td.input });
@@ -283,6 +294,27 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stereo_pairs_are_saved_and_restored() {
+        let mut deck = crate::Deck::new(48_000);
+        deck.handle(&Command::SetLink { track: 4, on: true });
+        deck.handle(&Command::SetPan { track: 4, pan: 0.3 });
+        deck.handle(&Command::SetVolume { track: 5, db: -4.0 });
+        deck.handle(&Command::SetInput { track: 4, channel: 2 });
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut session = Session::new(48_000);
+        session.apply_snapshot(&snap);
+        let json = serde_json::to_string(&session).unwrap();
+        assert_eq!(json.matches("linked").count(), 1, "only on the pair's first track");
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        let mut fresh = crate::Deck::new(48_000);
+        for cmd in loaded.restore_commands() {
+            fresh.handle(&cmd);
+        }
+        assert_eq!(fresh.tracks, deck.tracks);
+    }
+
     use super::*;
 
     fn seg(take: u32, start: u64, length: u64) -> Segment {

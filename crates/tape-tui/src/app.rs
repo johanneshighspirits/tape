@@ -609,6 +609,10 @@ impl App {
             return cmds;
         }
 
+        // A stereo pair is one strip: it is selected by its first track.
+        if self.selected < NUM_TRACKS && snap.is_stereo(self.selected) {
+            self.selected = tape_core::pair_of(self.selected);
+        }
         let sel = self.selected;
         let track = (sel < NUM_TRACKS).then_some(sel as u8);
         let current_db = if sel == MASTER { snap.master_db } else { snap.tracks[sel].volume_db };
@@ -681,8 +685,10 @@ impl App {
             KeyCode::Up => self.focus = self.focus.up(),
             KeyCode::Down => self.focus = self.focus.down(),
             KeyCode::Left | KeyCode::Right if self.focus == Focus::Mixer => {
-                let step = if key.code == KeyCode::Right { 1 } else { MASTER };
-                self.selected = (sel + step) % (MASTER + 1);
+                let right = key.code == KeyCode::Right;
+                let width = if sel < NUM_TRACKS && snap.is_stereo(sel) { 2 } else { 1 };
+                let next = if right { (sel + width) % (MASTER + 1) } else { (sel + MASTER) % (MASTER + 1) };
+                self.selected = if next < NUM_TRACKS && snap.is_stereo(next) { tape_core::pair_of(next) } else { next };
             }
             KeyCode::Left | KeyCode::Right if self.focus == Focus::Counter => {
                 if snap.transport == TransportState::Recording {
@@ -693,9 +699,27 @@ impl App {
                 }
             }
             KeyCode::Char(c @ '1'..='8') => {
-                self.selected = (c as u8 - b'1') as usize;
+                let t = (c as u8 - b'1') as usize;
+                self.selected = if snap.is_stereo(t) { tape_core::pair_of(t) } else { t };
                 self.focus = Focus::Mixer;
             }
+            // k: the selected track and its neighbour (1–2, 3–4, 5–6, 7–8)
+            // become one stereo track, or two mono tracks again.
+            KeyCode::Char('k') => match track {
+                None => self.info("Select a track to make stereo with 1–8"),
+                Some(_) if snap.transport == TransportState::Recording => self.info("Stop recording first"),
+                Some(t) => {
+                    let first = tape_core::pair_of(t as usize);
+                    let on = !snap.is_stereo(first);
+                    cmds.push(Command::SetLink { track: first as u8, on });
+                    self.selected = first;
+                    self.info(if on {
+                        format!("Tracks {} + {} are one stereo track", first + 1, first + 2)
+                    } else {
+                        format!("Tracks {} and {} are mono again", first + 1, first + 2)
+                    });
+                }
+            },
 
             // Per-track controls.
             KeyCode::Char(c @ ('z' | 'x' | 'Z' | 'X' | 'm' | 's' | 'a' | 'i' | 'I')) => {
@@ -714,7 +738,9 @@ impl App {
                             // Arming is per track: arm as many as you want to record at once.
                             'a' => cmds.push(Command::SetArm { track, armed: !ts.armed }),
                             _ => {
-                                let n = info.input_channels.max(1) as u16;
+                                // A stereo pair takes two inputs side by side.
+                                let pair = u16::from(snap.is_stereo(track as usize));
+                                let n = (info.input_channels as u16).saturating_sub(pair).max(1);
                                 let channel = if c == 'i' { (ts.input + 1) % n } else { (ts.input + n - 1) % n };
                                 cmds.push(Command::SetInput { track, channel });
                             }

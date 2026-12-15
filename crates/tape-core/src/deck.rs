@@ -69,7 +69,7 @@ impl Deck {
             position: 0,
             tracks,
             master_db: 0.0,
-            monitor: MonitorMode::Auto,
+            monitor: MonitorMode::Off,
             tape: TapeMode::default(),
             locates: [None; NUM_LOCATES],
             play_start: None,
@@ -129,36 +129,24 @@ impl Deck {
                     self.locate(pos);
                 }
             }
-            Command::SetArm { track, armed } => {
-                if let Some(t) = self.track_mut(track) {
-                    t.armed = armed;
-                }
-            }
+            // On a stereo pair these set both tracks.
+            Command::SetArm { track, armed } => self.for_track(track, |t| t.armed = armed),
             Command::SetInput { track, channel } => {
-                if let Some(t) = self.track_mut(track) {
+                if self.is_linked(track) {
+                    // The pair records two inputs side by side.
+                    let first = pair_of(track as usize);
+                    let channel = channel.saturating_sub((track as usize - first) as u16);
+                    self.tracks[first].input = channel;
+                    self.tracks[first + 1].input = channel + 1;
+                } else if let Some(t) = self.track_mut(track) {
                     t.input = channel;
                 }
             }
-            Command::SetVolume { track, db } => {
-                if let Some(t) = self.track_mut(track) {
-                    t.volume_db = clamp_db(db);
-                }
-            }
-            Command::SetPan { track, pan } => {
-                if let Some(t) = self.track_mut(track) {
-                    t.pan = pan.clamp(-1.0, 1.0);
-                }
-            }
-            Command::SetMute { track, on } => {
-                if let Some(t) = self.track_mut(track) {
-                    t.mute = on;
-                }
-            }
-            Command::SetSolo { track, on } => {
-                if let Some(t) = self.track_mut(track) {
-                    t.solo = on;
-                }
-            }
+            Command::SetVolume { track, db } => self.for_track(track, |t| t.volume_db = clamp_db(db)),
+            Command::SetPan { track, pan } => self.for_track(track, |t| t.pan = pan.clamp(-1.0, 1.0)),
+            Command::SetMute { track, on } => self.for_track(track, |t| t.mute = on),
+            Command::SetSolo { track, on } => self.for_track(track, |t| t.solo = on),
+            Command::SetLink { track, on } => self.set_link(track, on),
             Command::SetMasterVolume(db) => self.master_db = clamp_db(db),
             Command::SetMonitor(mode) => self.monitor = mode,
             Command::SetTape(mode) => self.tape = mode,
@@ -179,6 +167,48 @@ impl Deck {
 
     fn track_mut(&mut self, track: u8) -> Option<&mut TrackState> {
         self.tracks.get_mut(track as usize)
+    }
+
+    fn is_linked(&self, track: u8) -> bool {
+        (track as usize) < NUM_TRACKS && self.tracks[pair_of(track as usize)].linked
+    }
+
+    /// Change a track, or both tracks of its stereo pair.
+    fn for_track(&mut self, track: u8, change: impl Fn(&mut TrackState)) {
+        if self.is_linked(track) {
+            let first = pair_of(track as usize);
+            change(&mut self.tracks[first]);
+            change(&mut self.tracks[first + 1]);
+        } else if let Some(t) = self.track_mut(track) {
+            change(t);
+        }
+    }
+
+    /// Link a pair into one stereo track: it takes the first track's level,
+    /// mute, solo and arm, a centered pan (the stereo picture as recorded) and
+    /// two inputs side by side. Unlinking leaves both tracks as they were,
+    /// panned to their sides.
+    fn set_link(&mut self, track: u8, on: bool) {
+        let first = pair_of(track as usize);
+        if first + 1 >= NUM_TRACKS || self.tracks[first].linked == on {
+            return;
+        }
+        if on {
+            let lead = self.tracks[first];
+            let second = &mut self.tracks[first + 1];
+            second.volume_db = lead.volume_db;
+            second.mute = lead.mute;
+            second.solo = lead.solo;
+            second.armed = lead.armed;
+            second.input = lead.input + 1;
+            self.tracks[first].pan = 0.0;
+            self.tracks[first + 1].pan = 0.0;
+        } else {
+            let (l, r) = stereo_pans(self.tracks[first].pan);
+            self.tracks[first].pan = l;
+            self.tracks[first + 1].pan = r;
+        }
+        self.tracks[first].linked = on;
     }
 
     fn start_wind(&mut self, dir: TransportState) {
@@ -316,15 +346,22 @@ impl Deck {
         }
     }
 
-    /// Whether an armed track should hear its input instead of tape playback.
-    pub fn monitors_input(&self, track: usize, rolling: bool) -> bool {
-        if !self.tracks[track].armed {
-            return false;
+    /// What a track plays into the mixer. A track that is recording never
+    /// plays what is on it: its input with monitoring on, else silence. Armed
+    /// tracks play their tape while playing (to hear where to punch in), and
+    /// their input while stopped with monitoring on.
+    pub fn source(&self, track: usize, rolling: bool) -> Source {
+        let t = &self.tracks[track];
+        if !t.armed {
+            return Source::Tape;
         }
-        match self.monitor {
-            MonitorMode::Auto => !rolling || self.state == TransportState::Recording,
-            MonitorMode::Input => true,
-            MonitorMode::Off => false,
+        let on = self.monitor == MonitorMode::On;
+        if self.state == TransportState::Recording {
+            if on { Source::Input } else { Source::Silence }
+        } else if !rolling && on {
+            Source::Input
+        } else {
+            Source::Tape
         }
     }
 
@@ -363,6 +400,42 @@ fn clamp_db(db: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_stereo_pair_shares_its_settings() {
+        let mut d = Deck::new(48_000);
+        d.handle(&Command::SetVolume { track: 2, db: -6.0 });
+        d.handle(&Command::SetInput { track: 2, channel: 4 });
+        d.handle(&Command::SetPan { track: 3, pan: 0.5 });
+        d.handle(&Command::SetLink { track: 3, on: true });
+        let (a, b) = (d.tracks[2], d.tracks[3]);
+        assert!(a.linked && !b.linked, "the flag sits on the first track");
+        assert_eq!((b.volume_db, b.input), (-6.0, 5), "the second follows the first; inputs side by side");
+        assert_eq!((a.pan, b.pan), (0.0, 0.0), "a centered stereo picture");
+        for cmd in [
+            Command::SetVolume { track: 3, db: -3.0 },
+            Command::SetMute { track: 2, on: true },
+            Command::SetSolo { track: 3, on: true },
+            Command::SetArm { track: 3, armed: true },
+            Command::SetPan { track: 3, pan: -0.4 },
+        ] {
+            d.handle(&cmd);
+        }
+        let (a, b) = (d.tracks[2], d.tracks[3]);
+        assert_eq!((a.volume_db, a.mute, a.solo, a.armed, a.pan), (-3.0, true, true, true, -0.4));
+        assert_eq!((b.volume_db, b.mute, b.solo, b.armed, b.pan), (a.volume_db, a.mute, a.solo, a.armed, a.pan));
+        d.handle(&Command::SetInput { track: 3, channel: 7 });
+        assert_eq!((d.tracks[2].input, d.tracks[3].input), (6, 7), "either side picks the pair's inputs");
+        assert_eq!(d.tracks[1].volume_db, 0.0, "other tracks untouched");
+
+        // Unlinked: two mono tracks, each where it was heard.
+        d.handle(&Command::SetLink { track: 2, on: false });
+        assert!(!d.tracks[2].linked);
+        assert_eq!((d.tracks[2].pan, d.tracks[3].pan), stereo_pans(-0.4));
+        d.handle(&Command::SetVolume { track: 2, db: 0.0 });
+        assert_eq!(d.tracks[3].volume_db, -3.0, "independent again");
+    }
+
     use super::*;
     use TransportState::*;
 
@@ -537,16 +610,32 @@ mod tests {
     }
 
     #[test]
-    fn auto_monitoring() {
+    fn what_tracks_play() {
         let mut d = deck();
+        assert_eq!(d.monitor, MonitorMode::Off, "off by default");
         d.handle(&Command::SetArm { track: 1, armed: true });
-        assert!(d.monitors_input(1, false));
-        assert!(!d.monitors_input(0, false));
+        // Off: an armed track plays its tape, but never while recording.
+        assert_eq!(d.source(1, false), Source::Tape);
         d.handle(&Command::Play);
-        assert!(!d.monitors_input(1, true));
+        assert_eq!(d.source(1, true), Source::Tape, "playing: hear where to punch in");
         d.handle(&Command::Record);
-        assert!(d.monitors_input(1, true));
-        d.handle(&Command::SetMonitor(MonitorMode::Off));
-        assert!(!d.monitors_input(1, true));
+        assert_eq!(d.source(1, true), Source::Silence, "recording: what was there is gone");
+        assert_eq!(d.source(0, true), Source::Tape, "other tracks play on");
+        // On: the input while stopped or recording.
+        d.handle(&Command::SetMonitor(MonitorMode::On));
+        assert_eq!(d.source(1, true), Source::Input);
+        d.handle(&Command::Stop);
+        assert_eq!(d.source(1, false), Source::Input);
+        assert_eq!(d.source(0, false), Source::Tape);
+        d.handle(&Command::Play);
+        assert_eq!(d.source(1, true), Source::Tape);
+    }
+
+    #[test]
+    fn songs_saved_with_the_old_monitor_modes_still_open() {
+        let mode = |s: &str| serde_json::from_str::<MonitorMode>(s).unwrap();
+        assert_eq!(mode("\"Auto\""), MonitorMode::Off);
+        assert_eq!(mode("\"Input\""), MonitorMode::On);
+        assert_eq!(mode("\"Off\""), MonitorMode::Off);
     }
 }

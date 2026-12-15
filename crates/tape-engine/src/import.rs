@@ -487,9 +487,10 @@ pub fn probe(path: &Path) -> Result<AudioInfo, String> {
     })
 }
 
-/// Decode `path` at `rate`, mixed to mono, into a 24-bit WAV at `dest`.
-/// Returns the number of frames written.
-fn convert(path: &Path, rate: u32, dest: &Path) -> Result<u64, String> {
+/// Decode `path` at `rate` into 24-bit mono WAVs: with one destination the
+/// channels mixed to mono, with two the left and right channels (a mono file
+/// goes to both). Returns the number of frames written.
+fn convert(path: &Path, rate: u32, dests: &[PathBuf]) -> Result<u64, String> {
     let file = AudioFile::open(path)?;
     let source: AudioStreamBasicDescription =
         file.get(kExtAudioFileProperty_FileDataFormat).ok_or("can't read its format")?;
@@ -527,7 +528,10 @@ fn convert(path: &Path, rate: u32, dest: &Path) -> Result<u64, String> {
 
     let spec =
         hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
-    let mut out = hound::WavWriter::create(dest, spec).map_err(|e| e.to_string())?;
+    let mut outs = dests
+        .iter()
+        .map(|d| hound::WavWriter::create(d, spec).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
     const CHUNK: usize = 16_384;
     let mut buf = vec![0f32; CHUNK * channels as usize];
     let gain = 1.0 / channels as f32;
@@ -550,26 +554,117 @@ fn convert(path: &Path, rate: u32, dest: &Path) -> Result<u64, String> {
             break;
         }
         for frame in buf[..frames as usize * channels as usize].chunks_exact(channels as usize) {
-            // Mono as the average of the channels: a centred sound keeps its level.
-            let s: f32 = frame.iter().sum::<f32>() * gain;
-            out.write_sample(f32_to_24(s)).map_err(|e| e.to_string())?;
+            if let [left, right] = outs.as_mut_slice() {
+                let r = frame.get(1).copied().unwrap_or(frame[0]);
+                left.write_sample(f32_to_24(frame[0])).map_err(|e| e.to_string())?;
+                right.write_sample(f32_to_24(r)).map_err(|e| e.to_string())?;
+            } else {
+                // Mono as the average of the channels: a centred sound keeps its level.
+                let s: f32 = frame.iter().sum::<f32>() * gain;
+                outs[0].write_sample(f32_to_24(s)).map_err(|e| e.to_string())?;
+            }
         }
         total += frames as u64;
     }
-    out.finalize().map_err(|e| e.to_string())?;
+    for out in outs {
+        out.finalize().map_err(|e| e.to_string())?;
+    }
     Ok(total)
 }
 
 // ---------------------------------------------------------------------------
 // Making the song
 
-/// One file to import, and the track it goes on.
+/// One mixer strip to import: a mono file on one track, or a stereo track on
+/// a pair (1–2, 3–4…) from a stereo file or from two mono files, left and right.
 #[derive(Debug, Clone)]
 pub struct ImportTrack {
     pub file: PathBuf,
+    /// The right side, when two mono files ("OH L", "OH R") make one stereo track.
+    pub right: Option<PathBuf>,
     pub name: String,
     pub pan: f32,
     pub info: AudioInfo,
+}
+
+impl ImportTrack {
+    pub fn stereo(&self) -> bool {
+        self.right.is_some() || self.info.channels == 2
+    }
+
+    /// How many of the 8 tracks it takes.
+    pub fn width(&self) -> usize {
+        if self.stereo() { 2 } else { 1 }
+    }
+}
+
+/// The files to import as strips: names guessed from the file names (see
+/// [`track_names`]), each file checked, and "… L" / "… R" files side by side
+/// joined into one stereo track.
+pub fn prepare(files: Vec<PathBuf>, max_name: usize) -> Result<Vec<ImportTrack>, String> {
+    let guesses = track_names(&files, max_name);
+    let mut tracks: Vec<ImportTrack> = Vec::new();
+    for (file, guess) in files.into_iter().zip(guesses) {
+        let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let info = probe(&file).map_err(|e| format!("{}: {e}", name_of(&file)))?;
+        // A right side after its left side: the two become one stereo track.
+        if let Some(left) = tracks.last_mut()
+            && guess.pan > 0.0
+            && left.pan < 0.0
+            && left.right.is_none()
+            && left.info.channels == 1
+            && info.channels == 1
+            && without_side(&left.name) == without_side(&guess.name)
+        {
+            left.name = without_side(&left.name).to_string();
+            left.pan = 0.0;
+            left.info.frames = left.info.frames.max(info.frames);
+            left.right = Some(file);
+            continue;
+        }
+        let pan = if info.channels == 2 { 0.0 } else { guess.pan };
+        tracks.push(ImportTrack { file, right: None, name: guess.name, pan, info });
+    }
+    Ok(tracks)
+}
+
+/// "OH L" → "OH", "Gtr Right" → "Gtr".
+fn without_side(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((base, side)) if is_name_part(side) && !base.trim().is_empty() => base.trim_end(),
+        _ => name,
+    }
+}
+
+/// Which track each strip starts on: stereo strips on a pair (1–2, 3–4…),
+/// in the order given. When that leaves too many gaps, mono strips fill the
+/// gaps left before them. Err when they don't fit on the 8 tracks.
+pub fn placement(tracks: &[ImportTrack]) -> Result<Vec<usize>, String> {
+    place(tracks, false).or_else(|| place(tracks, true)).ok_or_else(|| {
+        let needed: usize = tracks.iter().map(ImportTrack::width).sum();
+        format!(
+            "That needs {needed} tracks (a stereo file takes two), and a song has {NUM_TRACKS}: \
+             choose fewer files, or combine some stems first"
+        )
+    })
+}
+
+fn place(tracks: &[ImportTrack], fill_gaps: bool) -> Option<Vec<usize>> {
+    let mut used = [false; NUM_TRACKS];
+    let mut next: usize = 0;
+    let mut out = Vec::new();
+    for t in tracks {
+        let from = if fill_gaps { 0 } else { next };
+        let at = if t.stereo() {
+            (from.next_multiple_of(2)..NUM_TRACKS).step_by(2).find(|&p| !used[p] && !used[p + 1])
+        } else {
+            (from..NUM_TRACKS).find(|&p| !used[p])
+        }?;
+        used[at..at + t.width()].fill(true);
+        next = next.max(at + t.width());
+        out.push(at);
+    }
+    Some(out)
 }
 
 /// The rate for a song made from these files: their own rate when they share
@@ -590,9 +685,10 @@ pub fn import_song(
     rate: u32,
     mut progress: impl FnMut(usize),
 ) -> Result<(), String> {
-    if tracks.is_empty() || tracks.len() > NUM_TRACKS {
-        return Err(format!("Choose between 1 and {NUM_TRACKS} files"));
+    if tracks.is_empty() {
+        return Err("Choose at least one file".into());
     }
+    placement(tracks)?;
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
@@ -608,26 +704,110 @@ fn write_song(dir: &Path, tracks: &[ImportTrack], rate: u32, progress: &mut dyn 
     fs::create_dir_all(&audio).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.join("mixdown")).map_err(|e| e.to_string())?;
     let mut session = Session::new(rate);
-    for (i, t) in tracks.iter().enumerate() {
+    let mut take = 0;
+    for (i, (t, at)) in tracks.iter().zip(placement(tracks)?).enumerate() {
         progress(i);
-        let take = i as u32 + 1;
-        let file = format!("take-{take:04}-t{}.wav", i + 1);
-        let name = t.file.file_name().unwrap_or_default().to_string_lossy();
-        let frames = convert(&t.file, rate, &audio.join(&file)).map_err(|e| format!("{name}: {e}"))?;
-        let track = &mut session.tracks[i];
-        track.name = t.name.clone();
-        track.pan = t.pan;
-        if frames > 0 {
-            // One pass: undo removes the whole import.
-            track.segments.push(Segment { take, file, start: 0, offset: 0, length: frames, pass: 1 });
+        // One mono take per track; the file names count tracks from 1.
+        let files: Vec<String> = (at..at + t.width())
+            .map(|track| {
+                take += 1;
+                format!("take-{take:04}-t{}.wav", track + 1)
+            })
+            .collect();
+        let paths: Vec<PathBuf> = files.iter().map(|f| audio.join(f)).collect();
+        let label = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let frames: Vec<u64> = match &t.right {
+            Some(right) => vec![
+                convert(&t.file, rate, &paths[..1]).map_err(|e| format!("{}: {e}", label(&t.file)))?,
+                convert(right, rate, &paths[1..]).map_err(|e| format!("{}: {e}", label(right)))?,
+            ],
+            None => {
+                let n = convert(&t.file, rate, &paths).map_err(|e| format!("{}: {e}", label(&t.file)))?;
+                vec![n; paths.len()]
+            }
+        };
+        session.tracks[at].name = t.name.clone();
+        session.tracks[at].pan = t.pan;
+        if t.stereo() {
+            session.tracks[at].linked = true;
+            session.tracks[at + 1].pan = t.pan;
+        }
+        for (k, (file, frames)) in files.into_iter().zip(frames).enumerate() {
+            if frames > 0 {
+                let first_take = take + 1 - t.width() as u32 + k as u32;
+                // One pass: undo removes the whole import.
+                session.tracks[at + k].segments.push(Segment {
+                    take: first_take,
+                    file,
+                    start: 0,
+                    offset: 0,
+                    length: frames,
+                    pass: 1,
+                });
+            }
         }
     }
-    session.next_take = tracks.len() as u32 + 1;
+    session.next_take = take + 1;
     Project { dir: dir.to_path_buf(), session }.save().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
+
+    fn strip(name: &str, channels: u32) -> ImportTrack {
+        ImportTrack {
+            file: PathBuf::from(format!("{name}.wav")),
+            right: None,
+            name: name.into(),
+            pan: 0.0,
+            info: AudioInfo { sample_rate: 48_000, channels, frames: 10 },
+        }
+    }
+
+    #[test]
+    fn stereo_files_go_on_pairs_in_order() {
+        let t = [strip("Kick", 1), strip("Keys", 2), strip("Bass", 1), strip("Vox", 1)];
+        assert_eq!(placement(&t).unwrap(), [0, 2, 4, 5], "track 2 is left free to keep the order");
+        // Too many for in order: a mono strip fills the gap instead.
+        let t = [strip("Kick", 1), strip("Keys", 2), strip("Pad", 2), strip("Gtr", 2), strip("Vox", 1)];
+        assert_eq!(placement(&t).unwrap(), [0, 2, 4, 6, 1]);
+        let t = [strip("A", 2), strip("B", 2), strip("C", 2), strip("D", 2), strip("E", 1)];
+        assert!(placement(&t).unwrap_err().contains("needs 9 tracks"));
+    }
+
+    #[test]
+    fn left_and_right_files_are_joined_when_read() {
+        let dir = std::env::temp_dir().join(format!("tejp-lr-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let files: Vec<PathBuf> = ["01 Kick.wav", "02 OH L.wav", "03 OH R.wav"].iter().map(|n| dir.join(n)).collect();
+        for f in &files {
+            let mut w = hound::WavWriter::create(f, spec).unwrap();
+            for _ in 0..100 {
+                w.write_sample(1i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let t = prepare(files.clone(), 7).unwrap();
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[1].name.as_str(), t[1].pan, t[1].right.as_ref()), ("OH", 0.0, Some(&files[2])));
+        assert_eq!(placement(&t).unwrap(), [0, 2]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn left_and_right_files_become_one_stereo_track() {
+        assert_eq!(without_side("OH L"), "OH");
+        assert_eq!(without_side("Gtr Right"), "Gtr");
+        assert_eq!(without_side("L"), "L");
+        assert_eq!(without_side("Bass"), "Bass");
+    }
+
     use super::*;
 
     fn names(files: &[&str]) -> Vec<String> {
@@ -731,13 +911,13 @@ mod tests {
         let mut w = hound::WavWriter::create(&src, spec).unwrap();
         for _ in 0..44_100 {
             w.write_sample(8000i16).unwrap();
-            w.write_sample(8000i16).unwrap();
+            w.write_sample(-4000i16).unwrap();
         }
         w.finalize().unwrap();
 
         let info = probe(&src).unwrap();
         assert_eq!(info, AudioInfo { sample_rate: 44_100, channels: 2, frames: 44_100 });
-        let track = ImportTrack { file: src, name: "Bass".into(), pan: 0.0, info };
+        let track = ImportTrack { file: src, right: None, name: "Bass".into(), pan: 0.0, info };
         assert_eq!(song_rate(std::slice::from_ref(&track), 48_000), 44_100);
 
         let song = dir.join("Imported");
@@ -746,13 +926,19 @@ mod tests {
         let session: Session = serde_json::from_str(&text).unwrap();
         assert_eq!(session.sample_rate, 48_000);
         assert_eq!(session.tracks[0].name, "Bass");
-        let seg = &session.tracks[0].segments[0];
-        assert!((47_900..=48_100).contains(&seg.length), "{}", seg.length);
-        let mut r = hound::WavReader::open(song.join("audio").join(&seg.file)).unwrap();
-        assert_eq!(r.spec().channels, 1);
-        let mid = r.samples::<i32>().nth(24_000).unwrap().unwrap();
-        // 8000/32768 of full scale, as 24-bit.
-        assert!((mid - 8000 * 256).abs() < 2000, "{mid}");
+        // Stereo: a linked pair, each side its own mono take.
+        assert!(session.tracks[0].linked && !session.tracks[1].linked);
+        assert_eq!(session.next_take, 3);
+        for (track, want) in [(0, 8000), (1, -4000)] {
+            let seg = &session.tracks[track].segments[0];
+            assert_eq!(seg.file, format!("take-000{}-t{}.wav", track + 1, track + 1));
+            assert!((47_900..=48_100).contains(&seg.length), "{}", seg.length);
+            let mut r = hound::WavReader::open(song.join("audio").join(&seg.file)).unwrap();
+            assert_eq!(r.spec().channels, 1);
+            let mid = r.samples::<i32>().nth(24_000).unwrap().unwrap();
+            // want/32768 of full scale, as 24-bit.
+            assert!((mid - want * 256).abs() < 2000, "track {track}: {mid}");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }
