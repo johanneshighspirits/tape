@@ -1,3 +1,7 @@
+## What's new in 0.13.0
+
+- **Rename songs.** `N` renames a song, in the song list or inside the song (while stopped). Its folder gets the new name too, and a song open in Tejp comes back just as it was. A shared song keeps its link and shows the new name the next time it's shared.
+
 ## What's new in 0.12.1
 
 - **Smoother, lighter drawing in modern terminals.** Tejp now sends each screen update as one finished frame. Ghostty, iTerm2, kitty, WezTerm and Alacritty paint it once, with no half-drawn meters, and do less work. The built-in Terminal ignores this and works as before; for a quiet fan, a GPU terminal such as Ghostty (free) is the better choice.
