@@ -1,3 +1,14 @@
+## What's new in 0.12.0
+
+- **Shared songs show their waveform.** The listening page draws a lo-res waveform in its progress bar, so a song's parts (intro, verse, chorus, a break) are easy to find; tap or drag on it to go there. Tejp measures it while mixing the share, at no extra cost. Songs shared before get it the next time their mix changes.
+- **Song details** on the listening page: length, when it was mixed, which mix it is, and the file. The band page shows each song's length.
+- **The share site has the remote's look:** a green terminal screen and tape-machine keys.
+- **Stop stops where you are.** While the tape moves, stop (`.`, the phone, MIDI) just stops. Pressed when stopped, it goes back to where play started, then to the marker before, and on back to zero.
+- **Phone remote:**
+  - The screen stays on more reliably.
+  - The L, R or 1–4 marker the tape has passed lights up, as in Tejp.
+  - When Tejp isn't reachable, the page says how to connect.
+
 ## What's new in 0.11.0
 
 - **A new phone remote.** It looks like Tejp now: a terminal screen up top and tape-machine keys below that light up while latched.
