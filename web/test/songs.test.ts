@@ -189,6 +189,26 @@ test("a new mix keeps the link and the password", async () => {
   assert.equal(gone.status, 404, "an unknown id isn't made up");
 });
 
+test("a mix's length and waveform show once it is ready, and go with a mix without them", async () => {
+  const { ctx } = setup();
+  const peaks = [0, 12, 255, 80];
+  const first = (await upload({ method: "POST", headers: tape, body: { title: "Wave", size: 5, seconds: 135.5, peaks } }, ctx))
+    .json;
+  const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
+  const about = async () => (await info({ method: "GET", headers: { cookie: cookieOf(ok) }, id: first.id }, ctx)).json;
+  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 1");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  assert.deepEqual([(await about()).seconds, (await about()).peaks], [135.5, peaks]);
+
+  // The next mix's waveform waits for its MP3; nonsense is left out.
+  const next = { title: "Wave", size: 6, id: first.id, seconds: -1, peaks: [1, 300] };
+  await upload({ method: "POST", headers: tape, body: next }, ctx);
+  assert.deepEqual((await about()).peaks, peaks, "the old mix keeps its waveform until the new one is ready");
+  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 2!");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  assert.deepEqual([(await about()).seconds, (await about()).peaks], [null, null]);
+});
+
 test("a password of your own, kept for every mix, and changing it locks old devices out", async () => {
   const { ctx } = setup();
   const say = (body: Record<string, unknown>) => upload({ method: "POST", headers: tape, body: { size: 3, ...body } }, ctx);

@@ -184,11 +184,19 @@ fn upload(
     let auth = format!("Bearer {}", server.key);
     let known = ShareRecord::load(song_dir).filter(|r| r.server == server.url);
     let bytes = std::fs::read(mp3).map_err(|e| format!("reading the MP3: {e}"))?;
+    // The waveform and length measured while mixing, for the listening page
+    // (left out if missing: the page does without).
+    let wave: Option<serde_json::Value> =
+        std::fs::read_to_string(tape_engine::wave_path(mp3)).ok().and_then(|t| serde_json::from_str(&t).ok());
 
     let start = |id: Option<&str>| -> Result<(u16, String), String> {
         let mut body = serde_json::json!({ "title": title, "password": password, "size": bytes.len() });
         if let Some(id) = id {
             body["id"] = id.into();
+        }
+        if let Some(wave) = &wave {
+            body["seconds"] = wave["seconds"].clone();
+            body["peaks"] = wave["peaks"].clone();
         }
         let mut res = agent
             .post(format!("{}/api/upload", server.url))

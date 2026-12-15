@@ -40,8 +40,6 @@ def advance():
 def stop_to():
     """Like Tejp's stop key: back to where play started, then the marker before."""
     s, pos, start = deck["state"], int(deck["pos"]), deck["start"]
-    if s in ("playing", "recording"):
-        return (start, "back") if start is not None else None
     if s != "stopped":
         return None
     if start is not None and start < pos:
@@ -72,9 +70,10 @@ def command(c):
         if s == "stopped":
             deck["start"] = int(deck["pos"])
         deck["state"] = "playing"
+    elif c == "stop" and s != "stopped":
+        deck["state"] = "stopped"
     elif c == "stop":
         to = stop_to()
-        deck["state"] = "stopped"
         if to:
             go(to[0])
     elif c == "rew":

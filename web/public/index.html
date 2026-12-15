@@ -20,20 +20,35 @@
           16px ui-monospace,
           Menlo,
           monospace;
-        background: #111;
-        color: #777;
+        background: #101312;
+        color: #6f7c74;
         text-align: center;
         padding: 24px;
+        line-height: 1.6;
       }
       @media (prefers-color-scheme: light) {
         body {
-          background: #f4f4f4;
-          color: #888;
+          background: #f2f5f3;
+          color: #66736b;
         }
       }
       b {
-        color: inherit;
-        letter-spacing: 0.3em;
+        color: #5fd38d;
+        letter-spacing: 0.15em;
+      }
+      @media (prefers-color-scheme: light) {
+        b {
+          color: #17803f;
+        }
+      }
+      b::after {
+        content: "_";
+        animation: caret 1.2s steps(1) infinite;
+      }
+      @keyframes caret {
+        50% {
+          opacity: 0;
+        }
       }
     </style>
   </head>

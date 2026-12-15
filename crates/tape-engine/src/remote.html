@@ -84,6 +84,10 @@
   button .fill { position: absolute; inset: 0; background: var(--accent); opacity: .22; transform: scaleX(0);
                  transform-origin: left; pointer-events: none; }
   button.holding .fill { transform: scaleX(1); transition: transform var(--hold) linear; }
+  /* The marker the tape last passed is lit, as in Tejp. */
+  #points button.passed { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+                          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .mark.passed { color: var(--accent); font-weight: 700; }
   .legend { text-align: center; font-size: 11px; color: var(--dim); letter-spacing: .05em; margin-top: -4px; }
 
   /* Arm buttons, one per track (a stereo pair is one), each with a red lamp
@@ -146,10 +150,22 @@
            border-radius: var(--r); background: var(--fg); color: var(--bg); font-size: 14px; opacity: 0;
            transition: opacity .2s; pointer-events: none; white-space: nowrap; }
   #toast.on { opacity: .92; }
+  /* Not connected: what to do, over a faint Tejp icon. */
   #off { position: fixed; inset: 0; background: var(--bg); display: none; align-items: center;
-         justify-content: center; text-align: center; padding: 32px; color: var(--dim); line-height: 1.6; }
+         justify-content: center; text-align: center; padding: 32px; color: var(--dim); line-height: 1.7; z-index: 10; }
+  #off svg { position: absolute; left: 50%; top: 25%; width: min(70vw, 360px); transform: translate(-50%, -50%);
+             color: var(--accent); opacity: .05; pointer-events: none; }
+  #off .msg { position: relative; }
+  #off h1 { margin: 0 0 14px; font-size: 18px; font-weight: 700; letter-spacing: .2em; color: var(--fg); }
+  #off p { margin: 0; }
+  #off b { color: var(--fg); }
+  #off .keys { font-size: 20px; margin: 6px 0 18px; word-spacing: .4em; }
+  #off .note { font-size: 13px; }
   body.offline #off { display: flex; }
-  #awake { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  /* The keep-awake video: phones pause a video that is hidden or tiny, so it
+     is on screen, small and almost clear, in a corner. */
+  #awake { position: fixed; left: 0; bottom: 0; width: 8px; height: 8px; opacity: .02; pointer-events: none; z-index: 5; }
+  header #song { flex: 1; text-align: right; }
 </style>
 </head>
 <body>
@@ -200,7 +216,22 @@
 
 <div id="toast"></div>
 <video id="awake" src="/awake.mp4" muted loop playsinline preload="auto"></video>
-<div id="off">Not connected to Tejp.<br>Is Tejp running, with the phone remote on (w, then s)?<br>Same Wi-Fi as the Mac?</div>
+<div id="off">
+  <svg viewBox="100 100 824 824" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="392" cy="395" r="88"/><circle cx="632" cy="395" r="88"/>
+      <line x1="392" y1="483" x2="632" y2="483"/>
+      <path d="M392 395v-44M392 395l38 22M392 395l-38 22"/><path d="M632 395v-44M632 395l38 22M632 395l-38 22"/>
+      <path d="M398 587l80 65l-80 65"/><line x1="526" y1="717" x2="626" y2="717"/>
+    </g>
+  </svg>
+  <div class="msg" id="offmsg">
+    <h1>NOT CONNECTED</h1>
+    <p>Start <b>tejp</b> and enable remote:</p>
+    <p class="keys"><b>w</b> <b>s</b></p>
+    <p class="note">Must be same Wi-Fi</p>
+  </div>
+</div>
 <script>
   const key = new URLSearchParams(location.search).get("k") || "";
   const $ = (id) => document.getElementById(id);
@@ -269,6 +300,7 @@
     });
     const rows = Math.max(1, rowEnds.length);
     $("map").style.setProperty("--lane", rows * ROW + 6 + "px");
+    passedShown = undefined; // the labels are new: light the passed one again
     $("marks").innerHTML = placed
       .map(([t, f, c, row]) => `<span class="mark ${c}" style="left:${pct(f)};top:${(rows - 1 - row) * ROW}px">${t}</span>`
         + (c ? "" : `<span class="stem" style="left:${pct(f)}"></span>`)).join("");
@@ -384,21 +416,34 @@
   }
 
   // ---- Keep the screen on --------------------------------------------------
-  // The proper way (wake lock) only works on https pages; this is plain http
-  // on the Wi-Fi, so a tiny silent video plays instead. Both need a tap first.
-  let lock = null;
-  async function wakeUp() {
-    try {
-      if (navigator.wakeLock && !lock) {
-        lock = await navigator.wakeLock.request("screen");
-        lock.addEventListener("release", () => (lock = null));
-        return;
-      }
-    } catch (e) { /* not allowed here: fall back to the video */ }
-    const v = $("awake");
-    if (!lock && v.paused) v.play().catch(() => {});
+  // The proper way (a wake lock) only works on https pages, and this is plain
+  // http on the Wi-Fi, so a small silent video plays instead: a playing video
+  // keeps a phone's screen on. It needs a tap to start, so every tap tries
+  // again.
+  let lock = null, tapped = false;
+  const video = $("awake");
+  function wakeUp() {
+    tapped = true;
+    if (lock) return;
+    // The video first, at once: a phone only lets a tap start it.
+    if (video.paused) {
+      video.muted = true;
+      video.play().catch(() => {});
+    }
+    if (navigator.wakeLock) {
+      navigator.wakeLock.request("screen").then((l) => {
+        lock = l;
+        lock.addEventListener("release", () => { lock = null; });
+        video.pause();
+      }).catch(() => {});
+    }
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) wakeUp(); });
+  document.addEventListener("pointerup", wakeUp, true);
+  document.addEventListener("click", wakeUp, true);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && tapped) wakeUp(); });
+  // Paused by the phone (a call, another app's sound): start it again.
+  setInterval(() => { if (tapped && !lock && video.paused && !document.hidden) wakeUp(); }, 4000);
+
 
   // ---- Drawing and asking Tejp -----------------------------------------------
   function draw() {
@@ -411,6 +456,7 @@
       $("speed").textContent = windSpeed
         ? (windSpeed < 0 ? "◀◀ " : "▶▶ ") + Math.abs(windSpeed).toFixed(1) + "×" : "";
       // The ticks move with the tape: 8 px a second of tape.
+      lightPassed(pos);
       $("ticks").style.backgroundPositionX = (-(pos / last.rate) * 8 % 24) + "px";
     }
     requestAnimationFrame(draw);
@@ -460,6 +506,26 @@
     buzz(12);
   });
 
+  // The one marker the tape last passed, as Tejp lights it: the latest
+  // locate point, L or R at or before the counter; where several share a
+  // spot, R wins over L and L over a locate point.
+  let passedShown = null;
+  function lightPassed(pos) {
+    const cands = [];
+    (last.points || []).forEach((p, i) => p != null && cands.push([p, 0, i, String(i + 1)]));
+    cands.push([last.l || 0, 1, 0, "L"], [last.r || 0, 2, 0, "R"]);
+    let best = null;
+    for (const c of cands) {
+      if (c[0] > pos) continue;
+      if (!best || c[0] > best[0] || (c[0] === best[0] && (c[1] > best[1] || (c[1] === best[1] && c[2] > best[2])))) best = c;
+    }
+    const name = best ? best[3] : null;
+    if (name === passedShown) return;
+    passedShown = name;
+    document.querySelectorAll("#points button").forEach((b) => b.classList.toggle("passed", b.textContent.trim() === name));
+    document.querySelectorAll(".mark").forEach((m) => m.classList.toggle("passed", m.textContent === name));
+  }
+
   // What a tap on stop does next, as Tejp says: "back", "to L", "to 3", ….
   function stopSays() {
     return last.stop ? "tap: " + last.stop + " · hold: zero" : "hold: to zero";
@@ -468,7 +534,11 @@
   async function poll() {
     try {
       const r = await fetch("/state?k=" + key, { cache: "no-store" });
-      if (r.status === 403) { $("off").textContent = "This code is out of date: scan the QR code in Tejp again."; throw 0; }
+      if (r.status === 403) {
+        $("offmsg").innerHTML = "<h1>OLD CODE</h1><p>Scan the QR code in <b>tejp</b> again:</p>"
+          + '<p class="keys"><b>w</b></p>';
+        throw 0;
+      }
       last = await r.json(); at = performance.now(); misses = 0;
       document.body.classList.remove("offline");
       show();
@@ -478,7 +548,6 @@
     // Hidden (screen locked, another app): ask rarely, so the Mac has less to do.
     setTimeout(poll, document.hidden ? 2000 : 150);
   }
-  document.addEventListener("pointerdown", wakeUp, { once: true });
   poll();
   requestAnimationFrame(draw);
 </script>

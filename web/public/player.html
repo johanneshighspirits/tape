@@ -9,226 +9,134 @@
     <meta name="color-scheme" content="dark light" />
     <meta name="robots" content="noindex, nofollow" />
     <title>Tejp</title>
+    <link rel="stylesheet" href="/tejp.css" />
     <style>
-      :root {
-        --bg: #111;
-        --fg: #eee;
-        --dim: #777;
-        --key: #222;
-        --line: #444;
-        --play: #3c3;
-        --warn: #db3;
-      }
-      @media (prefers-color-scheme: light) {
-        :root {
-          --bg: #f4f4f4;
-          --fg: #111;
-          --dim: #888;
-          --key: #fff;
-          --line: #bbb;
-          --play: #191;
-          --warn: #a80;
-        }
-      }
-      [hidden] {
-        display: none !important;
-      }
-      * {
-        box-sizing: border-box;
-        -webkit-tap-highlight-color: transparent;
-      }
-      body {
-        margin: 0;
-        padding: 16px;
-        padding-bottom: calc(16px + env(safe-area-inset-bottom));
-        min-height: 100vh;
-        min-height: 100dvh;
-        background: var(--bg);
-        color: var(--fg);
-        font:
-          16px ui-monospace,
-          Menlo,
-          monospace;
-        display: flex;
-        flex-direction: column;
-      }
-      main {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        max-width: 520px;
-        width: 100%;
-        margin: 0 auto;
-      }
-      header {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        color: var(--dim);
-        font-size: 14px;
-        gap: 12px;
-      }
-      header .link {
-        margin-left: auto;
-      }
-      header .link + .link {
-        margin-left: 0;
-      }
-      header b {
-        color: var(--fg);
-        font-weight: 600;
-        letter-spacing: 0.3em;
-      }
-      h1 {
-        margin: 8px 0 0;
-        font-size: 20px;
-        font-weight: 600;
-        text-align: center;
-        overflow-wrap: anywhere;
-      }
+      /* The counter glows a little, like phosphor. */
       #counter {
+        margin-top: 8px;
         font-size: min(15vw, 72px);
         text-align: center;
-        letter-spacing: 0.04em;
+        letter-spacing: 0.03em;
         font-variant-numeric: tabular-nums;
+        color: var(--accent);
+        text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent);
+      }
+      @media (prefers-color-scheme: light) {
+        #counter {
+          text-shadow: none;
+        }
       }
       #state {
         text-align: center;
         color: var(--dim);
-        letter-spacing: 0.3em;
-        font-size: 13px;
-        min-height: 1em;
+        letter-spacing: 0.25em;
+        font-size: 12px;
+        min-height: 1.3em;
       }
       .times {
         display: flex;
         justify-content: space-between;
         color: var(--dim);
-        font-size: 13px;
+        font-size: 11px;
         font-variant-numeric: tabular-nums;
       }
-      /* The timeline: tap anywhere to locate, or drag along it. */
+      /* The timeline, the tape from start to end: tap anywhere to go there,
+         or drag along it. */
       #timeline {
         position: relative;
-        height: 56px;
+        height: 64px;
+        margin-top: 18px;
         touch-action: none;
         cursor: pointer;
         user-select: none;
         -webkit-user-select: none;
       }
-      #timeline::before,
-      #done {
-        content: "";
+      #lane {
         position: absolute;
         left: 0;
-        top: 24px;
-        height: 8px;
-        border-radius: 4px;
-      }
-      #timeline::before {
         right: 0;
-        background: var(--line);
+        top: 6px;
+        height: 52px;
+        border-radius: var(--r);
+        background: var(--panel);
+        overflow: hidden;
       }
       #done {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
         width: 0;
-        background: var(--play);
+        overflow: hidden;
+        background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+      }
+      /* The waveform: drawn once, twice over; the played part (in #done)
+         in the accent, the rest dim. */
+      #lane canvas {
+        position: absolute;
+        left: 0;
+        top: 0;
+        height: 100%;
+      }
+      #wave {
+        color: color-mix(in srgb, var(--dim) 70%, var(--panel));
+      }
+      #waveDone {
+        color: var(--accent);
       }
       #head {
         position: absolute;
         left: 0;
-        top: 8px;
-        width: 6px;
-        height: 40px;
-        margin-left: -3px;
-        border-radius: 3px;
+        top: 0;
+        width: 2px;
+        height: 64px;
+        margin-left: -1px;
         background: var(--fg);
       }
       #timeline:focus-visible {
-        outline: 2px solid var(--play);
-        outline-offset: 2px;
-        border-radius: 8px;
-      }
-      .row {
-        display: grid;
-        gap: 10px;
-        grid-template-columns: repeat(4, 1fr);
+        outline: 1px solid var(--accent);
+        outline-offset: 3px;
       }
       #bottom {
         margin-top: auto;
       }
-      button {
-        font: inherit;
-        color: var(--fg);
-        background: var(--key);
-        border: 2px solid var(--line);
-        border-radius: 12px;
-        height: 96px;
-        font-size: 22px;
-        touch-action: manipulation;
-      }
-      button small {
-        display: block;
-        font-size: 11px;
-        color: var(--dim);
-        margin-top: 4px;
-        letter-spacing: 0.1em;
-      }
-      button:active {
-        transform: scale(0.96);
-      }
-      button:disabled {
-        opacity: 0.3;
-      }
-      #play.lit {
-        color: var(--play);
-        border-color: currentColor;
-      }
-      .link {
-        background: none;
-        border: 0;
-        height: auto;
+      /* About the mix, like ls -l: dim names, plain values. */
+      #details {
+        margin: 22px 0 0;
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 6px 16px;
         font-size: 13px;
+      }
+      #details dt {
         color: var(--dim);
-        text-decoration: underline;
-        padding: 0;
+        letter-spacing: 0.15em;
+        font-size: 11px;
+        line-height: 18px;
       }
-      form {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        margin-top: 18vh;
+      #details dd {
+        margin: 0;
+        line-height: 18px;
+        font-variant-numeric: tabular-nums;
       }
-      form label {
+      #details dd small {
         color: var(--dim);
-        font-size: 14px;
-        text-align: center;
+        font-size: 12px;
       }
-      form input {
-        font: inherit;
-        font-size: 22px;
-        text-align: center;
-        padding: 14px;
-        border-radius: 12px;
-        border: 2px solid var(--line);
-        background: var(--key);
-        color: var(--fg);
-        letter-spacing: 0.08em;
+      #play,
+      #stop {
+        height: 92px;
       }
-      form button {
-        height: 64px;
-        font-size: 18px;
+      #play .sym,
+      #stop .sym {
+        font-size: 28px;
       }
-      .msg {
-        text-align: center;
-        color: var(--warn);
-        min-height: 1.4em;
-        font-size: 14px;
+      #stop small {
+        letter-spacing: 0.05em;
       }
-      .note {
-        text-align: center;
-        color: var(--dim);
-        margin-top: 18vh;
-        line-height: 1.6;
+      #back,
+      #fwd {
+        --glow: var(--warn);
       }
     </style>
     <script src="/player.js" defer></script>
@@ -245,7 +153,7 @@
       <form id="unlock" hidden>
         <label for="password">This song is protected. Enter its password:</label>
         <input id="password" name="password" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required />
-        <button type="submit">Listen</button>
+        <button type="submit" class="key">LISTEN</button>
         <div class="msg" id="unlock-msg"></div>
       </form>
 
@@ -255,18 +163,31 @@
         <div id="counter">00:00:000</div>
         <div id="state">STOPPED</div>
         <div id="timeline" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuenow="0">
-          <div id="done"></div>
+          <div id="lane">
+            <canvas id="wave"></canvas>
+            <div id="done"><canvas id="waveDone"></canvas></div>
+          </div>
           <div id="head"></div>
         </div>
         <div class="times"><span id="at">0:00</span><span id="length">–:––</span></div>
+        <dl id="details">
+          <dt>LENGTH</dt><dd id="d-length">–</dd>
+          <dt>MIXED</dt><dd id="d-mixed">–</dd>
+          <dt>VERSION</dt><dd id="d-version">–</dd>
+          <dt>FILE</dt><dd id="d-file">–</dd>
+        </dl>
       </section>
 
-      <div id="bottom" hidden>
+      <div id="bottom" class="deck" hidden>
         <div class="row">
-          <button id="back" aria-label="Back 10 seconds">◀◀<small>−10 S</small></button>
-          <button id="play" aria-label="Play or pause">▶</button>
-          <button id="stop" aria-label="Stop (again: back to the start)">■</button>
-          <button id="fwd" aria-label="Forward 10 seconds">▶▶<small>+10 S</small></button>
+          <button id="back" class="key" aria-label="Back 10 seconds"><span class="sym">◀◀</span><small>−10 S</small></button>
+          <button id="fwd" class="key" aria-label="Forward 10 seconds"><span class="sym">▶▶</span><small>+10 S</small></button>
+        </div>
+        <div class="row">
+          <button id="stop" class="key" aria-label="Stop (again: back to the start)">
+            <span class="sym">■</span><small id="stopsays">STOP</small>
+          </button>
+          <button id="play" class="key" aria-label="Play or pause"><span class="sym">▶</span><small>PLAY</small></button>
         </div>
       </div>
       <audio id="audio" preload="metadata"></audio>

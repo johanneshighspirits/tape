@@ -209,8 +209,8 @@ pub enum Mark {
     Point(u8),
 }
 
-/// Where the stop key sends the tape: first back to where play last started
-/// (stopping there if it was moving), then, pressed again, to the marker
+/// Where the stop key sends a stopped tape (moving, it just stops where it
+/// is): back to where play last started, then, pressed again, to the marker
 /// before it, and the one before that, down to zero. Never forwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReturn {
@@ -219,13 +219,12 @@ pub enum StopReturn {
 }
 
 impl StopReturn {
-    /// Where the next press goes, if anywhere. Winding, the key just stops.
+    /// Where the next press goes, if anywhere: nowhere while the tape moves.
     pub fn next(snap: &Snapshot, song: &SongView) -> Option<Self> {
         use TransportState::*;
         let here = snap.position;
         match snap.transport {
-            Playing | Recording => snap.play_start.map(StopReturn::PlayStart),
-            Rewinding | FastForwarding => None,
+            Playing | Recording | Rewinding | FastForwarding => None,
             // Always backwards: the play start if the tape is past it, else
             // the marker before, so presses walk back towards zero.
             Stopped => match snap.play_start {
@@ -728,7 +727,8 @@ impl App {
                 cmds.push(if snap.transport == TransportState::Stopped { Command::Play } else { Command::Stop })
             }
             KeyCode::Char('p') => self.press(TransportKey::Play, snap, &mut cmds),
-            // Stop and back to where play started; again, the marker before.
+            // Stop where it is; stopped, back to where play started, then the
+            // marker before.
             KeyCode::Char('.') => self.press(TransportKey::Stop, snap, &mut cmds),
             KeyCode::Char('r' | '*') => self.press(TransportKey::Record, snap, &mut cmds),
             KeyCode::Char('b') => self.press(TransportKey::Rewind, snap, &mut cmds),
@@ -1034,8 +1034,7 @@ impl App {
                 let snap = &snap;
                 if snap.transport != TransportState::Stopped {
                     cmds.push(Command::Stop);
-                }
-                if let Some(to) = StopReturn::next(snap, &self.song) {
+                } else if let Some(to) = StopReturn::next(snap, &self.song) {
                     cmds.push(Command::Locate(to.position()));
                 }
             }

@@ -10,6 +10,8 @@ interface BandSong {
   title: string;
   /** When its latest mix arrived (ms since 1970). */
   updated: number;
+  /** Its length, if Tejp sent it. */
+  seconds: number | null;
 }
 
 /** The page's element with this id (the page always has them). */
@@ -64,7 +66,8 @@ async function showSongs(): Promise<void> {
       const title = document.createElement("span");
       title.textContent = song.title;
       const date = document.createElement("small");
-      date.textContent = when(song.updated);
+      const len = song.seconds ? `${Math.floor(song.seconds / 60)}:${String(Math.floor(song.seconds % 60)).padStart(2, "0")} · ` : "";
+      date.textContent = len + when(song.updated);
       a.append(title, date);
       const li = document.createElement("li");
       li.append(a);

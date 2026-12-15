@@ -1498,7 +1498,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("TRANSPORT", ""),
         ("space", "play / stop"),
         ("p", "play (also punches out of record)"),
-        (".", "stop and back to where play started; again: the marker before (L, 1–4, R, 0)"),
+        (".", "stop; stopped: back to where play started, then the marker before (L, 1–4, R, 0)"),
         ("r  *", "record (from stop: record+play; while playing: punch in)"),
         ("b  f", "rewind / fast forward (latching, stop with `space`)"),
         ("0", "stop; when stopped, return to zero (also `Home`)"),
@@ -1884,11 +1884,9 @@ mod tests {
         deck.handle(&Command::Play);
         deck.advance(5_904); // 00:13:123
         deck.locates[2] = Some(300_000);
-        assert_eq!(
-            stop(&mut deck, &mut app),
-            [Command::Stop, Command::Locate(624_000)],
-            "stops and goes back to where play started"
-        );
+        assert_eq!(stop(&mut deck, &mut app), [Command::Stop], "playing: stops right there");
+        assert_eq!(deck.position, 629_904);
+        assert_eq!(stop(&mut deck, &mut app), [Command::Locate(624_000)], "stopped: back to where play started");
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(300_000)], "then the marker before: 3, even mid-wind");
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(2_000)], "then L");
         assert_eq!(stop(&mut deck, &mut app), [Command::Locate(0)], "then zero");
@@ -2673,11 +2671,7 @@ mod tests {
         assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Stop], "pause stops");
         assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Locate(48_000)], "stop steps back like .");
         assert_eq!(run(&mut app, &mut deck, Mmc::Pause), [Command::Play], "pause again plays");
-        assert_eq!(
-            run(&mut app, &mut deck, Mmc::Stop),
-            [Command::Stop, Command::Locate(48_000)],
-            "stop while playing: back to where play started"
-        );
+        assert_eq!(run(&mut app, &mut deck, Mmc::Stop), [Command::Stop], "stop while playing: stops there");
 
         // Record works by default, and is ignored when turned off in settings.
         assert!(app.prefs.remote_record);

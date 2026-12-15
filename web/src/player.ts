@@ -11,6 +11,13 @@ interface SongInfo {
   version: number;
   /** The band page's ID: every song with this password. */
   band: string | null;
+  /** When this mix was shared (ms since 1970). */
+  updated: number | null;
+  /** The MP3's bytes. */
+  size: number;
+  /** The mix's length, and its lo-res waveform (0–255 a bar), from Tejp. */
+  seconds: number | null;
+  peaks: number[] | null;
 }
 
 type View = "unlock" | "note" | "player";
@@ -29,6 +36,10 @@ const password = $<HTMLInputElement>("password");
 let dragging: number | null = null;
 /** Stopped (not just paused): stop again goes back to the start, as on Tejp. */
 let stopped = true;
+/** The song's waveform, if Tejp sent one. */
+let peaks: number[] | null = null;
+/** The song as last loaded, for its details. */
+let shown: SongInfo | null = null;
 
 function show(view: View): void {
   $("unlock").hidden = view !== "unlock";
@@ -73,10 +84,15 @@ async function load(): Promise<void> {
   all.hidden = !song.band;
   if (song.band) all.href = `/b/${song.band}`;
   audio.src = `${api("audio")}?v=${song.version}`;
+  peaks = song.peaks;
+  shown = song;
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: "Tejp" });
   }
   show("player");
+  // Drawn once the player shows, so it has its size.
+  drawWave();
+  details(song);
 }
 
 $("unlock").addEventListener("submit", async (e) => {
@@ -110,6 +126,79 @@ $("lock").addEventListener("click", async () => {
   await fetch(api("lock"), { method: "POST" }).catch(() => {});
   show("unlock");
 });
+
+/** About the mix: length, when it was mixed, which mix, the file. */
+function details(song: SongInfo): void {
+  const len = song.seconds ?? audio.duration;
+  $("d-length").textContent = isFinite(len) ? clock(len) : "–";
+  const mixed = $("d-mixed");
+  mixed.textContent = "–";
+  if (song.updated) {
+    const at = new Date(song.updated);
+    const day = at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    const time = at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    mixed.textContent = `${day} ${time} `;
+    const small = document.createElement("small");
+    small.textContent = ago(song.updated);
+    mixed.append(small);
+  }
+  $("d-version").textContent = song.version > 1 ? `mix ${song.version}` : "first mix";
+  const mb = song.size / 1e6;
+  const kbps = isFinite(len) && len > 0 ? Math.round((song.size * 8) / len / 1000 / 32) * 32 : null;
+  $("d-file").textContent = `MP3${kbps ? ` · ${kbps} kbps` : ""} · ${mb.toFixed(1)} MB`;
+}
+
+/** How long ago `ms` was, roughly: "today", "yesterday", "3 days ago"... */
+function ago(ms: number): string {
+  const day = (d: Date) => Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 86400000);
+  const days = day(new Date()) - day(new Date(ms));
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+  if (days < 730) return `${Math.round(days / 30)} months ago`;
+  return `${Math.round(days / 365)} years ago`;
+}
+
+/**
+ * The waveform in the timeline, drawn into both canvases (the played one is
+ * shown up to the playhead): bars mirrored about the middle, louder taller,
+ * in decibels below the song's loudest part, so its sections stand apart
+ * however loud the mix is. Without one, the lane stays a plain bar.
+ */
+const RANGE_DB = 30;
+function drawWave(): void {
+  const lane = $("lane");
+  const w = lane.clientWidth,
+    h = lane.clientHeight;
+  if (!w || !h) return;
+  const ratio = window.devicePixelRatio || 1;
+  for (const canvas of [$<HTMLCanvasElement>("wave"), $<HTMLCanvasElement>("waveDone")]) {
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+    canvas.style.width = `${w}px`;
+    const g = canvas.getContext("2d");
+    if (!g) continue;
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, w, h);
+    if (!peaks?.length) continue;
+    g.fillStyle = getComputedStyle(canvas).color;
+    // Lo-res on purpose: a bar every 3 px at most, each the loudest it covers.
+    const bars = Math.min(peaks.length, Math.floor(w / 3));
+    const top = Math.max(1, ...peaks);
+    const step = w / bars;
+    for (let i = 0; i < bars; i++) {
+      const from = Math.floor((i * peaks.length) / bars),
+        to = Math.max(from + 1, Math.floor(((i + 1) * peaks.length) / bars));
+      const level = Math.max(...peaks.slice(from, to)) / top;
+      const db = level > 0 ? 20 * Math.log10(level) : -99;
+      const tall = Math.max(0.04, Math.min(1, (db + RANGE_DB) / RANGE_DB)) * (h - 8);
+      g.fillRect(Math.round(i * step), Math.round((h - tall) / 2), Math.max(1, Math.round(step) - 1), Math.round(tall));
+    }
+  }
+}
+window.addEventListener("resize", drawWave);
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", drawWave);
 
 // Transport.
 const toggle = () => (audio.paused ? audio.play() : audio.pause());
@@ -195,12 +284,18 @@ function showPosition(sec: number): void {
 
 function state(): void {
   const playing = !audio.paused && !audio.ended;
-  $("play").textContent = playing ? "❚❚" : "▶";
-  $("play").classList.toggle("lit", playing);
+  const play = $("play");
+  play.querySelector(".sym")!.textContent = playing ? "❚❚" : "▶";
+  play.querySelector("small")!.textContent = playing ? "PAUSE" : "PLAY";
+  play.classList.toggle("lit", playing);
   $("state").textContent = playing ? "PLAYING" : stopped || audio.ended ? "STOPPED" : "PAUSED";
+  // What stop does next, as on Tejp: stop; stopped, back to the start.
+  $("stopsays").textContent = !playing && stopped && audio.currentTime > 0 ? "tap: to start" : "STOP";
 }
 ["play", "pause", "ended", "seeked"].forEach((e) => audio.addEventListener(e, state));
 audio.addEventListener("loadedmetadata", () => {
+  // A song shared before Tejp sent its length: the MP3 tells.
+  if (shown && shown.seconds === null) details(shown);
   $("length").textContent = clock(audio.duration);
   timeline.setAttribute("aria-valuemax", String(Math.round(audio.duration)));
 });

@@ -84,7 +84,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | space | play / stop |
 | r / * | record (from stop: record + play; while playing: punch in) |
 | p | play (punches out while recording) |
-| . | stop and go back to where play started; pressed again: the marker before (L, 1–4, R, zero), and so on back to zero. Space stops where you are. |
+| . | stop where you are; pressed when stopped: back to where play started, then the marker before (L, 1–4, R, zero), and so on back to zero |
 | b / f | rewind / fast forward (latching; you hear the tape go by, quietly) |
 | 0 | stop; when stopped, return to zero (locating winds there in at most a second; also Home) |
 | 1–8 | select track (and focus the mixer); in the mixer → past 8 selects master |

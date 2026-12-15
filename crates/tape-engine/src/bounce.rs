@@ -204,6 +204,8 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
         }
         _ => None,
     };
+    // A share also gets its waveform, for the listening page.
+    let mut wave = (spec.kind == ExportKind::Share).then(|| Waveform::new(spec.range.end - spec.range.start));
     let mut reader = TapeReader::new(&spec.audio_dir, &spec.session, spec.snap.tape);
     let mut mixer = Mixer::new();
     let mut tracks = vec![vec![0.0f32; CHUNK]; NUM_TRACKS];
@@ -227,6 +229,9 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
             }
             mp3.write(&l[..n], &r[..n])?;
         }
+        if let Some(wave) = &mut wave {
+            wave.add(&l[..n], &r[..n]);
+        }
         Ok(())
     });
     if let Err(e) = result {
@@ -240,6 +245,10 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
     if let Some(mp3) = mp3 {
         mp3.finish()?;
     }
+    if let Some(wave) = wave {
+        let seconds = (spec.range.end - spec.range.start) as f64 / spec.session.sample_rate as f64;
+        std::fs::write(wave_path(&mp3_path), wave.to_json(seconds)).map_err(|e| format!("saving the waveform: {e}"))?;
+    }
     match wav {
         Some(wav) => {
             wav.finalize().map_err(|e| e.to_string())?;
@@ -249,6 +258,50 @@ fn render_mix(spec: &ExportSpec, progress: &AtomicU32, cancel: &AtomicBool) -> R
             }
         }
         None => Ok(format!("mixdown/{}", name(&mp3_path))),
+    }
+}
+
+/// Bars in a shared song's waveform: enough for a phone's width.
+pub const WAVE_BARS: usize = 240;
+
+/// Where a share's waveform is kept: beside its MP3.
+pub fn wave_path(mp3: &Path) -> PathBuf {
+    mp3.with_extension("wave.json")
+}
+
+/// A lo-res waveform: how loud (RMS) each of `WAVE_BARS` equal parts of the
+/// song is, 0–255. Loudness rather than peaks, so a song's parts (a quiet
+/// verse, a loud chorus, a break) stand apart.
+struct Waveform {
+    total: u64,
+    at: u64,
+    /// Per bar: the sum of squares (of both sides) and the frames in it.
+    bars: Vec<(f64, u64)>,
+}
+
+impl Waveform {
+    fn new(total: u64) -> Self {
+        Waveform { total: total.max(1), at: 0, bars: vec![(0.0, 0); WAVE_BARS] }
+    }
+
+    fn add(&mut self, l: &[f32], r: &[f32]) {
+        for (a, b) in l.iter().zip(r) {
+            let bar = ((self.at * WAVE_BARS as u64) / self.total).min(WAVE_BARS as u64 - 1) as usize;
+            let (sum, n) = &mut self.bars[bar];
+            *sum += (*a as f64 * *a as f64 + *b as f64 * *b as f64) / 2.0;
+            *n += 1;
+            self.at += 1;
+        }
+    }
+
+    /// `{"seconds": …, "peaks": [0–255, …]}`
+    fn to_json(&self, seconds: f64) -> String {
+        let peaks: Vec<u8> = self
+            .bars
+            .iter()
+            .map(|&(sum, n)| ((sum / n.max(1) as f64).sqrt().clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        serde_json::json!({ "seconds": (seconds * 1000.0).round() / 1000.0, "peaks": peaks }).to_string()
     }
 }
 
@@ -355,6 +408,25 @@ impl Mp3Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waveform_bars_cover_the_song() {
+        let mut w = Waveform::new(480);
+        // A steady first half, silence, then clipping in the last bar.
+        w.add(&[0.25; 240], &[-0.25; 240]);
+        let mut loud = [0.0f32; 240];
+        loud[238] = -1.5;
+        loud[239] = 1.5;
+        w.add(&loud, &loud);
+        let json: serde_json::Value = serde_json::from_str(&w.to_json(0.01)).unwrap();
+        let peaks: Vec<u64> = json["peaks"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(peaks.len(), WAVE_BARS);
+        assert_eq!(peaks[0], 64);
+        assert_eq!(peaks[WAVE_BARS / 2 - 1], 64);
+        assert_eq!(peaks[WAVE_BARS / 2], 0);
+        assert_eq!(peaks[WAVE_BARS - 1], 255);
+        assert_eq!(json["seconds"], 0.01);
+    }
 
     #[test]
     fn track_files_sort_and_are_safe() {

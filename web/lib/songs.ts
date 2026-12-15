@@ -4,10 +4,12 @@
 // tests call it directly.
 //
 // Tape (holding the upload key):
-//   POST /api/upload            { title, size, id?, password? } -> { id, link, band, putUrl, password? }
+//   POST /api/upload            { title, size, id?, password?, seconds?, peaks? }
+//                               -> { id, link, band, putUrl, password? }
 //     (password: the one Tape's user chose; without it a new song gets one
 //     made here, which the answer carries. band: the band page's link, for
-//     every song with this password)
+//     every song with this password; seconds and peaks: the mix's length
+//     and lo-res waveform, 0–255 a bar, kept once the MP3 is ready)
 //     then PUTs the MP3 to putUrl, then
 //   POST /api/songs/:id/ready   -> { ok }
 // A listener:
@@ -15,14 +17,15 @@
 //                                  (the name is no secret; the mix is)
 //   POST /api/songs/:id/unlock  { password } -> sets the song's pass cookie
 //                                  (and its band's: the password is the same)
-//   GET  /api/songs/:id/info    -> { title, ready, updated, size, band } (needs the pass)
+//   GET  /api/songs/:id/info    -> { title, ready, updated, size, version, band, seconds, peaks }
+//                                  (needs the pass)
 //   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
 //   POST /api/songs/:id/lock    -> forgets the pass on this device (and band passes)
 // A band (every song shared with one password):
 //   GET  /b/:id                 -> the band page: its songs, after the password
 //   POST /api/bands/:id/unlock  { password } -> sets the band's pass cookie,
 //                                  which opens each of its songs too
-//   GET  /api/bands/:id/songs   -> { songs: [{ id, title, updated }] } (needs the pass)
+//   GET  /api/bands/:id/songs   -> { songs: [{ id, title, updated, seconds }] } (needs the pass)
 //   POST /api/bands/:id/lock    -> forgets the band's pass on this device
 
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
@@ -87,6 +90,29 @@ export interface Meta {
   expect?: number;
   /** The band it belongs to: the one its password names (see `bandIdFor`). */
   band?: string;
+  /** The mix's length and lo-res waveform (0–255 a bar), from Tejp. */
+  seconds?: number;
+  peaks?: number[];
+  /** The same for the upload under way: they take over once it is ready. */
+  expectWave?: { seconds?: number; peaks?: number[] };
+}
+
+/** The most bars a waveform may have. */
+const PEAKS_MAX = 1000;
+
+/** The length and waveform Tejp sent, if they make sense. */
+function wave(seconds: unknown, peaks: unknown): { seconds?: number; peaks?: number[] } {
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+  return {
+    seconds: ok(seconds) && seconds > 0 && seconds < 24 * 3600 ? seconds : undefined,
+    peaks:
+      Array.isArray(peaks) &&
+      peaks.length > 0 &&
+      peaks.length <= PEAKS_MAX &&
+      peaks.every((p) => Number.isInteger(p) && p >= 0 && p <= 255)
+        ? peaks
+        : undefined,
+  };
 }
 
 /**
@@ -216,7 +242,7 @@ function body(req: Req): Record<string, unknown> {
 export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "POST") return fail(405, "POST only");
   if (!isTejp(req, ctx.env)) return fail(401, "wrong upload key");
-  const { title, size, id: wanted, password: chosen } = body(req);
+  const { title, size, id: wanted, password: chosen, seconds, peaks } = body(req);
   const name =
     String(title ?? "")
       .trim()
@@ -249,6 +275,7 @@ export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   if (password !== undefined) await joinBand(ctx, id, meta, password);
   meta.title = name;
   meta.expect = size;
+  meta.expectWave = wave(seconds, peaks);
   await ctx.storage.putJson(metaKey(id), meta);
   // The link only takes an MP3 of exactly this size.
   const putUrl = await ctx.storage.signedUrl(audioKey(id), "PUT", PUT_SECONDS, {
@@ -312,6 +339,10 @@ export async function ready(req: Req, ctx: Ctx): Promise<Result> {
     return fail(413, "the MP3 isn't the size announced");
   }
   delete meta.expect;
+  // This mix's length and waveform, or none (from a Tejp that sends none).
+  const { seconds, peaks } = meta.expectWave ?? {};
+  delete meta.expectWave;
+  Object.assign(meta, { seconds, peaks });
   Object.assign(meta, { ready: true, size, updated: ctx.now(), version: (meta.version ?? 0) + 1 });
   await ctx.storage.putJson(metaKey(id), meta);
   return { status: 200, json: { ok: true } };
@@ -381,6 +412,8 @@ export async function info(req: Req, ctx: Ctx): Promise<Result> {
       version: meta.version ?? 0,
       // For the link to the band page: whoever has the pass knows its password.
       band: meta.band ?? null,
+      seconds: meta.seconds ?? null,
+      peaks: meta.peaks ?? null,
     },
   };
 }
@@ -436,7 +469,12 @@ export async function bandSongs(req: Req, ctx: Ctx): Promise<Result> {
   const songs = band.songs
     .map((id, i) => ({ id, meta: metas[i] }))
     .filter(({ meta }) => meta?.ready && meta.band === req.id && meta.hash === band.hash)
-    .map(({ id, meta }) => ({ id, title: meta?.title ?? "Untitled", updated: meta?.updated ?? meta?.created ?? 0 }))
+    .map(({ id, meta }) => ({
+      id,
+      title: meta?.title ?? "Untitled",
+      updated: meta?.updated ?? meta?.created ?? 0,
+      seconds: meta?.seconds ?? null,
+    }))
     .sort((a, b) => b.updated - a.updated);
   return { status: 200, json: { songs } };
 }

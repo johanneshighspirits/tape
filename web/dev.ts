@@ -54,6 +54,7 @@ const types: Record<string, string> = {
   ".js": "text/javascript",
   ".mp3": "audio/mpeg",
   ".svg": "image/svg+xml",
+  ".css": "text/css; charset=utf-8",
   ".png": "image/png",
   ".ico": "image/x-icon",
 };

@@ -4,8 +4,24 @@
     {
       "name": "remote-preview",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["scripts/remote-preview.py"],
+      "runtimeArgs": [
+        "scripts/remote-preview.py"
+      ],
       "port": 7490
+    },
+    {
+      "name": "share-site",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "TAPE_UPLOAD_KEY=dev-upload-key-0123456789abcdef",
+        "TAPE_COOKIE_SECRET=dev-cookie-secret-0123456789abcdef0123",
+        "npm",
+        "--prefix",
+        "web",
+        "run",
+        "dev"
+      ],
+      "port": 3000
     }
   ]
 }

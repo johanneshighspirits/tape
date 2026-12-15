@@ -6,6 +6,7 @@
 //! and call [`Engine::poll`] regularly for notices.
 
 mod bounce;
+pub use bounce::{WAVE_BARS, wave_path};
 pub mod ca;
 mod disk;
 pub mod folder_icon;
