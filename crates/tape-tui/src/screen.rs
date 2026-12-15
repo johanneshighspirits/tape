@@ -5,8 +5,13 @@
 //! the terminal app up to repaint its window, which costs far more than
 //! anything Tejp itself does. `Quiet` passes on only what changes the screen,
 //! so a still screen costs the terminal nothing.
+//!
+//! And what does change is sent as one frame, between "begin" and "end
+//! synchronized update" (DEC mode 2026): terminals that know it (Ghostty,
+//! iTerm2, kitty, WezTerm, Alacritty) paint the finished frame once, rather
+//! than as the bytes come in; the others ignore it.
 
-use std::io::{Stdout, stdout};
+use std::io::{Stdout, Write, stdout};
 
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
@@ -23,8 +28,24 @@ pub fn init() -> Screen {
     Terminal::new(Quiet::new(CrosstermBackend::new(stdout()))).expect("terminal")
 }
 
-/// A backend that drops writes that change nothing.
-pub struct Quiet<B: Backend> {
+/// A backend that can mark where a frame begins and ends.
+pub trait Frames: Backend {
+    fn begin_frame(&mut self) -> Result<(), Self::Error>;
+    fn end_frame(&mut self) -> Result<(), Self::Error>;
+}
+
+impl<W: Write> Frames for CrosstermBackend<W> {
+    fn begin_frame(&mut self) -> std::io::Result<()> {
+        ratatui::crossterm::queue!(self, ratatui::crossterm::terminal::BeginSynchronizedUpdate)
+    }
+    fn end_frame(&mut self) -> std::io::Result<()> {
+        ratatui::crossterm::queue!(self, ratatui::crossterm::terminal::EndSynchronizedUpdate)
+    }
+}
+
+/// A backend that drops writes that change nothing, and sends the rest as
+/// one synchronized frame.
+pub struct Quiet<B: Frames> {
     inner: B,
     /// Whether the cursor is shown, as far as we know (None: unknown).
     cursor_shown: Option<bool>,
@@ -32,7 +53,7 @@ pub struct Quiet<B: Backend> {
     dirty: bool,
 }
 
-impl<B: Backend> Quiet<B> {
+impl<B: Frames> Quiet<B> {
     pub fn new(inner: B) -> Self {
         Self { inner, cursor_shown: None, dirty: false }
     }
@@ -41,9 +62,17 @@ impl<B: Backend> Quiet<B> {
     pub fn inner(&self) -> &B {
         &self.inner
     }
+
+    /// About to write: the frame begins with the first write since a flush.
+    fn write(&mut self) -> Result<(), B::Error> {
+        if !std::mem::replace(&mut self.dirty, true) {
+            self.inner.begin_frame()?;
+        }
+        Ok(())
+    }
 }
 
-impl<B: Backend> Backend for Quiet<B> {
+impl<B: Frames> Backend for Quiet<B> {
     type Error = B::Error;
 
     fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
@@ -54,7 +83,7 @@ impl<B: Backend> Backend for Quiet<B> {
         if content.peek().is_none() {
             return Ok(());
         }
-        self.dirty = true;
+        self.write()?;
         self.inner.draw(content)
     }
 
@@ -63,7 +92,7 @@ impl<B: Backend> Backend for Quiet<B> {
             return Ok(());
         }
         self.cursor_shown = Some(false);
-        self.dirty = true;
+        self.write()?;
         self.inner.hide_cursor()
     }
 
@@ -72,7 +101,7 @@ impl<B: Backend> Backend for Quiet<B> {
             return Ok(());
         }
         self.cursor_shown = Some(true);
-        self.dirty = true;
+        self.write()?;
         self.inner.show_cursor()
     }
 
@@ -81,22 +110,22 @@ impl<B: Backend> Backend for Quiet<B> {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), Self::Error> {
-        self.dirty = true;
+        self.write()?;
         self.inner.set_cursor_position(position)
     }
 
     fn clear(&mut self) -> Result<(), Self::Error> {
-        self.dirty = true;
+        self.write()?;
         self.inner.clear()
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
-        self.dirty = true;
+        self.write()?;
         self.inner.clear_region(clear_type)
     }
 
     fn append_lines(&mut self, n: u16) -> Result<(), Self::Error> {
-        self.dirty = true;
+        self.write()?;
         self.inner.append_lines(n)
     }
 
@@ -112,6 +141,7 @@ impl<B: Backend> Backend for Quiet<B> {
         if !std::mem::take(&mut self.dirty) {
             return Ok(());
         }
+        self.inner.end_frame()?;
         self.inner.flush()
     }
 }
@@ -128,9 +158,22 @@ mod tests {
         draws: usize,
         cursor: usize,
         flushes: usize,
+        /// Frame marks, in order: true begins, false ends.
+        frames: Vec<bool>,
     }
 
     struct Counting(TestBackend, Count);
+
+    impl Frames for Counting {
+        fn begin_frame(&mut self) -> Result<(), Self::Error> {
+            self.1.frames.push(true);
+            Ok(())
+        }
+        fn end_frame(&mut self) -> Result<(), Self::Error> {
+            self.1.frames.push(false);
+            Ok(())
+        }
+    }
 
     impl Backend for Counting {
         type Error = <TestBackend as Backend>::Error;
@@ -186,6 +229,23 @@ mod tests {
         term.draw(frame("00:02")).unwrap();
         assert_eq!(count(&term), (2, 1, 2), "a change is drawn (the cursor stays hidden)");
         assert!(term.backend().inner().0.buffer().content().iter().any(|c| c.symbol() == "2"));
+        assert_eq!(term.backend().inner().1.frames, [true, false, true, false], "each written frame is one update");
+    }
+
+    #[test]
+    fn a_frame_is_one_synchronized_update() {
+        let mut out = Vec::new();
+        {
+            let mut quiet = Quiet::new(CrosstermBackend::new(&mut out));
+            quiet.hide_cursor().unwrap();
+            quiet.set_cursor_position((1, 1)).unwrap();
+            quiet.flush().unwrap();
+            quiet.flush().unwrap();
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("\x1b[?2026h"), "{text:?}");
+        assert!(text.ends_with("\x1b[?2026l"), "{text:?}");
+        assert_eq!(text.matches("2026").count(), 2, "one begin and one end: {text:?}");
     }
 
     type Screenish = Terminal<Quiet<Counting>>;
