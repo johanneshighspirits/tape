@@ -1,3 +1,18 @@
+## What's new in 0.11.0
+
+- **A new phone remote.** It looks like Tejp now: a terminal screen up top and tape-machine keys below that light up while latched.
+  - **Song map:** L, R, locate points and the playhead on a bar. Tap or drag on it to go there.
+  - **Drag to wind:** slide sideways on the tape strip. The further you drag, the faster it winds; let go and it stops.
+  - **Hold to set:** hold L, R or 1–4 to set it where the tape is.
+  - **Arm tracks** from the phone. Each track has a red lamp that blinks when armed.
+  - **Play turns into pause** while playing. **REC** punches in, and pressed again punches out and plays on. **Hold stop** to go to zero.
+  - The screen tries to stay on while the remote is open, and "Add to Home Screen" gets the Tejp icon.
+- **Stop goes back.** Stop (`.`, the phone, MIDI) now goes back to where play started; pressed again, to the marker before (L, 1–4, R), and on back to zero. Space stops where you are.
+- **Screen rate setting:** 60, 30, 20 or 12 frames a second while anything moves, for slower Macs. A still screen is never redrawn, which takes the load off the terminal while stopped.
+- **Audio buffer setting:** 16 to 1024 samples. Smaller means less delay but more work for the Mac. Change it while stopped.
+- **Keys named in hints are bold**, so they're easy to spot.
+- A stereo track is one column wider than a mono one, for its R meter.
+
 ## What's new in 0.10.0
 
 - **Tejp has an icon:** two tape reels over a `>_` prompt, green on black. In Finder, the songs folder and every song folder Tejp opens show it (songs you already have get it the first time you open them). A folder that already has a custom icon of yours keeps it. The share site uses it too, in the browser tab and on an iPhone home screen.
