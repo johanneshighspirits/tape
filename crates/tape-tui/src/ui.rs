@@ -976,7 +976,12 @@ fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
             // Playing and winding.
             &[("space", "play / stop"), ("b  f", "rewind / forward"), (".", "stop ▸ start ▸ L"), ("0", "stop ▸ zero")],
             // Recording.
-            &[("r  *", "record, punch in"), ("p", "play, punch out"), ("g", "level check"), ("u", "undo last take")],
+            &[
+                ("r  *", "record, punch in"),
+                ("p", "play, punch out"),
+                ("g", "level check"),
+                ("u  U", "undo / redo take"),
+            ],
             // The song.
             &[("e", "export L–R")],
         ],
@@ -1531,6 +1536,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("", ""),
         ("SONG", ""),
         ("u", "undo last take, every track recorded in it (files are kept)"),
+        ("U", "redo: put back the take undone last (until a new take is recorded)"),
         ("e e", "export L–R: the mix as WAV + MP3"),
         ("e w  e m", "export the mix as WAV only / MP3 only"),
         ("e t  e s", "export stems for a DAW / a share link (MP3)"),

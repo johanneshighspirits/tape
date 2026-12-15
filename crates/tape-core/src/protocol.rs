@@ -189,6 +189,8 @@ pub enum Command {
     // Project.
     /// Remove the last pass: the takes recorded in the last go, on every track.
     UndoLastTake,
+    /// Put back the pass undone last, where it was.
+    RedoTake,
     /// Listen to the armed tracks' inputs for a few seconds, then set or suggest
     /// their gain. Sent again while running, cancels.
     CheckLevels,

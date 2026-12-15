@@ -80,6 +80,11 @@ pub struct Session {
     /// R marker: where the song ends. None means where the last audio ends.
     #[serde(default)]
     pub song_end: Option<u64>,
+    /// Passes taken off by undo, oldest first, for redo to put back: each
+    /// take with its track. A new take clears it, as does a purge (which
+    /// removes their files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undone: Vec<Vec<(usize, Segment)>>,
 }
 
 /// A piece of a file to copy into a playback buffer.
@@ -118,6 +123,7 @@ impl Session {
             locates: [None; NUM_LOCATES],
             song_start: None,
             song_end: None,
+            undone: Vec::new(),
         }
     }
 
@@ -128,13 +134,22 @@ impl Session {
         while self.tracks.len() < NUM_TRACKS {
             self.tracks.push(template.tracks[self.tracks.len()].clone());
         }
-        let max_take = self.tracks.iter().flat_map(|t| &t.segments).map(|s| s.take).max().unwrap_or(0);
+        // Undone takes count too: a new take must never reuse their files.
+        let undone = self.undone.iter().flatten().map(|(_, s)| s);
+        let max_take = self.tracks.iter().flat_map(|t| &t.segments).chain(undone).map(|s| s.take).max().unwrap_or(0);
+        self.undone.retain_mut(|pass| {
+            pass.retain(|(t, _)| *t < NUM_TRACKS);
+            !pass.is_empty()
+        });
         self.next_take = self.next_take.max(max_take + 1);
     }
 
+    /// Put a new take on `track`. What was undone can no longer be redone:
+    /// it would land on top of this take.
     pub fn add_segment(&mut self, track: usize, segment: Segment) {
         self.next_take = self.next_take.max(segment.take + 1);
         self.tracks[track].segments.push(segment);
+        self.undone.clear();
     }
 
     pub fn references(&self, file: &str) -> bool {
@@ -142,7 +157,8 @@ impl Session {
     }
 
     /// Remove the most recent pass: every take recorded in the last go, on
-    /// however many tracks. Returns (track, segment) pairs, lowest track first.
+    /// however many tracks, kept for redo. Returns (track, segment) pairs,
+    /// lowest track first.
     pub fn undo_last_pass(&mut self) -> Vec<(usize, Segment)> {
         let Some(last) = self.tracks.iter().flat_map(|t| &t.segments).map(Segment::pass_id).max() else {
             return Vec::new();
@@ -153,7 +169,24 @@ impl Session {
             td.segments = kept;
             removed.extend(gone.into_iter().map(|s: Segment| (t, s)));
         }
+        if !removed.is_empty() {
+            self.undone.push(removed.clone());
+        }
         removed
+    }
+
+    /// Put back the pass undone last, each take where it was. Returns what
+    /// came back, lowest track first (empty: nothing to redo).
+    pub fn redo_last_pass(&mut self) -> Vec<(usize, Segment)> {
+        let Some(pass) = self.undone.pop() else { return Vec::new() };
+        for (t, seg) in &pass {
+            // Oldest first on a track: newer takes cover older ones.
+            let segments = &mut self.tracks[*t].segments;
+            let at = segments.iter().position(|s| s.take > seg.take).unwrap_or(segments.len());
+            segments.insert(at, seg.clone());
+            self.next_take = self.next_take.max(seg.take + 1);
+        }
+        pass
     }
 
     /// True when segment `index` of `track` is never heard: the segments recorded
@@ -368,6 +401,32 @@ mod tests {
         assert_eq!(undone, [(1, 2), (2, 3), (5, 4)]);
         assert_eq!(s.undo_last_pass().len(), 1);
         assert!(s.undo_last_pass().is_empty());
+    }
+
+    #[test]
+    fn redo_puts_undone_passes_back_where_they_were() {
+        let mut s = Session::new(48_000);
+        s.add_segment(0, seg(1, 0, 10));
+        for (track, take) in [(0, 2), (4, 3)] {
+            s.add_segment(track, Segment { pass: 2, ..seg(take, 5, 10) });
+        }
+        s.add_segment(4, seg(4, 100, 10));
+        let before = s.tracks.clone();
+        let takes = |v: Vec<(usize, Segment)>| v.into_iter().map(|(t, sg)| (t, sg.take)).collect::<Vec<_>>();
+        assert_eq!(takes(s.undo_last_pass()), [(4, 4)]);
+        assert_eq!(takes(s.undo_last_pass()), [(0, 2), (4, 3)]);
+        assert!(s.redo_last_pass().len() == 2 && s.redo_last_pass().len() == 1);
+        assert_eq!(s.tracks, before, "every take back in its place, in order");
+        assert!(s.redo_last_pass().is_empty(), "nothing left to redo");
+
+        // It survives saving; a new take ends it.
+        s.undo_last_pass();
+        let mut loaded: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        loaded.normalize();
+        assert_eq!(loaded.undone.len(), 1);
+        assert_eq!(loaded.next_take, 5, "the undone take's number isn't used again");
+        loaded.add_segment(1, seg(5, 0, 10));
+        assert!(loaded.redo_last_pass().is_empty());
     }
 
     #[test]

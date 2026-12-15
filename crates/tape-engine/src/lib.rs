@@ -361,6 +361,7 @@ impl Engine {
     pub fn send(&mut self, cmd: Command) {
         match cmd {
             Command::UndoLastTake => self.undo_last_take(),
+            Command::RedoTake => self.redo_take(),
             Command::CheckLevels => self.toggle_level_check(),
             Command::Export(kind) => self.start_export(kind),
             Command::SetSongStart(at) => self.set_song_start(at),
@@ -499,6 +500,32 @@ impl Engine {
                 let takes: Vec<u32> = undone.iter().map(|(_, s)| s.take).collect();
                 let tracks: Vec<usize> = undone.iter().map(|(t, _)| *t).collect();
                 format!("Undid {} on {} (files kept in audio/)", take_range(&takes), track_list(&tracks))
+            }
+        };
+        self.notices.push_back(Notice::Info(msg));
+    }
+
+    fn redo_take(&mut self) {
+        if self.snapshot().transport == TransportState::Recording {
+            self.notices.push_back(Notice::Warn("Stop recording before redoing".into()));
+            return;
+        }
+        let redone = self.project.session.redo_last_pass();
+        if redone.is_empty() {
+            self.notices.push_back(Notice::Info("Nothing to redo".into()));
+            return;
+        }
+        self.save();
+        self.publish_session();
+        for (track, _) in &redone {
+            let _ = self.commands.push(Command::Refresh(*track as u8));
+        }
+        let msg = match redone.as_slice() {
+            [(track, seg)] => format!("Redid take {} on track {}", seg.take, track + 1),
+            _ => {
+                let takes: Vec<u32> = redone.iter().map(|(_, s)| s.take).collect();
+                let tracks: Vec<usize> = redone.iter().map(|(t, _)| *t).collect();
+                format!("Redid {} on {}", take_range(&takes), track_list(&tracks))
             }
         };
         self.notices.push_back(Notice::Info(msg));

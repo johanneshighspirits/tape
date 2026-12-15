@@ -102,7 +102,8 @@ Every key works whatever section has focus, so you can set L while recording.
 | w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
 | l 1–4 / L 1–4 | go to / set locate point |
 | < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `l l` / `l r` go there |
-| u | undo the last take (every track recorded in it) |
+| u | undo the last take (every track recorded in it); as many times as you like, even after closing the song |
+| U | redo: put back the take undone last, where it was (until you record a new take or purge) |
 | e e / e w / e m / e t / e s | export L–R: mix as WAV + 320 kbps MP3 / WAV only / MP3 only / stems for a DAW (one WAV per track) / share link (MP3 to your server) |
 | q | back to the song list, or quit (everything is saved) |
 

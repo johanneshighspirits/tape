@@ -136,7 +136,9 @@ pub fn purge_method(song: &Path) -> PurgeMethod {
 pub fn purge(song: &SongInfo, method: PurgeMethod) -> io::Result<(usize, u64)> {
     let session_path = song.dir.join("session.json");
     let mut session = read_session(&session_path)?;
-    if !session.drop_hidden().is_empty() {
+    // Undone takes' files are among the unused, so redo can't bring them back.
+    let redo = !std::mem::take(&mut session.undone).is_empty();
+    if !session.drop_hidden().is_empty() || redo {
         let tmp = song.dir.join("session.json.tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(&session).map_err(io::Error::other)?)?;
         fs::rename(&tmp, &session_path)?;
@@ -251,6 +253,11 @@ mod tests {
             1,
             Segment { take: 5, file: "take-0005-t2.wav".into(), start: 0, offset: 0, length: 2000, pass: 0 },
         );
+        // Take 1 was undone: redo could bring it back until a purge.
+        s.undone.push(vec![(
+            0,
+            Segment { take: 1, file: "take-0001-t1.wav".into(), start: 0, offset: 0, length: 10, pass: 0 },
+        )]);
         fs::write(song.join("session.json"), serde_json::to_vec(&s).unwrap()).unwrap();
         fs::write(song.join("audio/take-0001-t1.wav"), vec![0; 300]).unwrap(); // undone
         fs::write(song.join("audio/take-0002-t1.wav"), vec![0; 500]).unwrap(); // on tape
@@ -276,6 +283,7 @@ mod tests {
         assert!(song.join("audio/take-0002-t1.wav").exists());
         let after = read_session(&song.join("session.json")).unwrap();
         assert!(!after.references("take-0004-t2.wav") && after.references("take-0005-t2.wav"));
+        assert!(after.undone.is_empty(), "redo no longer points at the purged file");
         assert!(song_info(&song).unwrap().unused.is_empty());
         let _ = fs::remove_dir_all(&root);
     }

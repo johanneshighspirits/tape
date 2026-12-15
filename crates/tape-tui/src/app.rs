@@ -886,6 +886,7 @@ impl App {
                 self.phone_panel = true;
             }
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
+            KeyCode::Char('U') => cmds.push(Command::RedoTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),
             // L and R: set at the current position, or clear when already there.
             KeyCode::Char('<') => {

@@ -177,6 +177,7 @@ impl Deck {
                 }
             }
             Command::UndoLastTake
+            | Command::RedoTake
             | Command::CheckLevels
             | Command::Export(_)
             | Command::SetSongStart(_)
