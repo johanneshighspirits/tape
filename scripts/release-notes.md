@@ -1,3 +1,10 @@
+## What's new in 0.9.0
+
+- **Stereo tracks.** `k` makes a track and its neighbour (1 + 2, 3 + 4, 5 + 6, 7 + 8) one stereo track: one strip, as wide as the others, with two meters and one fader, pan, mute, solo and arm, recording two inputs side by side. On tape it is still two mono tracks; `k` again splits it. Its pan moves the stereo picture.
+- **Stereo imports stay stereo.** A stereo file becomes a stereo track, and so do two files named "… L" and "… R". `e t` exports a stereo track as one stereo stem.
+- **Monitoring is on or off.** MON now sits under the input meters and is OFF by default, since most interfaces monitor directly without Tejp's delay. `o` turns it on to hear armed tracks' inputs through Tejp.
+- **Recording silences the track.** An armed track never plays what was on it while recording.
+
 ## What's new in 0.8.0
 
 - **Straight into a song.** Tejp opens the song you had open last time. With no songs yet it opens a new "Untitled" with track 1 armed and selected, so `r` records at once; when its first take stops, Tejp asks what the song is called. `q` still opens the song list.
