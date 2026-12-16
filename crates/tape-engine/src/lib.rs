@@ -157,7 +157,10 @@ impl Engine {
             .map_err(|e| format!("opening {}: {e}", opts.project_dir.display()))?;
         let rate = project.session.sample_rate;
 
-        for dev in [&input, &output] {
+        // Each device to the song's rate. Some won't change (Bluetooth
+        // headphones keep theirs): with two devices that's fine as long as one
+        // runs at the song's rate, as macOS converts the other.
+        let at_rate = |dev: &DeviceInfo| -> Result<(), String> {
             let rates = ca::available_rates(dev.id);
             if !rates.is_empty() && !rates.contains(&(rate as f64)) {
                 let list: Vec<String> = rates.iter().map(|r| format!("{}", *r as u32)).collect();
@@ -167,10 +170,32 @@ impl Engine {
                     list.join(", ")
                 ));
             }
-            ca::set_sample_rate(dev.id, rate as f64).map_err(|e| format!("\"{}\": {e}", dev.name))?;
-        }
-
+            ca::set_sample_rate(dev.id, rate as f64).map_err(|e| {
+                let now = ca::sample_rate(dev.id).map(|r| format!(" (it runs at {} Hz)", r as u32)).unwrap_or_default();
+                format!("\"{}\" won't switch to {rate} Hz, this song's rate{now}: {e}", dev.name)
+            })
+        };
+        let input_ok = at_rate(&input);
+        let output_ok = if output.id == input.id { input_ok.clone() } else { at_rate(&output) };
         let mut notices: VecDeque<Notice> = recovered.into_iter().map(Notice::Info).collect();
+        // One device for both, or neither at the song's rate: nothing to
+        // convert from.
+        let converted = |name: &str| {
+            Notice::Info(format!("\"{name}\" stays at its own rate; macOS converts it to the song's {rate} Hz"))
+        };
+        let master = match (&input_ok, &output_ok) {
+            (Ok(()), Ok(())) => ca::Master::Output,
+            (Err(e), _) if input.id == output.id => return Err(e.clone()),
+            (Err(e), Err(_)) => return Err(e.clone()),
+            (Ok(()), Err(_)) => {
+                notices.push_back(converted(&output.name));
+                ca::Master::Input
+            }
+            (Err(_), Ok(())) => {
+                notices.push_back(converted(&input.name));
+                ca::Master::Output
+            }
+        };
         if output.is_bluetooth() {
             notices.push_back(Notice::Warn(format!(
                 "\"{}\" is Bluetooth: expect a lot of latency. Use wired headphones for recording.",
@@ -182,8 +207,13 @@ impl Engine {
         let (device_id, aggregate, out_offset) = if input.id == output.id {
             (input.id, None, 0)
         } else {
-            let agg = ca::create_aggregate(&input, &output).map_err(|e| e.to_string())?;
+            let agg = ca::create_aggregate(&input, &output, master).map_err(|e| e.to_string())?;
             let _ = ca::set_sample_rate(agg, rate as f64);
+            if ca::sample_rate(agg).map_or(true, |r| (r - rate as f64).abs() > 0.5) {
+                ca::destroy_aggregate(agg);
+                let failed = input_ok.err().or(output_ok.err());
+                return Err(failed.unwrap_or_else(|| format!("the audio devices won't run at {rate} Hz together")));
+            }
             (agg, Some(agg), input.outputs)
         };
         let device = ca::device_info(device_id).map_err(|e| e.to_string())?;

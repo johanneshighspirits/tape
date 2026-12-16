@@ -238,6 +238,8 @@ fn run() -> Result<(), String> {
     let notice =
         (!what.is_empty()).then(|| format!("Tape is now Tejp: moved its {} to the new names", what.join(" and ")));
     let result = session(&mut terminal, &mut cfg, &mut remotes, cli.song.as_deref(), cli.rate, cli.dev_reload, notice);
+    // Let go of the screen (its last frame ended) before leaving it.
+    drop(terminal);
     ratatui::restore();
     match result {
         Ok(true) => {

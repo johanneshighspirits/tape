@@ -8,7 +8,7 @@ fn main() {
     }
     let (inp, out) = (default_input().unwrap(), default_output().unwrap());
     let (a, b) = (device_info(inp).unwrap(), device_info(out).unwrap());
-    let agg = create_aggregate(&a, &b).unwrap();
+    let agg = create_aggregate(&a, &b, Master::Output).unwrap();
     println!(
         "aggregate in {}  out {}",
         direction_latency(agg, kAudioObjectPropertyScopeInput),

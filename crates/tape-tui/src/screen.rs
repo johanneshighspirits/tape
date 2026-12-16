@@ -72,6 +72,15 @@ impl<B: Frames> Quiet<B> {
     }
 }
 
+/// A frame left open (ratatui shows the cursor again when it lets go of the
+/// terminal, with no flush after) is ended: a terminal waiting for the end of
+/// an update keeps showing Tejp's last screen after it quits.
+impl<B: Frames> Drop for Quiet<B> {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
 impl<B: Frames> Backend for Quiet<B> {
     type Error = B::Error;
 
@@ -246,6 +255,23 @@ mod tests {
         assert!(text.starts_with("\x1b[?2026h"), "{text:?}");
         assert!(text.ends_with("\x1b[?2026l"), "{text:?}");
         assert_eq!(text.matches("2026").count(), 2, "one begin and one end: {text:?}");
+    }
+
+    #[test]
+    fn quitting_ends_the_last_frame() {
+        // As at quit: ratatui's terminal, let go of, shows the cursor again
+        // with no flush after; then the backend goes.
+        let mut out = Vec::new();
+        {
+            let mut quiet = Quiet::new(CrosstermBackend::new(&mut out));
+            quiet.hide_cursor().unwrap();
+            quiet.flush().unwrap();
+            quiet.show_cursor().unwrap();
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("\x1b[?2026h").count(), text.matches("\x1b[?2026l").count(), "{text:?}");
+        assert!(text.ends_with("\x1b[?2026l"), "{text:?}");
+        assert!(text.contains("\x1b[?25h"), "the cursor is shown again: {text:?}");
     }
 
     type Screenish = Terminal<Quiet<Counting>>;

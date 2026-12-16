@@ -110,6 +110,21 @@ def command(c):
     print("cmd", c, "->", deck["state"], flush=True)
 
 
+def signal(t):
+    """Made-up sound on a track, 0-3, as Tejp sends it: an armed track hears
+    its input (a voice coming and going), the others play while the tape
+    rolls, each with its own rhythm; track 8 stays silent."""
+    import math, time
+    now = time.time()
+    if deck["armed"][t]:
+        level = 0.5 + 0.5 * math.sin(now * 1.3 + t)
+    elif deck["state"] in ("playing", "recording") and t < 7:
+        level = 0.55 + 0.45 * math.sin(now * (2 + t * 0.7) + t * 1.9)
+    else:
+        return 0
+    return 3 if level > 0.8 else 2 if level > 0.4 else 1 if level > 0.12 else 0
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, kind, body=b""):
         self.send_response(code)
@@ -128,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                      "points": deck["points"], "l": deck["l"], "r": deck["r"], "len": int(deck["len"]),
                      "stop": (stop_to() or (None, None))[1],
                      "tracks": [{"t": t + 1, "label": f"{t + 1} + {t + 2}" if t in deck["stereo"] else str(t + 1),
-                                 "name": deck["names"][t], "armed": deck["armed"][t]}
+                                 "name": deck["names"][t], "armed": deck["armed"][t], "sig": signal(t)}
                                 for t in range(8) if t - 1 not in deck["stereo"]],
                      "rec": deck["rec"]}
             self.send(200, "application/json", json.dumps(state).encode())

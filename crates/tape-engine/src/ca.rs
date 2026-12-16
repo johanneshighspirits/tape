@@ -414,15 +414,21 @@ pub fn direction_latency(id: AudioObjectID, scope: u32) -> u32 {
 /// drift correction on the input so both share the output's clock.
 ///
 /// Sub-device order is input first, then output, so the aggregate's input channels
-/// start with the input device's.
-pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<AudioObjectID, CaError> {
+/// start with the input device's. `master` keeps the time (the output, or
+/// the input when the output can't run at the song's rate); the other is
+/// drift-corrected, and converted by macOS if its rate differs.
+pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo, master: Master) -> Result<AudioObjectID, CaError> {
     let key = |s: &str| CFString::new(s).as_CFType();
-    let sub_in: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
-        (key("uid"), CFString::new(&input.uid).as_CFType()),
-        (key("drift"), CFNumber::from(1).as_CFType()),
-    ]);
-    let sub_out: CFDictionary<CFType, CFType> =
-        CFDictionary::from_CFType_pairs(&[(key("uid"), CFString::new(&output.uid).as_CFType())]);
+    let sub = |d: &DeviceInfo, drift: bool| -> CFDictionary<CFType, CFType> {
+        let mut pairs = vec![(key("uid"), CFString::new(&d.uid).as_CFType())];
+        if drift {
+            pairs.push((key("drift"), CFNumber::from(1).as_CFType()));
+        }
+        CFDictionary::from_CFType_pairs(&pairs)
+    };
+    let sub_in = sub(input, master == Master::Output);
+    let sub_out = sub(output, master == Master::Input);
+    let master_uid = if master == Master::Output { &output.uid } else { &input.uid };
     let subs = CFArray::from_CFTypes(&[sub_in, sub_out]);
     let uid = format!("tape.aggregate.{}", std::process::id());
     let desc: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
@@ -430,7 +436,7 @@ pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<Audio
         (key("name"), CFString::new("Tejp").as_CFType()),
         (key("private"), CFNumber::from(1).as_CFType()),
         (key("stacked"), CFNumber::from(0).as_CFType()),
-        (key("master"), CFString::new(&output.uid).as_CFType()),
+        (key("master"), CFString::new(master_uid).as_CFType()),
         (key("subdevices"), subs.as_CFType()),
     ]);
     let mut id: AudioObjectID = 0;
@@ -448,6 +454,13 @@ pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo) -> Result<Audio
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(id)
+}
+
+/// Which side of an aggregate device keeps the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Master {
+    Input,
+    Output,
 }
 
 /// A device's input gain that macOS lets us change, in dB.

@@ -650,23 +650,40 @@ fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
 }
 
 fn draw_info(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, info: &EngineInfo) {
-    let devices = if info.input_name == info.output_name {
-        truncate(&info.input_name, 28)
-    } else {
-        format!("{} → {}", truncate(&info.input_name, 22), truncate(&info.output_name, 22))
+    let text = info_text(app, snap, info, area.width as usize);
+    f.render_widget(Paragraph::new(Line::from(Span::styled(text, dim()))), area);
+}
+
+/// The line under the title: rate, devices, buffer, latency, tape setting and
+/// the phone. Made to fit `width`: long device names are shortened first,
+/// then the least needed parts go, so the tape setting and PHONE always show.
+fn info_text(app: &App, snap: &Snapshot, info: &EngineInfo, width: usize) -> String {
+    let tail = format!(
+        "rt {:.1} ms · TAPE {}{}",
+        info.latency_ms(),
+        snap.tape.label(),
+        if app.phone.on { " · PHONE" } else { "" }
+    );
+    let rate = format!("{:.1} kHz", info.sample_rate as f32 / 1000.0);
+    let devices = |max: usize| {
+        if info.input_name == info.output_name {
+            truncate(&info.input_name, max + 6)
+        } else {
+            format!("{} → {}", truncate(&info.input_name, max), truncate(&info.output_name, max))
+        }
     };
-    let line = Line::from(Span::styled(
-        format!(
-            " {:.1} kHz · 24-bit · {devices} · buf {} · rt {:.1} ms · TAPE {}{}",
-            info.sample_rate as f32 / 1000.0,
-            info.buffer_frames,
-            info.latency_ms(),
-            snap.tape.label(),
-            if app.phone.on { " · PHONE" } else { "" }
-        ),
-        dim(),
-    ));
-    f.render_widget(Paragraph::new(line), area);
+    let buf = format!("buf {}", info.buffer_frames);
+    let mut tries = Vec::new();
+    for max in [22, 16, 11] {
+        tries.push(vec![rate.clone(), "24-bit".into(), devices(max), buf.clone(), tail.clone()]);
+    }
+    tries.push(vec![rate.clone(), devices(11), buf.clone(), tail.clone()]);
+    tries.push(vec![rate.clone(), devices(8), tail.clone()]);
+    tries.push(vec![rate.clone(), tail.clone()]);
+    tries.push(vec![tail]);
+    let fits = |t: &String| t.chars().count() <= width;
+    let texts: Vec<String> = tries.into_iter().map(|parts| format!(" {}", parts.join(" · "))).collect();
+    texts.iter().find(|t| fits(t)).cloned().unwrap_or_else(|| truncate(texts.last().unwrap(), width.max(2)))
 }
 
 /// The box around a section: blue while it has focus.
@@ -2569,6 +2586,23 @@ mod tests {
         let buf = term.backend().buffer().clone();
         let header: String = (0..100).map(|x| buf[(x, 1)].symbol().to_string()).collect();
         assert!(header.contains("TAPE light"), "{header}");
+
+        // Long device names on a narrow window: shortened, the end still there.
+        let long = EngineInfo {
+            input_name: "MacBook Pro Microphone".into(),
+            output_name: "Bose QC Headphones".into(),
+            ..info.clone()
+        };
+        let mut app = App::new();
+        app.phone.on = true;
+        let full = info_text(&app, &snap, &long, 200);
+        assert!(full.contains("24-bit · MacBook Pro Microphone → Bose QC Headphones · buf"), "{full}");
+        for width in [100, 80, 70, 60, 50, 40] {
+            let text = info_text(&app, &snap, &long, width);
+            assert!(text.chars().count() <= width, "{width}: {text}");
+            assert!(text.ends_with("TAPE light · PHONE"), "{width}: {text}");
+        }
+        assert!(info_text(&app, &snap, &long, 80).contains("→"), "devices stay when there's room");
     }
 
     #[test]

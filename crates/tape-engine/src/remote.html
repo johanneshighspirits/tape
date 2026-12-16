@@ -90,17 +90,27 @@
   .mark.passed { color: var(--accent); font-weight: 700; }
   .legend { text-align: center; font-size: 11px; color: var(--dim); letter-spacing: .05em; margin-top: -4px; }
 
-  /* Arm buttons, one per track (a stereo pair is one), each with a red lamp
-     like Tejp's: off when safe, blinking when armed, steady while recording. */
+  /* Arm buttons, one per track (a stereo pair is one), each with a lamp:
+     red like Tejp's arm light (off when safe, blinking when armed, steady
+     while recording), green when the track has sound, brighter the louder
+     (data-sig 1–3). Armed with sound, it blinks red and green; recording,
+     the sound is a green ring around the red. */
   #arms { display: flex; gap: 6px; }
   #arms button { flex: 1; min-width: 0; height: 62px; font-size: 16px; padding-top: 16px; }
   #arms button.stereo { flex: 2; }
   #arms small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 3px; }
   .lamp { position: absolute; top: 7px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%;
           background: color-mix(in srgb, var(--rec) 22%, var(--bg)); }
+  .lamp[data-sig="1"] { --sig: color-mix(in srgb, var(--accent) 45%, var(--bg)); }
+  .lamp[data-sig="2"] { --sig: color-mix(in srgb, var(--accent) 75%, var(--bg)); }
+  .lamp[data-sig="3"] { --sig: var(--accent); }
+  .lamp[data-sig] { background: var(--sig); box-shadow: 0 0 6px var(--sig); }
   .armed .lamp { background: var(--rec); box-shadow: 0 0 8px var(--rec); animation: blink .8s steps(1) infinite; }
+  .armed .lamp[data-sig] { animation-name: blink-sig; }
   body.rec .armed .lamp { animation: none; }
+  body.rec .armed .lamp[data-sig] { box-shadow: 0 0 0 2px var(--sig), 0 0 8px var(--rec); }
   @keyframes blink { 50% { background: color-mix(in srgb, var(--rec) 22%, var(--bg)); box-shadow: none; } }
+  @keyframes blink-sig { 50% { background: var(--sig); box-shadow: 0 0 6px var(--sig); } }
 
   /* The reels: a strip of tape under the thumb. Drag it sideways to wind; its
      ticks move with the tape. */
@@ -488,13 +498,26 @@
   let armsShown = "";
   function drawArms() {
     const tracks = last.tracks || [];
-    const key = JSON.stringify(tracks);
+    lightLamps(tracks);
+    // Levels change all the time: the buttons only when the rest does.
+    const key = JSON.stringify(tracks.map(({ sig, ...rest }) => rest));
     if (key === armsShown) return;
     armsShown = key;
     const esc = (t) => t.replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
     $("arms").innerHTML = tracks.map((t) =>
       `<button data-arm="${t.t}" class="${t.armed ? "armed" : ""} ${t.label.includes("+") ? "stereo" : ""}">`
       + `<span class="lamp"></span>${t.label}<small>${t.name ? esc(t.name) : "ARM"}</small></button>`).join("");
+    lightLamps(tracks);
+  }
+
+  // Each lamp's sound level (0: none), only where it changed.
+  function lightLamps(tracks) {
+    const lamps = $("arms").querySelectorAll(".lamp");
+    tracks.forEach((t, i) => {
+      const lamp = lamps[i], sig = t.sig ? String(t.sig) : null;
+      if (!lamp || lamp.getAttribute("data-sig") === sig) return;
+      if (sig) lamp.setAttribute("data-sig", sig); else lamp.removeAttribute("data-sig");
+    });
   }
   $("arms").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-arm]");

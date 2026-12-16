@@ -151,6 +151,21 @@ impl Remotes {
     }
 }
 
+/// How much sound a strip has, for its lamp on the phone: 0 none, 1 faint
+/// (from -50 dB), 2 there (from -30 dB), 3 strong (from -12 dB). What is
+/// coming in on an armed track, else what it plays; a stereo pair's louder
+/// side. The meters' fall-back keeps it from flickering.
+fn signal(app: &App, snap: &Snapshot, t: usize, stereo: bool) -> u8 {
+    let level = |t: usize| if snap.tracks[t].armed { app.input_levels[t] } else { app.track_levels[t] };
+    let peak = if stereo { level(t).max(level(t + 1)) } else { level(t) };
+    match peak {
+        p if p >= 0.25 => 3,
+        p if p >= 0.0316 => 2,
+        p if p >= 0.00316 => 1,
+        _ => 0,
+    }
+}
+
 /// What the phone page shows (see `remote.html`).
 fn status_json(app: &App, snap: &Snapshot, info: &EngineInfo) -> String {
     let state = match snap.transport {
@@ -177,6 +192,7 @@ fn status_json(app: &App, snap: &Snapshot, info: &EngineInfo) -> String {
             "label": if stereo { format!("{} + {}", t + 1, t + 2) } else { (t + 1).to_string() },
             "name": app.names[t],
             "armed": snap.tracks[t].armed,
+            "sig": signal(app, snap, t, stereo),
         })).collect::<Vec<_>>(),
         // What the stop button does next: "back", "to L", … (null: just stops).
         "stop": crate::app::StopReturn::next(snap, &app.song).map(|s| s.says()),
@@ -184,4 +200,25 @@ fn status_json(app: &App, snap: &Snapshot, info: &EngineInfo) -> String {
         "rec": app.prefs.remote_record,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tape_core::{Command, Deck, NUM_TRACKS};
+
+    #[test]
+    fn lamps_show_what_a_track_hears_or_plays() {
+        let mut deck = Deck::new(48_000);
+        deck.handle(&Command::SetArm { track: 2, armed: true });
+        deck.handle(&Command::SetLink { track: 4, on: true });
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        app.track_levels = [0.5, 0.01, 0.9, 0.0, 0.0, 0.05, 0.002, 0.0];
+        app.input_levels[2] = 0.004;
+        let sig: Vec<u8> = snap.strips().into_iter().map(|(t, stereo)| signal(&app, &snap, t, stereo)).collect();
+        // 1 loud, 2 faint, 3 armed: its input (faint), not what it plays,
+        // 4 silent, 5 + 6 the louder side, 7 under -50 dB, 8 silent.
+        assert_eq!(sig, [3, 1, 1, 0, 2, 0, 0]);
+    }
 }
