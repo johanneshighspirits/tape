@@ -1,3 +1,7 @@
+## What's new in 0.16.1
+
+- **Clearer lamps on the phone remote.** An armed track's lamp blinks between two reds, never green, and is steady red while recording. A track that isn't armed has a dark lamp that lights green when it has sound.
+
 ## What's new in 0.16.0
 
 - **`tejp upgrade`** gets the newest Tejp: it downloads the latest release, checks it, and puts it in place of the old one, then shows what's new. If Tejp was installed with sudo (as the install command does), run `sudo tejp upgrade`. This first time, install 0.16.0 the usual way; from then on `tejp upgrade` does it.
