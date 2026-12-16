@@ -90,27 +90,25 @@
   .mark.passed { color: var(--accent); font-weight: 700; }
   .legend { text-align: center; font-size: 11px; color: var(--dim); letter-spacing: .05em; margin-top: -4px; }
 
-  /* Arm buttons, one per track (a stereo pair is one), each with a lamp:
-     red like Tejp's arm light (off when safe, blinking when armed, steady
-     while recording), green when the track has sound, brighter the louder
-     (data-sig 1–3). Armed with sound, it blinks red and green; recording,
-     the sound is a green ring around the red. */
+  /* Arm buttons, one per track (a stereo pair is one), each with a lamp.
+     Not armed: dark, green when the track has sound, brighter the louder
+     (data-sig 1–3). Armed: red like Tejp's arm light, blinking between two
+     reds, steady while recording; the sound doesn't show on it. */
   #arms { display: flex; gap: 6px; }
   #arms button { flex: 1; min-width: 0; height: 62px; font-size: 16px; padding-top: 16px; }
   #arms button.stereo { flex: 2; }
   #arms small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 3px; }
   .lamp { position: absolute; top: 7px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%;
-          background: color-mix(in srgb, var(--rec) 22%, var(--bg)); }
+          background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
   .lamp[data-sig="1"] { --sig: color-mix(in srgb, var(--accent) 45%, var(--bg)); }
   .lamp[data-sig="2"] { --sig: color-mix(in srgb, var(--accent) 75%, var(--bg)); }
   .lamp[data-sig="3"] { --sig: var(--accent); }
   .lamp[data-sig] { background: var(--sig); box-shadow: 0 0 6px var(--sig); }
-  .armed .lamp { background: var(--rec); box-shadow: 0 0 8px var(--rec); animation: blink .8s steps(1) infinite; }
-  .armed .lamp[data-sig] { animation-name: blink-sig; }
+  .armed .lamp, .armed .lamp[data-sig] { background: var(--rec); box-shadow: 0 0 8px var(--rec);
+                                         animation: blink .8s steps(1) infinite; }
   body.rec .armed .lamp { animation: none; }
-  body.rec .armed .lamp[data-sig] { box-shadow: 0 0 0 2px var(--sig), 0 0 8px var(--rec); }
-  @keyframes blink { 50% { background: color-mix(in srgb, var(--rec) 22%, var(--bg)); box-shadow: none; } }
-  @keyframes blink-sig { 50% { background: var(--sig); box-shadow: 0 0 6px var(--sig); } }
+  @keyframes blink { 50% { background: color-mix(in srgb, var(--rec) 45%, var(--bg));
+                           box-shadow: 0 0 3px color-mix(in srgb, var(--rec) 45%, transparent); } }
 
   /* The reels: a strip of tape under the thumb. Drag it sideways to wind; its
      ticks move with the tape. */
