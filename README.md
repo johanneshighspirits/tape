@@ -19,6 +19,11 @@ Then run `tejp`. Or download `tejp-macos.tar.gz` from
 [Releases](https://github.com/johanneshighspirits/tape/releases) and follow the
 `INSTALL.txt` inside.
 
+To get a newer Tejp later, run `tejp upgrade` (`sudo tejp upgrade` if it was
+installed with sudo, as above). It downloads the latest release, checks it,
+and puts it in place of the old one. Once a day Tejp checks for a new release
+in the background and mentions it in the song list.
+
 ## Try the dev build
 
 ```bash

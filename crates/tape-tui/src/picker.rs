@@ -555,6 +555,14 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
     // for messages while browsing.
     let status_line = match (&p.mode, &p.status) {
         (Mode::Browse, Some((text, color))) => Line::styled(format!(" {text}"), Style::new().fg(*color)),
+        // Nothing else to say: a newer Tejp, if the daily check found one.
+        (Mode::Browse, None) => match crate::upgrade::available() {
+            Some(v) => keyed_line(
+                &format!(" Tejp {v} is out (this is {}): quit and run `tejp upgrade`", crate::upgrade::CURRENT),
+                Style::new().fg(GREEN),
+            ),
+            None => Line::raw(""),
+        },
         _ => Line::raw(""),
     };
     let status_rows = (status_line.width() as u16).div_ceil(area.width.max(1)).max(1);

@@ -12,6 +12,7 @@ mod remotes;
 mod screen;
 mod share;
 mod ui;
+mod upgrade;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,7 +28,12 @@ use crate::picker::Outcome;
 use crate::remotes::Remotes;
 
 #[derive(Parser)]
-#[command(name = "tejp", version, about = "An 8-track tape recorder for the terminal")]
+#[command(
+    name = "tejp",
+    version,
+    about = "An 8-track tape recorder for the terminal",
+    after_help = "Upgrade to the latest release: tejp upgrade"
+)]
 struct Cli {
     /// Song to open, or create if it does not exist: a name in the songs folder,
     /// or a path (anything with a /). Leave out to choose from a list.
@@ -193,6 +199,10 @@ fn read_secret() -> Result<String, String> {
 }
 
 fn run() -> Result<(), String> {
+    // `tejp upgrade` (a song called "upgrade" opens from the list, or as ./upgrade).
+    if std::env::args_os().nth(1).is_some_and(|a| a == "upgrade") && std::env::args_os().len() == 2 {
+        return upgrade::run();
+    }
     let cli = Cli::parse();
     if cli.list_devices {
         return list_devices();
@@ -233,6 +243,8 @@ fn run() -> Result<(), String> {
     // the phone remote only when turned on in its panel.
     let mut remotes = Remotes::start(cfg.prefs.midi_remote);
 
+    // Is there a newer Tejp? Asked once a day, in the background.
+    upgrade::check_daily();
     let mut terminal = screen::init();
     let what: Vec<&str> = moved.iter().filter_map(|m| m.split(':').next()).collect();
     let notice =

@@ -35,3 +35,11 @@ songs in ~/Music/Tape, to the new names. Remove the old command with
 `sudo rm /usr/local/bin/tape`.
 Songs are folders: to bring songs from another Mac, copy their folders
 into that one.
+
+Later, to get the newest Tejp (the Mac needs to be online):
+
+       sudo tejp upgrade
+
+It downloads the latest release, checks it, and puts it in place of the
+old one. Tejp also checks once a day and says so in the song list when a
+newer one is out.

@@ -50,7 +50,12 @@ const OLD_APP_DIR: &str = "Library/Application Support/Tape";
 const OLD_SONGS_DIR: &str = "Music/Tape";
 
 fn path() -> Option<PathBuf> {
-    Some(home()?.join(APP_DIR).join("config.json"))
+    Some(app_dir()?.join("config.json"))
+}
+
+/// Tejp's own folder for settings and such.
+pub fn app_dir() -> Option<PathBuf> {
+    Some(home()?.join(APP_DIR))
 }
 
 /// Tape became Tejp: moves the settings folder, then the songs folder if it

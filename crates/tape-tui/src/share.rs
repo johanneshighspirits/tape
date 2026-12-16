@@ -136,7 +136,7 @@ struct Started {
     put_url: String,
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     // rustls with ring: `install_default` only fails when one is set already.
     // (ring lacks post-quantum key exchange, hence rustls's deprecation note;
     // it keeps the build small and simple, which matters more for uploading
