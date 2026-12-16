@@ -1,3 +1,10 @@
+## What's new in 0.15.0
+
+- **Signal lights on the phone remote.** Each track's lamp glows green when it has sound, brighter the louder. An armed track shows what's coming in, so you can check a mic from the phone. Armed with sound, the lamp blinks red and green; while recording, the sound is a green ring around the red.
+- **Bluetooth headphones work.** Headphones that won't change their sample rate no longer stop a song from opening. The other device keeps time and macOS converts the headphones. (Use the Mac's microphone or your interface as the input, not the headphones' own.)
+- **The info line fits.** The line under the song name shortens device names and drops details as needed, so the tape setting and PHONE always show.
+- **Quitting leaves iTerm2 clean.** Since 0.12.1, iTerm2 and other modern terminals could keep showing Tejp's last screen after quitting. Fixed.
+
 ## What's new in 0.14.0
 
 - **Redo.** `U` puts back the take you undid last, exactly where it was, every track of it. Press it again to keep going. Like undo, it works after closing and reopening the song. Recording a new take or purging unused takes ends what can be redone.
