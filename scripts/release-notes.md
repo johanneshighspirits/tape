@@ -1,3 +1,8 @@
+## What's new in 0.16.0
+
+- **`tejp upgrade`** gets the newest Tejp: it downloads the latest release, checks it, and puts it in place of the old one, then shows what's new. If Tejp was installed with sudo (as the install command does), run `sudo tejp upgrade`. This first time, install 0.16.0 the usual way; from then on `tejp upgrade` does it.
+- **New release note.** Once a day Tejp checks for a new release in the background and mentions it in the song list.
+
 ## What's new in 0.15.0
 
 - **Signal lights on the phone remote.** Each track's lamp glows green when it has sound, brighter the louder. An armed track shows what's coming in, so you can check a mic from the phone. Armed with sound, the lamp blinks red and green; while recording, the sound is a green ring around the red.
