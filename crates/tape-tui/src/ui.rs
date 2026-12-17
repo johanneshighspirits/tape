@@ -749,14 +749,20 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     } else {
         inner
     };
-    let text = format_counter(snap.position, snap.sample_rate);
+    let mut text = format_counter(snap.position, snap.sample_rate);
+    if app.perf {
+        // Performance mode: whole seconds, the milliseconds held at 000 so
+        // the counter keeps its size.
+        text.replace_range(6.., "000");
+    }
     if inner.height < font::HEIGHT as u16 {
         // Compact: one line, letter-spaced.
         let spaced: String = text.chars().map(|c| format!("{c} ")).collect();
+        let split = spaced.len().min(12);
         let line = Line::from(vec![
-            Span::styled(spaced[..12].to_string(), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(spaced[..split].to_string(), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
             Span::styled(
-                spaced[12..].to_string(),
+                spaced[split..].to_string(),
                 Style::new().fg(accent()).add_modifier(Modifier::DIM).add_modifier(Modifier::BOLD),
             ),
         ])
@@ -868,6 +874,12 @@ fn meter_char(level: f32, row: usize, rows: usize) -> Span<'static> {
         8.. => Span::styled("█", Style::new().fg(color)),
         n => Span::styled(EIGHTHS[n as usize - 1], Style::new().fg(color)),
     }
+}
+
+/// One character of a meter in performance mode: only a clip light at the
+/// top, red for two seconds after the level reached full scale.
+fn clip_char(clipping: bool, row: usize) -> Span<'static> {
+    if row == 0 && clipping { Span::styled("█", Style::new().fg(RED)) } else { Span::styled("╎", dim()) }
 }
 
 /// The three-character fader slot: track with a 0 dB tick, or the knob.
@@ -1134,16 +1146,24 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
             // Fader line under the track number, meter at the strip's right edge.
             // A stereo strip's R meter is its extra column.
             row.push(fader_slot(t.volume_db, r, fader_rows, COL_W - 1, selected, active));
-            row.push(meter_char(app.track_levels[first], r, fader_rows));
-            if stereo {
-                row.push(meter_char(app.track_levels[first + 1], r, fader_rows));
+            for t in first..first + if stereo { 2 } else { 1 } {
+                row.push(if app.perf {
+                    clip_char(app.track_clipping(t), r)
+                } else {
+                    meter_char(app.track_levels[t], r, fader_rows)
+                });
             }
         }
         // Padding on both sides keeps fader and meters centered under MASTER.
         row.push(Span::styled(" ", Style::new()));
         row.push(fader_slot(snap.master_db, r, fader_rows, MASTER_W - 4, focused && app.selected == MASTER, true));
-        row.push(meter_char(app.master_levels[0], r, fader_rows));
-        row.push(meter_char(app.master_levels[1], r, fader_rows));
+        for side in 0..2 {
+            row.push(if app.perf {
+                clip_char(app.master_clipping(), r)
+            } else {
+                meter_char(app.master_levels[side], r, fader_rows)
+            });
+        }
         row.push(Span::styled(" ", Style::new()));
         lines.push(Line::from(row));
     }
@@ -1252,13 +1272,16 @@ fn passed_marker(snap: &Snapshot, l: u64, r: u64) -> Option<Marker> {
 }
 
 /// A horizontal input meter, `width` segments from -60 to 0 dBFS.
-fn input_bar(level: f32, width: usize) -> Vec<Span<'static>> {
+/// An input meter bar; `steady` (performance mode) is all green.
+fn input_bar(level: f32, width: usize, steady: bool) -> Vec<Span<'static>> {
     let db = gain_to_db(level).max(-60.0);
     let filled = (((db + 60.0) / 60.0) * width as f32).round() as usize;
     let mut spans = vec![Span::styled("▕", dim())];
     for i in 0..width {
         let seg_db = -60.0 + 60.0 * (i as f32 + 0.5) / width as f32;
-        let color = if seg_db > -3.0 {
+        let color = if steady {
+            GREEN
+        } else if seg_db > -3.0 {
             RED
         } else if seg_db > -12.0 {
             YELLOW
@@ -1305,10 +1328,11 @@ fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
         .iter()
         .enumerate()
         .map(|(i, &t)| {
-            let level = app.input_levels[t];
+            // Performance mode: the average over about a second.
+            let level = if app.perf { app.input_avg[t] } else { app.input_levels[t] };
             let mut spans = vec![if i == 0 { label("IN") } else { label("") }];
             spans.push(Span::styled(format!("in {} → {}  ", snap.tracks[t].input + 1, t + 1), dim()));
-            spans.extend(input_bar(level, 30));
+            spans.extend(input_bar(level, 30, app.perf));
             let db = gain_to_db(level).max(-60.0);
             let text = if level <= 0.0 { "  -inf dB".to_string() } else { format!(" {db:>5.1} dB") };
             spans.push(Span::styled(text, Style::new()));
@@ -1754,6 +1778,69 @@ mod tests {
         press(&mut app, 'e');
         assert!(press(&mut app, 'x').is_empty(), "any other key cancels");
         assert!(app.prefix.is_none());
+    }
+
+    #[test]
+    fn performance_mode_shows_seconds_clip_lights_and_steady_inputs() {
+        let mut deck = Deck::new(48_000);
+        deck.tracks[2].armed = true;
+        deck.position = 48_000 * 12 + 24_000;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 8,
+            latency_frames: 0,
+        };
+        let mut app = App::new();
+        app.track_levels = [0.9; NUM_TRACKS];
+        app.master_levels = [0.9, 0.9];
+        app.input_levels[2] = 1.0;
+        app.input_avg[2] = 0.1;
+        app.track_clip_until[0] = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+        let screen = |app: &App, height: u16| {
+            let mut term = Terminal::new(TestBackend::new(80, height)).unwrap();
+            term.draw(|f| draw(f, app, &snap, &info, None)).unwrap();
+            term.backend().buffer().clone()
+        };
+        let text = |buf: &ratatui::buffer::Buffer| -> Vec<String> {
+            (0..buf.area.height).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect()
+        };
+        // Meter cells above the pan row: green or yellow blocks, and red ones.
+        let meter_cells = |buf: &ratatui::buffer::Buffer| {
+            let lines = text(buf);
+            let pan = lines.iter().position(|l| l.contains("PAN")).unwrap() as u16;
+            let (mut lit, mut red) = (0, 0);
+            for y in 0..pan {
+                for x in 0..80 {
+                    let c = &buf[(x, y)];
+                    if c.symbol() == "█" && c.fg == RED {
+                        red += 1;
+                    } else if "█▁▂▃▄▅▆▇".contains(c.symbol()) && (c.fg == GREEN || c.fg == YELLOW) {
+                        lit += 1;
+                    }
+                }
+            }
+            (lit, red)
+        };
+        assert!(meter_cells(&screen(&app, 40)).0 > 20, "normal meters move");
+        assert!(text(&screen(&app, 24)).iter().any(|l| l.contains("0 0 : 1 2 : 5 0 0")));
+
+        app.perf = true;
+        let buf = screen(&app, 40);
+        assert_eq!(meter_cells(&buf), (0, 1), "only track 1's clip light");
+        let lines = text(&buf);
+        let input = lines.iter().find(|l| l.contains("in 3 → 3")).expect("input line");
+        assert!(input.contains("-20.0 dB"), "the average: {input}");
+        let y = lines.iter().position(|l| l.contains("in 3 → 3")).unwrap() as u16;
+        let bar: Vec<_> = (0..80).map(|x| &buf[(x, y)]).filter(|c| c.symbol() == "█").collect();
+        assert!(!bar.is_empty() && bar.iter().all(|c| c.fg == GREEN), "steady green");
+        let short = text(&screen(&app, 24));
+        assert!(short.iter().any(|l| l.contains("0 0 : 1 2 : 0 0 0")), "whole seconds, milliseconds held");
     }
 
     #[test]

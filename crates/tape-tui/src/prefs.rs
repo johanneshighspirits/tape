@@ -76,6 +76,45 @@ const SCRUB_SPEEDS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 /// Screen rates to choose from, frames per second while anything moves.
 pub const SCREEN_RATES: [u32; 4] = [60, 30, 20, 12];
 
+/// Performance mode: when the screen calms down to about one update a
+/// second (counter in whole seconds, mixer meters only show clipping, input
+/// meters a steady average), leaving the Mac to the audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Performance {
+    Off,
+    /// While a track records.
+    Recording,
+    /// While the tape plays or records.
+    Playing,
+}
+
+impl Performance {
+    const ALL: [Performance; 3] = [Performance::Off, Performance::Recording, Performance::Playing];
+
+    /// Whether the calm screen is on now.
+    pub fn applies(self, snap: &tape_core::Snapshot) -> bool {
+        match self {
+            Performance::Off => false,
+            Performance::Recording => snap.tracks.iter().any(|t| t.recording),
+            Performance::Playing => snap.transport.wants_roll(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Performance::Off => "off",
+            Performance::Recording => "while recording",
+            Performance::Playing => "while playing",
+        }
+    }
+
+    fn step(self, up: bool) -> Self {
+        let i = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        Self::ALL[if up { (i + 1).min(Self::ALL.len() - 1) } else { i.saturating_sub(1) }]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -97,6 +136,8 @@ pub struct Prefs {
     /// Frames per second while the tape or a meter moves. A still screen is
     /// never redrawn, whatever this is.
     pub screen_rate: u32,
+    /// When the screen calms down to about one update a second.
+    pub performance: Performance,
 }
 
 impl Default for Prefs {
@@ -110,6 +151,7 @@ impl Default for Prefs {
             midi_remote: true,
             remote_record: true,
             screen_rate: 30,
+            performance: Performance::Off,
         }
     }
 }
@@ -125,6 +167,7 @@ pub enum Pref {
     MidiRemote,
     RemoteRecord,
     ScreenRate,
+    Performance,
 }
 
 impl Pref {
@@ -138,6 +181,7 @@ impl Pref {
             Pref::MidiRemote => "MIDI remote (MMC)",
             Pref::RemoteRecord => "Remote may record",
             Pref::ScreenRate => "Screen rate",
+            Pref::Performance => "Performance mode",
         }
     }
 
@@ -151,6 +195,7 @@ impl Pref {
             Pref::MidiRemote => "Play, stop, wind and locate from MIDI Machine Control.",
             Pref::RemoteRecord => "MIDI and phone: off ignores record, so a stray press can't punch in.",
             Pref::ScreenRate => "While anything moves. Lower is lighter on slow Macs.",
+            Pref::Performance => "One update a second: counter in seconds, meters show clipping, inputs an average.",
         }
     }
 }
@@ -198,6 +243,7 @@ impl Prefs {
                 let i = if up { i.saturating_sub(1) } else { (i + 1).min(SCREEN_RATES.len() - 1) };
                 self.screen_rate = SCREEN_RATES[i];
             }
+            Pref::Performance => self.performance = self.performance.step(up),
         }
     }
 
@@ -211,6 +257,7 @@ impl Prefs {
             Pref::MidiRemote => on_off(self.midi_remote),
             Pref::RemoteRecord => on_off(self.remote_record),
             Pref::ScreenRate => format!("{} fps", self.screen_rate),
+            Pref::Performance => self.performance.label().into(),
         }
     }
 }
@@ -269,5 +316,25 @@ mod tests {
         assert_eq!(p.accent, ThemeColor::Cyan);
         assert_eq!(p.scrub_speed, 2.0);
         assert_eq!(p.screen_rate, 30);
+        assert_eq!(p.performance, Performance::Off);
+    }
+
+    #[test]
+    fn performance_mode_steps_and_says_when_it_applies() {
+        let mut p = Prefs::default();
+        p.step(Pref::Performance, false);
+        assert_eq!(p.value_text(Pref::Performance), "off", "off is the first");
+        p.step(Pref::Performance, true);
+        assert_eq!(p.value_text(Pref::Performance), "while recording");
+        let mut snap = tape_core::Deck::new(48_000).snapshot(false, [false; tape_core::NUM_TRACKS]);
+        snap.transport = tape_core::TransportState::Playing;
+        assert!(!p.performance.applies(&snap), "playing is not recording");
+        snap.tracks[2].recording = true;
+        assert!(p.performance.applies(&snap));
+        p.step(Pref::Performance, true);
+        snap.tracks[2].recording = false;
+        assert!(p.performance.applies(&snap), "while playing covers playback");
+        snap.transport = tape_core::TransportState::Stopped;
+        assert!(!p.performance.applies(&snap));
     }
 }

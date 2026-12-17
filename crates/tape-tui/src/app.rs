@@ -145,7 +145,7 @@ pub fn step_buffer(now: u32, up: bool) -> u32 {
 }
 
 impl SettingsRow {
-    pub const ALL: [SettingsRow; 11] = [
+    pub const ALL: [SettingsRow; 12] = [
         SettingsRow::Pref(Pref::Highlight),
         SettingsRow::Pref(Pref::Accent),
         SettingsRow::Pref(Pref::Wind),
@@ -154,6 +154,7 @@ impl SettingsRow {
         SettingsRow::Pref(Pref::MidiRemote),
         SettingsRow::Pref(Pref::RemoteRecord),
         SettingsRow::Pref(Pref::ScreenRate),
+        SettingsRow::Pref(Pref::Performance),
         SettingsRow::Buffer,
         SettingsRow::Tape,
         SettingsRow::Monitor,
@@ -317,7 +318,17 @@ pub struct App {
     pub track_levels: [f32; NUM_TRACKS],
     pub master_levels: [f32; 2],
     pub input_clip_until: [Option<Instant>; NUM_TRACKS],
+    pub track_clip_until: [Option<Instant>; NUM_TRACKS],
     pub master_clip_until: Option<Instant>,
+    /// Performance mode is on now (set by the main loop): the screen shows
+    /// whole seconds, clip lights and input averages, and nothing blinks.
+    pub perf: bool,
+    /// Each armed track's input level averaged over about a second (linear),
+    /// for performance mode.
+    pub input_avg: [f32; NUM_TRACKS],
+    input_sum: [f32; NUM_TRACKS],
+    input_reads: u32,
+    avg_at: Option<Instant>,
     pub quit: bool,
     /// Ctrl-C: leave Tape even when q would go back to the song list.
     pub quit_all: bool,
@@ -369,7 +380,13 @@ impl App {
             track_levels: [0.0; NUM_TRACKS],
             master_levels: [0.0; 2],
             input_clip_until: [None; NUM_TRACKS],
+            track_clip_until: [None; NUM_TRACKS],
             master_clip_until: None,
+            perf: false,
+            input_avg: [0.0; NUM_TRACKS],
+            input_sum: [0.0; NUM_TRACKS],
+            input_reads: 0,
+            avg_at: None,
             quit: false,
             quit_all: false,
             back_to_songs: false,
@@ -386,9 +403,10 @@ impl App {
         }
     }
 
-    /// True during the "on" half of the lamp blink cycle.
+    /// True during the "on" half of the lamp blink cycle (always, in
+    /// performance mode: nothing blinks).
     pub fn blink_on(&self) -> bool {
-        (self.started.elapsed().as_millis() / 400).is_multiple_of(2)
+        self.perf || (self.started.elapsed().as_millis() / 400).is_multiple_of(2)
     }
 
     pub fn notify(&mut self, n: Notice) {
@@ -410,6 +428,25 @@ impl App {
         self.meters_at = Some(now);
         let fall = 0.82f32.powf(dt / 0.033);
         self.fall_meters(snap, meters, fall, now);
+        self.average_inputs(meters, now);
+    }
+
+    /// Adds a reading to the input averages; about once a second they are
+    /// shown and start over. Each reading is the peak since the one before.
+    fn average_inputs(&mut self, meters: &Meters, now: Instant) {
+        for (sum, input) in self.input_sum.iter_mut().zip(meters.input) {
+            *sum += input;
+        }
+        self.input_reads += 1;
+        let since = *self.avg_at.get_or_insert(now);
+        if now.duration_since(since) >= Duration::from_millis(950) {
+            let n = self.input_reads as f32;
+            for (avg, sum) in self.input_avg.iter_mut().zip(&mut self.input_sum) {
+                *avg = std::mem::take(sum) / n;
+            }
+            self.input_reads = 0;
+            self.avg_at = Some(now);
+        }
     }
 
     fn fall_meters(&mut self, snap: &Snapshot, meters: &Meters, fall: f32, now: Instant) {
@@ -421,8 +458,11 @@ impl App {
                 self.input_clip_until[t] = Some(now + Duration::from_secs(2));
             }
         }
-        for (shown, new) in self.track_levels.iter_mut().zip(meters.track) {
+        for (t, (shown, new)) in self.track_levels.iter_mut().zip(meters.track).enumerate() {
             *shown = settle(new.max(*shown * fall), FLOOR);
+            if new >= tape_core::level::CLIP_LEVEL {
+                self.track_clip_until[t] = Some(now + Duration::from_secs(2));
+            }
         }
         for (shown, new) in self.master_levels.iter_mut().zip(meters.master) {
             *shown = settle(new.max(*shown * fall), FLOOR);
@@ -439,6 +479,10 @@ impl App {
 
     pub fn input_clipping(&self, track: usize) -> bool {
         self.input_clip_until[track].is_some_and(|t| Instant::now() < t)
+    }
+
+    pub fn track_clipping(&self, track: usize) -> bool {
+        self.track_clip_until[track].is_some_and(|t| Instant::now() < t)
     }
 
     pub fn master_clipping(&self) -> bool {

@@ -15,7 +15,7 @@ mod ui;
 mod upgrade;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -384,8 +384,43 @@ fn session(
 /// meter, a meter falling back), otherwise a slow look for anything new (the
 /// lamps blink every 400 ms).
 fn frame_time(snap: &tape_core::Snapshot, app: &app::App) -> Duration {
+    if app.perf {
+        // Performance mode: a quick look four times a second (the meters
+        // are read, nothing drawn), and just after the counter's next second.
+        let rate = u64::from(snap.sample_rate.max(1));
+        let to_next = (rate - snap.position % rate) * 1000 / rate;
+        return Duration::from_millis((to_next + 2).min(250));
+    }
     let moving = snap.transport != tape_core::TransportState::Stopped || snap.any_armed() || app.meters_moving();
     if moving { Duration::from_secs(1) / app.prefs.screen_rate.clamp(1, 120) } else { Duration::from_millis(100) }
+}
+
+/// What performance mode watches to decide whether to draw: the counter's
+/// whole second, the transport and what is armed or recording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    second: u64,
+    transport: tape_core::TransportState,
+    rolling: bool,
+    armed: u32,
+    recording: u32,
+    perf: bool,
+}
+
+impl Look {
+    fn of(snap: &tape_core::Snapshot, perf: bool) -> Self {
+        let bits = |f: fn(&tape_core::TrackState) -> bool| {
+            snap.tracks.iter().enumerate().filter(|(_, t)| f(t)).fold(0, |b, (i, _)| b | 1 << i)
+        };
+        Look {
+            second: snap.position / u64::from(snap.sample_rate.max(1)),
+            transport: snap.transport,
+            rolling: snap.rolling,
+            armed: bits(|t| t.armed),
+            recording: bits(|t| t.recording),
+            perf,
+        }
+    }
 }
 
 /// How a song opens: tracks to arm, where to put the counter, a message.
@@ -480,6 +515,10 @@ fn ui_loop(
     let mut recorded = false;
     let mut rename: Option<String> = None;
     let mut rebuffer: Option<u32> = None;
+    // Performance mode draws only when something shown changes: a key, the
+    // counter's second, the transport or arming, or after a while anyway.
+    let mut drawn: Option<(Look, Instant)> = None;
+    let mut keyed = false;
     while !app.quit {
         // Never restart mid-take: wait until the transport is stopped.
         if engine.snapshot().transport == tape_core::TransportState::Stopped && reload() {
@@ -538,13 +577,24 @@ fn ui_loop(
                 app.song_name = Some(app::NameSong::default());
             }
         }
-        terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
+        app.perf = app.prefs.performance.applies(&snap);
+        let look = Look::of(&snap, app.perf);
+        let due = match drawn {
+            Some((last, at)) if app.perf && !keyed => last != look || at.elapsed() >= Duration::from_millis(1500),
+            _ => true,
+        };
+        if due {
+            terminal.draw(|f| ui::draw(f, &app, &snap, engine.info(), progress)).map_err(|e| e.to_string())?;
+            drawn = Some((look, Instant::now()));
+            keyed = false;
+        }
 
         // Keys are answered at once. Otherwise: the screen rate from the
         // settings while anything moves; unchanged frames cost the terminal
         // nothing.
         if event::poll(frame_time(&snap, &app)).map_err(|e| e.to_string())? {
             // Handle everything that queued up during the frame.
+            keyed = true;
             loop {
                 if let Event::Key(key) = event::read().map_err(|e| e.to_string())?
                     && key.kind == KeyEventKind::Press
