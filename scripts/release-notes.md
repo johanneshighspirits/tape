@@ -1,3 +1,7 @@
+## What's new in 0.17.0
+
+- **Performance mode.** In settings (`,`), choose to calm the screen while recording or while playing. Tejp then redraws about once a second, leaving more of the Mac to the audio: the counter counts whole seconds, the mixer meters stay dark and only light up red on clipping, and the input meters show a steady green average of the last second. Keys still answer at once. Good on older Macs, and on any Mac if you'd rather listen than watch.
+
 ## What's new in 0.16.1
 
 - **Clearer lamps on the phone remote.** An armed track's lamp blinks between two reds, never green, and is steady red while recording. A track that isn't armed has a dark lamp that lights green when it has sound.
