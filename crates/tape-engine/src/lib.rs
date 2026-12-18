@@ -175,9 +175,28 @@ impl Engine {
                 format!("\"{}\" won't switch to {rate} Hz, this song's rate{now}: {e}", dev.name)
             })
         };
-        let input_ok = at_rate(&input);
+        let mut input = input;
+        let mut input_ok = at_rate(&input);
         let output_ok = if output.id == input.id { input_ok.clone() } else { at_rate(&output) };
         let mut notices: VecDeque<Notice> = recovered.into_iter().map(Notice::Info).collect();
+        // The default input stuck at its own rate: usually Bluetooth
+        // headphones whose mic a call is using (16 kHz). Record from the Mac's
+        // own microphone, or other hardware that runs at the song's rate.
+        if input_ok.is_err() && matches!(opts.input, DeviceChoice::Default) {
+            let mut spares: Vec<&DeviceInfo> =
+                devices.iter().filter(|d| d.is_real_input() && d.id != input.id && d.id != output.id).collect();
+            spares.sort_by_key(|d| !d.is_built_in());
+            if let Some(spare) = spares.into_iter().find(|d| at_rate(d).is_ok()) {
+                let now =
+                    ca::sample_rate(input.id).map(|r| format!(" (it runs at {} Hz)", r as u32)).unwrap_or_default();
+                notices.push_back(Notice::Info(format!(
+                    "\"{}\" won't switch to {rate} Hz{now}, maybe a call is using it: recording from \"{}\"",
+                    input.name, spare.name
+                )));
+                input = spare.clone();
+                input_ok = Ok(());
+            }
+        }
         // One device for both, or neither at the song's rate: nothing to
         // convert from.
         let converted = |name: &str| {

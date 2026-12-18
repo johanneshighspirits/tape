@@ -49,6 +49,9 @@ pub const kAudioDevicePropertyVolumeDecibels: u32 = fourcc(b"vold");
 pub const kAudioDevicePropertyVolumeRangeDecibels: u32 = fourcc(b"vdb#");
 pub const kAudioDeviceTransportTypeBluetooth: u32 = fourcc(b"blue");
 pub const kAudioDeviceTransportTypeBluetoothLE: u32 = fourcc(b"blea");
+pub const kAudioDeviceTransportTypeBuiltIn: u32 = fourcc(b"bltn");
+pub const kAudioDeviceTransportTypeVirtual: u32 = fourcc(b"virt");
+pub const kAudioDeviceTransportTypeAggregate: u32 = fourcc(b"grup");
 
 // Audio units.
 pub const kAudioUnitType_Output: u32 = fourcc(b"auou");
@@ -321,6 +324,18 @@ pub struct DeviceInfo {
 impl DeviceInfo {
     pub fn is_bluetooth(&self) -> bool {
         matches!(self.transport, kAudioDeviceTransportTypeBluetooth | kAudioDeviceTransportTypeBluetoothLE)
+    }
+
+    pub fn is_built_in(&self) -> bool {
+        self.transport == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    /// Hardware a song can record from: not Bluetooth, and not a virtual
+    /// device (a call app's or a recorder's) or someone's aggregate.
+    pub fn is_real_input(&self) -> bool {
+        self.inputs > 0
+            && !self.is_bluetooth()
+            && !matches!(self.transport, kAudioDeviceTransportTypeVirtual | kAudioDeviceTransportTypeAggregate)
     }
 }
 
