@@ -123,7 +123,12 @@ createServer(async (req, res) => {
 
     if (url.pathname.startsWith("/api/")) {
       const raw = req.method === "POST" ? (await readBody(req, 64 * 1024)).toString("utf8") : "";
-      const request: Req = { method: req.method, headers: req.headers, body: raw };
+      const request: Req = {
+        method: req.method,
+        headers: req.headers,
+        body: raw,
+        version: url.searchParams.get("v") ?? undefined,
+      };
       if (url.pathname === "/api/upload") return send(res, await upload(request, ctx));
       const m = url.pathname.match(/^\/api\/songs\/([^/]+)\/([a-z]+)$/);
       const route = m ? routes[m[2]] : undefined;

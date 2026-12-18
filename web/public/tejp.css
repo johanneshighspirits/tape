@@ -88,12 +88,112 @@ header b::after {
     opacity: 0;
   }
 }
-h1 {
-  margin: 10px 0 0;
-  font-size: 18px;
+/* A section header, as in Tejp: its name in the accent, a count or such on
+   the right, a rule under it. */
+h1,
+h2 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2ch;
+  margin: 14px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
   font-weight: 700;
-  text-align: center;
+  letter-spacing: 0.15em;
+  color: var(--accent);
   overflow-wrap: anywhere;
+}
+h1 small,
+h2 small {
+  color: var(--dim);
+  font-weight: 400;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* A listing: one line a thing, a cursor (›, a lit line) on one of them,
+   moved with the arrow keys or a tap. A line: cursor, ▶ / ❚❚, name, and
+   details on the right. */
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1.25;
+}
+.line {
+  display: grid;
+  grid-template-columns: 2ch 3ch minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 1ch;
+  min-height: 46px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.line.sel {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.cur {
+  color: var(--accent);
+  text-align: center;
+  visibility: hidden;
+}
+.line.sel .cur {
+  visibility: visible;
+}
+.glyph {
+  color: var(--dim);
+  text-align: center;
+}
+.name {
+  overflow-wrap: break-word;
+}
+.line.playing .glyph,
+.line.paused .glyph,
+.line.playing .name,
+.line.paused .name {
+  color: var(--accent);
+}
+.info {
+  color: var(--dim);
+  font-size: 12px;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding-right: 1ch;
+}
+.line em {
+  font-style: normal;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  margin-left: 1ch;
+}
+
+/* The keys, as in Tejp: at the end of the page, keys bold. Not on touch
+   screens. */
+#keys {
+  margin-top: auto;
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+#keys b {
+  color: var(--fg);
+  font-weight: 700;
+}
+#keys span {
+  white-space: nowrap;
+}
+@media (hover: none) {
+  #keys {
+    display: none !important;
+  }
 }
 
 button {
@@ -168,16 +268,13 @@ form button {
   line-height: 1.6;
 }
 
-/* Hardware keys: a bevelled cap on a dark edge; pressed, it goes down;
-   latched (.lit), it lights from inside in --glow. */
+/* Keys, as Tejp draws them in the terminal: a framed box with its name;
+   pressed, it fills; latched (.lit), it lights in --glow. The small line
+   says the keyboard key. */
 .deck {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 10px;
-  margin: 0 -6px;
-  background: color-mix(in srgb, var(--bg) 70%, #000);
-  border-radius: 6px;
+  gap: 8px;
 }
 .deck .row {
   display: grid;
@@ -186,52 +283,38 @@ form button {
 }
 .key {
   --glow: var(--accent);
-  position: relative;
-  height: 70px;
-  border-radius: 4px;
-  color: var(--cap-ink);
-  background: linear-gradient(var(--cap-top), var(--cap-bot));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.25),
-    0 3px 0 var(--cap-edge),
-    0 4px 6px rgba(0, 0, 0, 0.45);
-  transition:
-    transform 0.05s,
-    box-shadow 0.05s;
+  height: 64px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 .key .sym {
   display: block;
-  font-size: 22px;
+  font-size: 18px;
   line-height: 1;
 }
 .key small {
   display: block;
-  opacity: 0.7;
+  color: var(--dim);
   font-size: 10px;
   letter-spacing: 0.15em;
-  margin-top: 6px;
 }
 .key:active {
-  transform: translateY(2px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.25),
-    0 1px 0 var(--cap-edge),
-    0 1px 2px rgba(0, 0, 0, 0.4);
+  background: var(--panel);
 }
 .key.lit {
   color: var(--glow);
-  text-shadow: 0 0 3px color-mix(in srgb, var(--glow) 35%, transparent);
-  background: linear-gradient(
-    color-mix(in srgb, var(--glow) 16%, var(--cap-top)),
-    color-mix(in srgb, var(--glow) 10%, var(--cap-bot))
-  );
-  box-shadow:
-    inset 0 0 18px color-mix(in srgb, var(--glow) 55%, transparent),
-    inset 0 0 3px var(--glow),
-    0 3px 0 var(--cap-edge),
-    0 4px 6px rgba(0, 0, 0, 0.45);
+  border-color: var(--glow);
+  background: color-mix(in srgb, var(--glow) 10%, transparent);
+}
+.key.lit small {
+  color: var(--glow);
 }
 form .key {
   height: 60px;

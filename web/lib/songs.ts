@@ -17,15 +17,21 @@
 //                                  (the name is no secret; the mix is)
 //   POST /api/songs/:id/unlock  { password } -> sets the song's pass cookie
 //                                  (and its band's: the password is the same)
-//   GET  /api/songs/:id/info    -> { title, ready, updated, size, version, band, seconds, peaks }
-//                                  (needs the pass)
-//   GET  /api/songs/:id/audio   -> 302 to a signed link that expires (needs the pass)
+//   GET  /api/songs/:id/info    -> { title, ready, updated, size, version, band, seconds, peaks,
+//                                    mixes: [{ version, updated, size, seconds, peaks }] } (newest first;
+//                                  needs the pass)
+//   GET  /api/songs/:id/audio?v=N -> 302 to a signed link to mix N (the latest without v) that
+//                                  expires (needs the pass)
 //   POST /api/songs/:id/lock    -> forgets the pass on this device (and band passes)
 // A band (every song shared with one password):
 //   GET  /b/:id                 -> the band page: its songs, after the password
 //   POST /api/bands/:id/unlock  { password } -> sets the band's pass cookie,
 //                                  which opens each of its songs too
-//   GET  /api/bands/:id/songs   -> { songs: [{ id, title, updated, seconds }] } (needs the pass)
+//   GET  /api/bands/:id/songs   -> { songs: [{ id, title, updated, seconds,
+//                                    mixes: [{ version, updated, seconds }] }] } (needs the pass)
+//
+// Every mix of a song is kept, so listeners can hear how it grew. When the
+// bucket is full, a song's new mix makes room by dropping its oldest ones.
 //   POST /api/bands/:id/lock    -> forgets the band's pass on this device
 
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
@@ -58,6 +64,8 @@ export interface Req {
   id?: string;
   /** What a band route asks for: unlock, songs or lock. */
   action?: string;
+  /** The `v` in the query: which mix. */
+  version?: string;
 }
 
 /** What a handler answers: a status with JSON, HTML or a redirect, maybe a cookie. */
@@ -95,6 +103,30 @@ export interface Meta {
   peaks?: number[];
   /** The same for the upload under way: they take over once it is ready. */
   expectWave?: { seconds?: number; peaks?: number[] };
+  /** Every mix, oldest first (the last is the one above). Missing in songs
+   * shared before mixes were kept: their one mix is `audio.mp3`. */
+  mixes?: Mix[];
+  /** Mixes to delete once the upload under way is ready, to make room. */
+  expectDrop?: number[];
+}
+
+/** One mix of a song. */
+export interface Mix {
+  version: number;
+  updated: number;
+  size: number;
+  seconds?: number;
+  peaks?: number[];
+  /** Where its MP3 is in the bucket. */
+  file: string;
+}
+
+/** A song's mixes, oldest first (one made up for a song from before mixes were kept). */
+function mixesOf(id: string, meta: Meta): Mix[] {
+  if (meta.mixes) return meta.mixes;
+  if (!meta.ready || !meta.size) return [];
+  const { version, size, seconds, peaks } = meta;
+  return [{ version, updated: meta.updated ?? meta.created, size, seconds, peaks, file: audioKey(id) }];
 }
 
 /** The most bars a waveform may have. */
@@ -146,6 +178,7 @@ function limits(env: Env) {
 
 const metaKey = (id: string) => `songs/${id}/meta.json`;
 const audioKey = (id: string) => `songs/${id}/audio.mp3`;
+const mixKey = (id: string, version: number) => `songs/${id}/mix-${version}.mp3`;
 const bandKey = (id: string) => `bands/${id}.json`;
 /** A band's pass cookie: one per band, as a device may know several. */
 const BAND_COOKIE = "tape_band_";
@@ -261,12 +294,21 @@ export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   if (wanted !== undefined && !meta) return fail(404, "no such song: share it anew");
   const id = meta && validId(wanted) ? wanted : newId();
   meta ??= { created: ctx.now(), ready: false, version: 0 };
-  // Room for it? One listing of the bucket (this mix's old size doesn't count).
-  const used = (await ctx.storage.totalSize("songs/")) - (meta.size ?? 0);
+  // Room for it? One listing of the bucket. If not, this song's oldest
+  // mixes go once the new one is there (the latest too, if it must).
+  let used = await ctx.storage.totalSize("songs/");
+  const drop: number[] = [];
+  for (const mix of mixesOf(id, meta)) {
+    if (used + size <= max.total) break;
+    used -= mix.size;
+    drop.push(mix.version);
+  }
   if (used + size > max.total) {
     const gb = (n: number) => (n / GiB).toFixed(1);
     return fail(507, `the share server is full (${gb(used)} of ${gb(max.total)} GB): delete old songs from the bucket`);
   }
+  if (drop.length) meta.expectDrop = drop;
+  else delete meta.expectDrop;
   // The password in effect: the one chosen, one made here for a new song,
   // or (none given) the song's own, which keeps its band.
   let made: string | undefined;
@@ -278,7 +320,7 @@ export async function upload(req: Req, ctx: Ctx): Promise<Result> {
   meta.expectWave = wave(seconds, peaks);
   await ctx.storage.putJson(metaKey(id), meta);
   // The link only takes an MP3 of exactly this size.
-  const putUrl = await ctx.storage.signedUrl(audioKey(id), "PUT", PUT_SECONDS, {
+  const putUrl = await ctx.storage.signedUrl(mixKey(id, (meta.version ?? 0) + 1), "PUT", PUT_SECONDS, {
     "content-type": "audio/mpeg",
     "content-length": String(size),
   });
@@ -329,12 +371,16 @@ export async function ready(req: Req, ctx: Ctx): Promise<Result> {
   const id = req.id;
   const meta = await ctx.storage.getJson<Meta>(metaKey(id));
   if (!meta) return fail(404, "no such song");
-  const size = await ctx.storage.size(audioKey(id));
+  const version = (meta.version ?? 0) + 1;
+  const file = mixKey(id, version);
+  const size = await ctx.storage.size(file);
   if (!size) return fail(409, "the MP3 has not arrived");
   if (size !== meta.expect) {
     // Not what was announced (the bucket should have refused it): gone.
-    await ctx.storage.delete(audioKey(id));
-    Object.assign(meta, { ready: false, size: 0 });
+    // The mixes before it stay.
+    await ctx.storage.delete(file);
+    delete meta.expect;
+    delete meta.expectDrop;
     await ctx.storage.putJson(metaKey(id), meta);
     return fail(413, "the MP3 isn't the size announced");
   }
@@ -342,8 +388,15 @@ export async function ready(req: Req, ctx: Ctx): Promise<Result> {
   // This mix's length and waveform, or none (from a Tejp that sends none).
   const { seconds, peaks } = meta.expectWave ?? {};
   delete meta.expectWave;
-  Object.assign(meta, { seconds, peaks });
-  Object.assign(meta, { ready: true, size, updated: ctx.now(), version: (meta.version ?? 0) + 1 });
+  // Old mixes that make room for it.
+  const drop = meta.expectDrop ?? [];
+  delete meta.expectDrop;
+  const mixes = mixesOf(id, meta).filter((m) => !drop.includes(m.version));
+  for (const gone of mixesOf(id, meta).filter((m) => drop.includes(m.version))) await ctx.storage.delete(gone.file);
+  const updated = ctx.now();
+  mixes.push({ version, updated, size, seconds, peaks, file });
+  meta.mixes = mixes;
+  Object.assign(meta, { seconds, peaks, ready: true, size, updated, version });
   await ctx.storage.putJson(metaKey(id), meta);
   return { status: 200, json: { ok: true } };
 }
@@ -401,10 +454,20 @@ function bandCookie(req: Req, ctx: Ctx, band: string, value: string, maxAge: num
 export async function info(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "GET") return fail(405, "GET only");
   const meta = await songWithPass(req, ctx);
-  if (!meta) return fail(401, "locked");
+  if (!meta || !req.id) return fail(401, "locked");
+  const mixes = mixesOf(req.id, meta)
+    .map(({ version, updated, size, seconds, peaks }) => ({
+      version,
+      updated,
+      size,
+      seconds: seconds ?? null,
+      peaks: peaks ?? null,
+    }))
+    .reverse();
   return {
     status: 200,
     json: {
+      mixes,
       title: meta.title,
       ready: meta.ready,
       updated: meta.updated ?? null,
@@ -423,8 +486,10 @@ export async function audio(req: Req, ctx: Ctx): Promise<Result> {
   if (req.method !== "GET") return fail(405, "GET only");
   const meta = await songWithPass(req, ctx);
   if (!meta || !req.id) return fail(401, "locked");
-  if (!meta.ready) return fail(404, "not uploaded yet");
-  return { status: 302, location: await ctx.storage.signedUrl(audioKey(req.id), "GET", AUDIO_SECONDS) };
+  const mixes = mixesOf(req.id, meta);
+  const mix = mixes.find((m) => String(m.version) === req.version) ?? mixes.at(-1);
+  if (!mix) return fail(404, "not uploaded yet");
+  return { status: 302, location: await ctx.storage.signedUrl(mix.file, "GET", AUDIO_SECONDS) };
 }
 
 /** /api/bands/:id/:action: a band's unlock, songs and lock. */
@@ -474,6 +539,9 @@ export async function bandSongs(req: Req, ctx: Ctx): Promise<Result> {
       title: meta?.title ?? "Untitled",
       updated: meta?.updated ?? meta?.created ?? 0,
       seconds: meta?.seconds ?? null,
+      mixes: (meta ? mixesOf(id, meta) : [])
+        .map(({ version, updated, seconds }) => ({ version, updated, seconds: seconds ?? null }))
+        .reverse(),
     }))
     .sort((a, b) => b.updated - a.updated);
   return { status: 200, json: { songs } };
@@ -557,6 +625,7 @@ export function vercel(handler: (req: Req, ctx: Ctx) => Promise<Result>) {
         body: parsedBody(req),
         id: param("id"),
         action: param("action"),
+        version: param("v"),
       };
       send(res, await handler(request, ctx));
     } catch (e) {

@@ -2,7 +2,8 @@
 // Backblaze B2, ...), or a local folder for development. Per song:
 //
 //   songs/<id>/meta.json   title, password hash, upload state
-//   songs/<id>/audio.mp3   the mix
+//   songs/<id>/mix-<n>.mp3 each mix (audio.mp3: the one mix of a song
+//                          shared before every mix was kept)
 //
 // Nothing in the bucket is public. The audio is only ever handed out as a
 // signed link that expires, after the password check.

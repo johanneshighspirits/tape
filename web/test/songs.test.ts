@@ -126,12 +126,12 @@ test("share, listen with the password, and nothing without it", async () => {
   assert.equal(up.status, 200);
   const { id, link, putUrl, password } = up.json;
   assert.equal(link, `https://share.example/s/${id}`);
-  assert.match(putUrl, /audio\.mp3\?method=PUT/);
+  assert.match(putUrl, /mix-1\.mp3\?method=PUT/);
   assert.ok(password);
 
   // Not ready until the MP3 is there.
   assert.equal((await ready({ method: "POST", headers: tape, id }, ctx)).status, 409);
-  ctx.storage.objects.set(`songs/${id}/audio.mp3`, "ID3 mp3 bytes");
+  ctx.storage.objects.set(`songs/${id}/mix-1.mp3`, "ID3 mp3 bytes");
   assert.equal((await ready({ method: "POST", headers: {}, id }, ctx)).status, 401, "ready needs the key");
   assert.equal((await ready({ method: "POST", headers: tape, id }, ctx)).status, 200);
 
@@ -154,7 +154,7 @@ test("share, listen with the password, and nothing without it", async () => {
   assert.deepEqual([about.status, about.json.title, about.json.ready, about.json.version], [200, "Blue Song", true, 1]);
   const play = await audio({ method: "GET", headers, id }, ctx);
   assert.equal(play.status, 302);
-  assert.match(play.location, /audio\.mp3\?method=GET/);
+  assert.match(play.location, /mix-1\.mp3\?method=GET/);
 
   // The cookie doesn't open another song, and expires.
   const other = (await upload({ method: "POST", headers: tape, body: { title: "B", size: 3 } }, ctx)).json.id;
@@ -169,7 +169,7 @@ test("share, listen with the password, and nothing without it", async () => {
 test("a new mix keeps the link and the password", async () => {
   const { ctx } = setup();
   const first = (await upload({ method: "POST", headers: tape, body: { title: "Song", size: 5 } }, ctx)).json;
-  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 1");
+  ctx.storage.objects.set(`songs/${first.id}/mix-1.mp3`, "mix 1");
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
 
   const again = await upload(
@@ -179,7 +179,7 @@ test("a new mix keeps the link and the password", async () => {
   assert.equal(again.json.id, first.id);
   assert.equal(again.json.link, first.link);
   assert.equal(again.json.password, undefined, "the password stays as it was");
-  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 2!");
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "mix 2!");
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
   const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
   const about = await info({ method: "GET", headers: { cookie: cookieOf(ok) }, id: first.id }, ctx);
@@ -196,7 +196,7 @@ test("a mix's length and waveform show once it is ready, and go with a mix witho
     .json;
   const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
   const about = async () => (await info({ method: "GET", headers: { cookie: cookieOf(ok) }, id: first.id }, ctx)).json;
-  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 1");
+  ctx.storage.objects.set(`songs/${first.id}/mix-1.mp3`, "mix 1");
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
   assert.deepEqual([(await about()).seconds, (await about()).peaks], [135.5, peaks]);
 
@@ -204,7 +204,7 @@ test("a mix's length and waveform show once it is ready, and go with a mix witho
   const next = { title: "Wave", size: 6, id: first.id, seconds: -1, peaks: [1, 300] };
   await upload({ method: "POST", headers: tape, body: next }, ctx);
   assert.deepEqual((await about()).peaks, peaks, "the old mix keeps its waveform until the new one is ready");
-  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "mix 2!");
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "mix 2!");
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
   assert.deepEqual([(await about()).seconds, (await about()).peaks], [null, null]);
 });
@@ -220,7 +220,7 @@ test("a password of your own, kept for every mix, and changing it locks old devi
   assert.equal(first.status, 200);
   assert.equal(first.json.password, undefined, "Tejp knows it already");
   const { id } = first.json;
-  ctx.storage.objects.set(`songs/${id}/audio.mp3`, "mix");
+  ctx.storage.objects.set(`songs/${id}/mix-1.mp3`, "mix");
   await ready({ method: "POST", headers: tape, id }, ctx);
   assert.ok(!ctx.storage.objects.get(`songs/${id}/meta.json`)!.toLowerCase().includes("garage"));
 
@@ -252,22 +252,82 @@ test("a mix over the size limit, or more than was announced, never stays", async
   const up = await say({ title: "x", size: 4 });
   assert.match(up.json.putUrl, /length=4$/, "the upload link is for that size only");
   const { id } = up.json;
-  ctx.storage.objects.set(`songs/${id}/audio.mp3`, "much more than four bytes");
+  ctx.storage.objects.set(`songs/${id}/mix-1.mp3`, "much more than four bytes");
   assert.equal((await ready({ method: "POST", headers: tape, id }, ctx)).status, 413);
-  assert.ok(!ctx.storage.objects.has(`songs/${id}/audio.mp3`), "deleted");
+  assert.ok(!ctx.storage.objects.has(`songs/${id}/mix-1.mp3`), "deleted");
 });
 
-test("a full bucket takes no more songs, but a new mix may replace an old one", async () => {
+test("a full bucket takes no more songs, but a new mix makes room by dropping old ones", async () => {
   const { ctx } = setup();
   ctx.env = { ...env, TAPE_MAX_STORAGE_GB: String(1000 / 1024 ** 3) }; // 1000 bytes, the song details included
   const say = (body: Record<string, unknown>) => upload({ method: "POST", headers: tape, body }, ctx);
-  const first = (await say({ title: "a", size: 600 })).json;
-  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "x".repeat(600));
+  const first = (await say({ title: "a", size: 300 })).json;
+  ctx.storage.objects.set(`songs/${first.id}/mix-1.mp3`, "x".repeat(300));
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  await say({ title: "a", size: 300, id: first.id });
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "y".repeat(300));
   await ready({ method: "POST", headers: tape, id: first.id }, ctx);
   const full = await say({ title: "b", size: 600 });
   assert.equal(full.status, 507);
   assert.match(full.json.error, /full/);
-  assert.equal((await say({ title: "a2", size: 300, id: first.id })).status, 200, "replacing frees the old size");
+
+  // Mix 3 fits once mix 1 goes, which waits until mix 3 is there.
+  assert.equal((await say({ title: "a", size: 300, id: first.id })).status, 200);
+  assert.ok(ctx.storage.objects.has(`songs/${first.id}/mix-1.mp3`), "kept while mix 3 uploads");
+  ctx.storage.objects.set(`songs/${first.id}/mix-3.mp3`, "z".repeat(300));
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  assert.ok(!ctx.storage.objects.has(`songs/${first.id}/mix-1.mp3`), "mix 1 made room");
+  const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
+  const about = await info({ method: "GET", headers: { cookie: cookieOf(ok) }, id: first.id }, ctx);
+  assert.deepEqual(about.json.mixes.map((m: { version: number }) => m.version), [3, 2]);
+});
+
+test("every mix is kept and can be played, newest first", async () => {
+  const { ctx, later } = setup();
+  const first = (await upload({ method: "POST", headers: tape, body: { title: "Grow", size: 5, seconds: 60 } }, ctx)).json;
+  ctx.storage.objects.set(`songs/${first.id}/mix-1.mp3`, "mix 1");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  later(3600_000);
+  await upload({ method: "POST", headers: tape, body: { title: "Grow", size: 6, id: first.id, seconds: 75 } }, ctx);
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "mix 2!");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
+  const headers = { cookie: cookieOf(ok) };
+  const about = (await info({ method: "GET", headers, id: first.id }, ctx)).json;
+  assert.deepEqual(
+    about.mixes.map((m: { version: number; seconds: number }) => [m.version, m.seconds]),
+    [
+      [2, 75],
+      [1, 60],
+    ],
+  );
+  assert.ok(about.mixes[0].updated > about.mixes[1].updated);
+  const play = (v?: string) => audio({ method: "GET", headers, id: first.id, version: v }, ctx);
+  assert.match((await play("1")).location, /mix-1\.mp3/);
+  assert.match((await play()).location, /mix-2\.mp3/, "the latest without v");
+  assert.match((await play("9")).location, /mix-2\.mp3/, "an unknown mix plays the latest");
+});
+
+test("a song shared before mixes were kept plays its one mix, and keeps it as mix 1", async () => {
+  const { ctx } = setup();
+  const first = (await upload({ method: "POST", headers: tape, body: { title: "Old", size: 3 } }, ctx)).json;
+  // As the server used to keep it: audio.mp3, and no list of mixes.
+  const key = `songs/${first.id}/meta.json`;
+  const meta = JSON.parse(ctx.storage.objects.get(key)!);
+  Object.assign(meta, { ready: true, size: 3, version: 1, updated: 5 });
+  delete meta.expect;
+  ctx.storage.objects.set(key, JSON.stringify(meta));
+  ctx.storage.objects.set(`songs/${first.id}/audio.mp3`, "old");
+  const ok = await unlock({ method: "POST", headers: {}, body: { password: first.password }, id: first.id }, ctx);
+  const headers = { cookie: cookieOf(ok) };
+  assert.match((await audio({ method: "GET", headers, id: first.id }, ctx)).location, /audio\.mp3/);
+
+  await upload({ method: "POST", headers: tape, body: { title: "Old", size: 3, id: first.id } }, ctx);
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "new");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  const about = (await info({ method: "GET", headers, id: first.id }, ctx)).json;
+  assert.deepEqual(about.mixes.map((m: { version: number }) => m.version), [2, 1]);
+  assert.match((await audio({ method: "GET", headers, id: first.id, version: "1" }, ctx)).location, /audio\.mp3/);
 });
 
 test("strangers never reach storage or the password hashing", async () => {
@@ -374,7 +434,8 @@ test("one password is one band: its link lists the band's songs and its password
   const { ctx, later } = setup();
   const share = async (title: string, password: string, id?: string) => {
     const up = await upload({ method: "POST", headers: tape, body: { title, size: 3, password, id } }, ctx);
-    ctx.storage.objects.set(`songs/${up.json.id}/audio.mp3`, "mp3");
+    const { version } = JSON.parse(ctx.storage.objects.get(`songs/${up.json.id}/meta.json`)!);
+    ctx.storage.objects.set(`songs/${up.json.id}/mix-${version + 1}.mp3`, "mp3");
     later(1000);
     await ready({ method: "POST", headers: tape, id: up.json.id }, ctx);
     return up.json as { id: string; band: string };

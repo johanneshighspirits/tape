@@ -11,44 +11,92 @@
     <title>Songs · Tejp</title>
     <link rel="stylesheet" href="/tejp.css" />
     <style>
-      /* The band's songs, newest first: one row each, like a directory listing. */
-      ul {
+      /* The band's songs as a terminal listing: one line a song, newest
+         first; its mixes in a tree under it. A cursor (›, a lit line) moves
+         with the arrow keys or a tap; the key line at the bottom says the rest. */
+      #songs > li + li {
+        border-top: 1px solid var(--line);
+      }
+      ol.tree {
         list-style: none;
-        margin: 8px 0 0;
+        margin: 0 0 6px;
         padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
       }
-      ul a {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        gap: 12px;
-        padding: 16px 14px;
-        border-radius: var(--r);
-        background: var(--panel);
-        color: var(--fg);
-        text-decoration: none;
-        font-size: 17px;
+      /* A line: cursor, then what the line is. Song lines: ▶, title, length
+         and date, mixes. Mix lines: a branch of the tree, ▶, name, length,
+         date and time. */
+      .line.mix,
+      .line.open,
+      .line.progress {
+        grid-template-columns: 2ch 3ch 3ch minmax(0, 1fr) auto;
+        min-height: 38px;
+        font-size: 14px;
       }
-      ul a::before {
-        content: "▶";
-        color: var(--accent);
-        font-size: 12px;
-        margin-right: -2px;
+      .line.progress {
+        min-height: 22px;
+        cursor: default;
       }
-      ul a:active {
-        filter: brightness(1.25);
+      .song .info {
+        padding-right: 0;
       }
-      ul a span {
-        overflow-wrap: anywhere;
-        flex: 1;
-      }
-      ul a small {
+      .count {
+        background: none;
         color: var(--dim);
         font-size: 12px;
+        align-self: stretch;
+        padding: 0 1ch 0 1.5ch;
         white-space: nowrap;
+      }
+      li.open .count {
+        color: var(--fg);
+      }
+      .line.open .name {
+        color: var(--dim);
+      }
+      /* The tree's branches, drawn so they join from line to line. */
+      .branch {
+        align-self: stretch;
+        position: relative;
+      }
+      .branch::before,
+      .branch::after {
+        content: "";
+        position: absolute;
+        background: var(--line);
+      }
+      /* Under the song's ▶: down, and across to the mix. */
+      .branch::before {
+        left: 50%;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+      }
+      .branch::after {
+        left: 50%;
+        right: -0.5ch;
+        top: 50%;
+        height: 1px;
+      }
+      ol.tree > li:last-child > .line > .branch::before {
+        bottom: 50%;
+      }
+      .line.progress .branch::after {
+        display: none;
+      }
+      li:not(.open) .line.progress .branch::before {
+        display: none;
+      }
+      /* The progress bar, in text: tap it to go there. */
+      .bar {
+        color: var(--line);
+        white-space: nowrap;
+        overflow: hidden;
+        cursor: pointer;
+        letter-spacing: -0.05em;
+      }
+      .bar b {
+        color: var(--accent);
+        font-weight: 400;
       }
     </style>
     <script src="/band.js" defer></script>
@@ -57,7 +105,7 @@
     <main>
       <header><b>TEJP</b><button class="link" id="lock" hidden>forget password</button></header>
 
-      <h1>Songs</h1>
+      <h1 id="title">SONGS<small id="count"></small></h1>
 
       <form id="unlock" hidden>
         <label for="password">These songs are protected. Enter the band's password:</label>
@@ -68,7 +116,9 @@
 
       <div class="note" id="note" hidden></div>
 
-      <ul id="songs" hidden></ul>
+      <ul id="songs" class="list" hidden></ul>
+
+      <div id="keys" hidden></div>
     </main>
   </body>
 </html>

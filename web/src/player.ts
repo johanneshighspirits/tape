@@ -1,5 +1,7 @@
-// The listening page for one song: /s/<id>. Asks for the password, then
-// plays the mix. The password is checked by the server, which answers with a
+// The listening page for one song: /s/<id> (?v=N: its mix N). Asks for the
+// password, then plays the latest mix, or any of the song's mixes from the
+// list; switching mixes goes on from the same place, to hear what changed.
+// Every control has a key too. The password is checked by the server, which answers with a
 // cookie only this song's API sees; the MP3 comes as a link that expires.
 //
 // Compiled to public/player.js (npm run build), loaded as a classic script.
@@ -16,6 +18,17 @@ interface SongInfo {
   /** The MP3's bytes. */
   size: number;
   /** The mix's length, and its lo-res waveform (0–255 a bar), from Tejp. */
+  seconds: number | null;
+  peaks: number[] | null;
+  /** Every mix, newest first (none from a server before mixes were kept). */
+  mixes?: Mix[];
+}
+
+/** One mix, as the song's info lists it. */
+interface Mix {
+  version: number;
+  updated: number | null;
+  size: number;
   seconds: number | null;
   peaks: number[] | null;
 }
@@ -38,13 +51,16 @@ let dragging: number | null = null;
 let stopped = true;
 /** The song's waveform, if Tejp sent one. */
 let peaks: number[] | null = null;
-/** The song as last loaded, for its details. */
-let shown: SongInfo | null = null;
+/** The mix playing, for its details. */
+let shown: Mix | null = null;
+/** The song's mixes, newest first, and the cursor among them. */
+let mixes: Mix[] = [];
+let cursor = 0;
 
 function show(view: View): void {
   $("unlock").hidden = view !== "unlock";
   $("note").hidden = view !== "note";
-  $("player").hidden = $("bottom").hidden = view !== "player";
+  $("player").hidden = $("bottom").hidden = $("keys").hidden = $("dock").hidden = view !== "player";
   $("lock").hidden = view !== "player";
   if (view !== "player") $("all").hidden = true;
 }
@@ -83,17 +99,139 @@ async function load(): Promise<void> {
   const all = $<HTMLAnchorElement>("all");
   all.hidden = !song.band;
   if (song.band) all.href = `/b/${song.band}`;
-  audio.src = `${api("audio")}?v=${song.version}`;
-  peaks = song.peaks;
-  shown = song;
+  mixes = song.mixes?.length ? song.mixes : [song];
+  const wanted = Number(new URLSearchParams(location.search).get("v"));
+  const mix = mixes.find((m) => m.version === wanted) ?? mixes[0];
+  cursor = mixes.indexOf(mix);
   if ("mediaSession" in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: song.title, artist: "Tejp" });
   }
+  listMixes();
   show("player");
+  useMix(mix, false);
+}
+
+/** The song's mixes as lines: ▶, which mix, its length and when. */
+function listMixes(): void {
+  $("mixcount").textContent = `${mixes.length} ${mixes.length === 1 ? "mix" : "mixes"}`;
+  $("mixes").replaceChildren(
+    ...mixes.map((m, i) => {
+      const line = document.createElement("li");
+      line.className = "line";
+      const cell = (className: string, text: string) => {
+        const span = document.createElement("span");
+        span.className = className;
+        span.textContent = text;
+        return span;
+      };
+      const name = cell("name", `mix ${m.version}`);
+      if (i === 0) name.append(Object.assign(document.createElement("em"), { textContent: "LATEST" }));
+      const when = m.updated ? `${mixedDay(m.updated)} ${mixedTime(m.updated)}` : "";
+      line.append(cell("cur", "›"), cell("glyph", "▶"), name, cell("info", `${m.seconds ? clock(m.seconds) + "  " : ""}${when}`));
+      line.addEventListener("click", () => {
+        cursor = i;
+        if (m === shown) toggle();
+        else useMix(m, true);
+        markMixes();
+      });
+      return line;
+    }),
+  );
+}
+
+/** The key line: only what each key does now. */
+let keysShown = "";
+function keyLine(): void {
+  const playing = !audio.paused && !audio.ended;
+  const at = audio.currentTime;
+  const hints: [string, string][] = [[" ", playing ? "pause" : "play"]];
+  if (playing || (!stopped && at > 0)) hints.push(["s", "stop"]);
+  else if (at > 0) hints.push(["s", "to the start"]);
+  const back = at > 0,
+    fwd = !!audio.duration && at < audio.duration;
+  if (back && fwd) hints.push(["[ ]", "−10 / +10 s"]);
+  else if (back) hints.push(["[", "−10 s"]);
+  else if (fwd) hints.push(["]", "+10 s"]);
+  if (mixes.length > 1) {
+    const arrows = cursor === 0 ? "↓" : cursor === mixes.length - 1 ? "↑" : "↑ ↓";
+    hints.push([arrows, "choose a mix"]);
+    const chosen = mixes[cursor];
+    if (chosen && chosen !== shown) {
+      hints.push(["enter", `play mix ${chosen.version}${at > 0 ? " from here" : ""}`]);
+    }
+  }
+  if (!$("all").hidden) hints.push(["←", "all songs"]);
+  showKeys($("keys"), hints);
+}
+
+/** Writes `hints` into `box` as "key what · key what", if they changed. */
+function showKeys(box: HTMLElement, hints: [string, string][]): void {
+  const text = JSON.stringify(hints);
+  if (text === keysShown) return;
+  keysShown = text;
+  box.replaceChildren();
+  hints.forEach(([key, what], i) => {
+    if (i) box.append(" · ");
+    const span = document.createElement("span");
+    const b = document.createElement("b");
+    b.textContent = key === " " ? "space" : key;
+    span.append(b, ` ${what}`);
+    box.append(span);
+  });
+}
+audio.addEventListener("timeupdate", () => keyLine());
+audio.addEventListener("durationchange", () => keyLine());
+
+/** The cursor, and which mix plays, in the list. */
+function markMixes(): void {
+  const playing = !audio.paused && !audio.ended;
+  [...$("mixes").children].forEach((line, i) => {
+    const here = mixes[i] === shown;
+    line.classList.toggle("sel", i === cursor);
+    line.classList.toggle("playing", here && playing);
+    line.classList.toggle("paused", here && !playing);
+    const glyph = line.querySelector(".glyph");
+    if (glyph) glyph.textContent = here && playing ? "❚❚" : "▶";
+  });
+  keyLine();
+}
+
+/**
+ * Play `mix`: its MP3, waveform and details. `keep`: from the same place,
+ * playing if the last one was (to compare mixes).
+ */
+function useMix(mix: Mix, keep: boolean): void {
+  const at = audio.currentTime,
+    wasPlaying = !audio.paused && !audio.ended;
+  shown = mix;
+  peaks = mix.peaks;
+  audio.src = `${api("audio")}?v=${mix.version}`;
+  if (keep) {
+    audio.addEventListener(
+      "loadedmetadata",
+      () => {
+        audio.currentTime = Math.min(at, audio.duration || at);
+        if (wasPlaying) audio.play().catch(() => {});
+      },
+      { once: true },
+    );
+  }
+  const latest = mix === mixes[0];
+  $("which").textContent = mixes.length > 1 ? `mix ${mix.version}${latest ? " · latest" : ` of ${mixes[0].version}`}` : "";
+  // The address names the mix, unless it is the latest.
+  const url = new URL(location.href);
+  if (latest) url.searchParams.delete("v");
+  else url.searchParams.set("v", String(mix.version));
+  history.replaceState(null, "", url);
   // Drawn once the player shows, so it has its size.
   drawWave();
-  details(song);
+  details(mix);
+  markMixes();
 }
+
+const mixedDay = (ms: number) =>
+  new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const mixedTime = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 
 $("unlock").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -120,6 +258,55 @@ $("unlock").addEventListener("submit", async (e) => {
   }
 });
 
+// Keys for everything (as on the band page): see the key line.
+addEventListener("keydown", (e) => {
+  if ($("player").hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+  const all = $<HTMLAnchorElement>("all");
+  switch (e.key) {
+    case " ":
+      toggle();
+      break;
+    case "s":
+      $("stop").click();
+      break;
+    case "[":
+      skip(-10);
+      break;
+    case "]":
+      skip(10);
+      break;
+    case "Home":
+      audio.currentTime = 0;
+      break;
+    case "ArrowDown":
+    case "j":
+      cursor = Math.min(mixes.length - 1, cursor + 1);
+      markMixes();
+      $("mixes").children[cursor]?.scrollIntoView({ block: "nearest" });
+      break;
+    case "ArrowUp":
+    case "k":
+      cursor = Math.max(0, cursor - 1);
+      markMixes();
+      $("mixes").children[cursor]?.scrollIntoView({ block: "nearest" });
+      break;
+    case "Enter":
+      if (mixes[cursor] === shown) toggle();
+      else if (mixes[cursor]) useMix(mixes[cursor], true);
+      break;
+    case "ArrowLeft":
+    case "h":
+    case "Escape":
+    case "Backspace":
+      if (all.hidden) return;
+      location.href = all.href;
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+});
+
 $("lock").addEventListener("click", async () => {
   audio.pause();
   audio.removeAttribute("src");
@@ -128,7 +315,7 @@ $("lock").addEventListener("click", async () => {
 });
 
 /** About the mix: length, when it was mixed, which mix, the file. */
-function details(song: SongInfo): void {
+function details(song: Mix): void {
   const len = song.seconds ?? audio.duration;
   $("d-length").textContent = isFinite(len) ? clock(len) : "–";
   const mixed = $("d-mixed");
@@ -265,9 +452,11 @@ timeline.addEventListener("keydown", (e) => {
   const steps: Record<string, number> = { ArrowLeft: -5, ArrowRight: 5, PageDown: -30, PageUp: 30 };
   const by = steps[e.key];
   if (by) {
+    // Here ← → wind (elsewhere ← goes back to all songs).
     e.preventDefault();
+    e.stopPropagation();
     skip(by);
-  } else if (e.key === "Home") audio.currentTime = 0;
+  }
 });
 
 /** Counter, times and timeline at `sec`. */
@@ -290,7 +479,8 @@ function state(): void {
   play.classList.toggle("lit", playing);
   $("state").textContent = playing ? "PLAYING" : stopped || audio.ended ? "STOPPED" : "PAUSED";
   // What stop does next, as on Tejp: stop; stopped, back to the start.
-  $("stopsays").textContent = !playing && stopped && audio.currentTime > 0 ? "tap: to start" : "STOP";
+  $("stopsays").textContent = !playing && stopped && audio.currentTime > 0 ? "TO START" : "STOP";
+  markMixes();
 }
 ["play", "pause", "ended", "seeked"].forEach((e) => audio.addEventListener(e, state));
 audio.addEventListener("loadedmetadata", () => {

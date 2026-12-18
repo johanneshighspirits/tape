@@ -5,13 +5,16 @@ mixes L–R to an MP3, uploads it here and shows a link to send to the band,
 behind a password you choose in Tejp (keep one per band, so they only
 remember one). The page plays the mix on any phone or computer, lock-screen
 controls included. Sharing the song again puts the new mix behind the same
-link.
+link, and keeps the earlier ones.
 
 Every song shared with the same password makes up a band, with a band page
 (`/b/<id>`, shown in Tejp) that lists all its songs, newest first. Send the
 band page once: after its password it opens every song, new ones included,
 without asking again. A song's player links back to it ("all songs"), and a
-song's password opens it too.
+song's password opens it too. On the band page, ▶ plays a song's latest
+mix; a song shared more than once lists every mix, to hear how it grew. A
+song's page lists its mixes too, and switching goes on from the same place.
+Both pages work from the keyboard (the keys are listed at the bottom).
 
 Each Tejp user runs their own copy: a free Vercel project plus a private
 storage bucket of their choice.
@@ -51,8 +54,9 @@ Little or nothing, and the server keeps it that way:
 - **Storage is capped.** One mix may be at most `TAPE_MAX_MIX_MB` (100 MB,
   about 40 minutes at 320 kbps) and all songs together at most
   `TAPE_MAX_STORAGE_GB` (9 GB, under R2's free 10 GB). Past that Tejp is told
-  the server is full; nothing more is stored. Sharing a song again replaces
-  its mix, so it takes no more room.
+  the server is full; nothing more is stored. Every mix of a song is kept
+  while there is room; when there isn't, a song's new mix makes room by
+  dropping that song's oldest mixes.
 - **Listening is free on R2**: no charge for data going out. The phone
   fetches the MP3 straight from the bucket, not through Vercel.
 - **Strangers reach nothing.** Requests without a valid pass are turned away
