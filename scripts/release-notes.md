@@ -1,3 +1,8 @@
+## What's new in 0.20.0
+
+- **Input volume from the keyboard.** `[` and `]` turn the selected track's input down and up on the audio device itself, before the sound reaches Tejp: that's where clipping happens, so that's where to lower it. The level shows at the end of the armed track's input meter line, so you watch the meter as you turn it. Works where macOS allows it, like the Mac's own mic; for interfaces with a gain knob, the line says to use the knob.
+- **`o` (monitor) is in the transport's keys** now, next to recording.
+
 ## What's new in 0.19.0
 
 - **Delete a shared song.** In the share panel (`e s`), `d` takes the song off your share server, after asking: its link stops working, every mix of it there goes, and it leaves the band page. The song on your Mac stays.
