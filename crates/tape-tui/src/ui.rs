@@ -399,7 +399,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
     let mut lines = vec![Line::default()];
     let mut qr = Vec::new();
     match share {
-        ShareView::Password { input, error } => {
+        ShareView::Password { input, error, shared } => {
             lines.push(say("Password for the band:".into()));
             lines.push(Line::from(vec![
                 Span::raw("  > "),
@@ -413,6 +413,30 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             lines.push(note("Keep one password for all of a band's songs, so they".into()));
             lines.push(note("only remember one. Case, spaces and dashes don't matter.".into()));
             lines.push(note("`enter` mixes and shares · `esc` cancels".into()));
+            if *shared {
+                lines.push(note("`ctrl-d` deletes this song from the share server".into()));
+            }
+        }
+        ShareView::ConfirmDelete => {
+            lines.push(Line::from(Span::styled(
+                "  Delete this song from the share server?",
+                Style::new().fg(YELLOW).add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::default());
+            lines.push(say("Its link stops working, every mix of it there goes,".into()));
+            lines.push(say("and it leaves the band page. The song here stays.".into()));
+            lines.push(Line::default());
+            lines.push(note("`y` deletes it · any other key keeps it".into()));
+        }
+        ShareView::Deleting => lines.push(say("Deleting it from the share server…".into())),
+        ShareView::Deleted => {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("● deleted", Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
+            ]));
+            lines.push(say("The song is off the share server: its link no longer works.".into()));
+            lines.push(Line::default());
+            lines.push(note("Sharing it again (`e s`) gives it a new link.".into()));
         }
         ShareView::Mixing => {
             let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
@@ -458,11 +482,18 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             if band.is_some() {
                 lines.push(note("Send the band page and password once: new songs show".into()));
                 lines.push(note("up there. Sharing again (`e s`) updates this song.".into()));
-                lines.push(note("`c` copies the other link".into()));
+                lines.push(note("`c` copies the other link · `d` deletes it from the server".into()));
             } else {
                 lines.push(note("Send both to the band. Sharing again (`e s`) puts the".into()));
-                lines.push(note("new mix behind the same link.".into()));
+                lines.push(note("new mix behind the same link. `d` deletes it from the server.".into()));
             }
+        }
+        ShareView::DeleteFailed(e) => {
+            for chunk in wrap(&format!("Still shared: {e}"), 60) {
+                lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
+            }
+            lines.push(Line::default());
+            lines.push(note("`e s` then `ctrl-d` tries again".into()));
         }
         ShareView::Failed(e) => {
             for chunk in wrap(&format!("Not shared: {e}"), 60) {
@@ -2574,7 +2605,7 @@ mod tests {
         app.share_password = "garage".into();
         press(&mut app, KeyCode::Char('e'));
         assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "nothing mixed before the password");
-        assert_eq!(app.share, Some(ShareView::Password { input: "garage".into(), error: None }));
+        assert_eq!(app.share, Some(ShareView::Password { input: "garage".into(), error: None, shared: false }));
         for _ in 0..3 {
             press(&mut app, KeyCode::Backspace);
         }
@@ -2614,10 +2645,26 @@ mod tests {
             "This song only:",
             link,
             "c copies",
+            "d deletes it from the server",
             "▀",
         ] {
             assert!(text.contains(want), "{want}");
         }
+
+        // d asks before deleting it from the share server; any other key keeps it.
+        let done = app.share.clone();
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.share, Some(ShareView::ConfirmDelete));
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        assert!(format!("{:?}", term.backend().buffer()).contains("Delete this song from the share server?"));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.share, None);
+        assert!(!app.unshare_request, "kept");
+        app.share = done;
+        press(&mut app, KeyCode::Char('d'));
+        assert!(press(&mut app, KeyCode::Char('y')).is_empty());
+        assert_eq!(app.share, Some(ShareView::Deleting));
+        assert!(app.unshare_request, "the main loop deletes it");
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.share, None);
     }

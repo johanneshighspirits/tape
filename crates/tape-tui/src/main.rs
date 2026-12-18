@@ -524,6 +524,7 @@ fn ui_loop(
     app.share_server = cfg.share.is_some();
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
     let mut upload: Option<share::Upload> = None;
+    let mut removal: Option<share::Removal> = None;
     // The fingerprint of the mix being exported to share, for its record.
     let mut sharing_mix: Option<String> = None;
     for track in &start.arm {
@@ -611,6 +612,21 @@ fn ui_loop(
                 Err(e) => app::ShareView::Failed(e),
             });
         }
+        // Deleting the song from the share server (the share panel's d, y).
+        if std::mem::take(&mut app.unshare_request) {
+            let dir = engine.info().project_dir.clone();
+            match (cfg.share.clone(), share::ShareRecord::load(&dir)) {
+                (Some(server), Some(record)) => removal = Some(share::Removal::start(server, dir, record)),
+                _ => app.share = Some(app::ShareView::DeleteFailed("this song isn't shared".into())),
+            }
+        }
+        if let Some(result) = removal.as_ref().and_then(|r| r.poll()) {
+            removal = None;
+            app.share = Some(match result {
+                Ok(()) => app::ShareView::Deleted,
+                Err(e) => app::ShareView::DeleteFailed(e),
+            });
+        }
         if app.track_info {
             app.audio = std::array::from_fn(|t| engine.track_audio(t));
         }
@@ -661,9 +677,9 @@ fn ui_loop(
                         }
                         engine.send(cmd);
                     }
-                    if app.quit && upload.is_some() {
+                    if app.quit && (upload.is_some() || removal.is_some()) {
                         app.quit = false;
-                        app.info("Wait a moment: the mix is still uploading");
+                        app.info("Wait a moment: the share server is still busy");
                     }
                     if let Some(name) = app.song_renamed.take() {
                         rename = Some(name);

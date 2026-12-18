@@ -18,6 +18,8 @@ pub enum ShareView {
     Password {
         input: String,
         error: Option<String>,
+        /// The song is shared already: ctrl-d can take it off the server.
+        shared: bool,
     },
     /// Mixing L–R to an MP3.
     Mixing,
@@ -35,6 +37,14 @@ pub enum ShareView {
         unchanged: bool,
     },
     Failed(String),
+    /// Asking before taking the song off the share server.
+    ConfirmDelete,
+    /// Taking it off.
+    Deleting,
+    /// Off the server: its link no longer works.
+    Deleted,
+    /// It couldn't be taken off: why.
+    DeleteFailed(String),
 }
 
 /// What the share panel put on the clipboard.
@@ -335,6 +345,9 @@ pub struct App {
     /// The password to share with: the last one chosen (the main loop fills
     /// it in from the config and uploads with it).
     pub share_password: String,
+    /// `y` in the share panel's delete question: the main loop takes the
+    /// song off the share server.
+    pub unshare_request: bool,
     /// The phone remote panel (w) is open.
     pub phone_panel: bool,
     /// What the panel shows, filled in by the main loop.
@@ -412,6 +425,7 @@ impl App {
             share_server: false,
             share: None,
             share_password: String::new(),
+            unshare_request: false,
             phone_panel: false,
             phone: PhoneView::default(),
             own_network_request: None,
@@ -607,8 +621,9 @@ impl App {
             }
             return cmds;
         }
-        if let Some(ShareView::Password { input, error }) = &mut self.share {
+        if let Some(ShareView::Password { input, error, shared }) = &mut self.share {
             match key.code {
+                KeyCode::Char('d') if ctrl && *shared => self.share = Some(ShareView::ConfirmDelete),
                 KeyCode::Enter => match crate::share::password_problem(input) {
                     Some(why) => *error = Some(why),
                     None => {
@@ -684,6 +699,22 @@ impl App {
                 _ => {}
             }
         }
+        // Taking the song off the share server: y does, any other key keeps it.
+        if self.share == Some(ShareView::ConfirmDelete) {
+            if key.code == KeyCode::Char('y') {
+                self.unshare_request = true;
+                self.share = Some(ShareView::Deleting);
+            } else {
+                self.share = None;
+                self.info("Kept on the share server");
+            }
+            return cmds;
+        }
+        // d on a shared song's links: delete it from the share server (asks first).
+        if matches!(self.share, Some(ShareView::Done { .. })) && key.code == KeyCode::Char('d') {
+            self.share = Some(ShareView::ConfirmDelete);
+            return cmds;
+        }
         // The share panel: esc / enter / q close it (an upload goes on and
         // shows its link when done). Other keys work as usual.
         if self.share.is_some() && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
@@ -758,13 +789,13 @@ impl App {
                     KeyCode::Char('s') => {
                         // The song's own password if it was shared before,
                         // else the last one used: one per band, typically.
-                        let input = crate::share::ShareRecord::load(&info.project_dir)
-                            .map(|r| r.password)
-                            .unwrap_or_else(|| self.share_password.clone());
+                        let record = crate::share::ShareRecord::load(&info.project_dir);
+                        let shared = record.is_some();
+                        let input = record.map(|r| r.password).unwrap_or_else(|| self.share_password.clone());
                         self.track_info = false;
                         self.settings = None;
                         self.phone_panel = false;
-                        self.share = Some(ShareView::Password { input, error: None });
+                        self.share = Some(ShareView::Password { input, error: None, shared });
                         return cmds;
                     }
                     _ => return cmds,

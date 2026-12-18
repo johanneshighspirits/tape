@@ -13,7 +13,21 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { audio, bands, type Ctx, info, lock, page, ready, type Req, type Result, send, unlock, upload } from "./lib/songs.js";
+import {
+  audio,
+  bands,
+  type Ctx,
+  info,
+  lock,
+  page,
+  ready,
+  remove,
+  type Req,
+  type Result,
+  send,
+  unlock,
+  upload,
+} from "./lib/songs.js";
 import { LocalStorage } from "./lib/storage.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -48,7 +62,7 @@ const vercelHeaders: Record<string, string> = Object.fromEntries(
 );
 delete vercelHeaders["Strict-Transport-Security"];
 
-const routes: Record<string, (req: Req, ctx: Ctx) => Promise<Result>> = { ready, unlock, lock, info, audio };
+const routes: Record<string, (req: Req, ctx: Ctx) => Promise<Result>> = { ready, unlock, lock, info, audio, delete: remove };
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",

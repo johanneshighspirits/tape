@@ -12,6 +12,8 @@
 //     and lo-res waveform, 0–255 a bar, kept once the MP3 is ready)
 //     then PUTs the MP3 to putUrl, then
 //   POST /api/songs/:id/ready   -> { ok }
+//   POST /api/songs/:id/delete  -> { ok }: the song and every mix of it gone
+//                                  (404 if it wasn't there)
 // A listener:
 //   GET  /s/:id                 -> the player page, named after the song
 //                                  (the name is no secret; the mix is)
@@ -398,6 +400,28 @@ export async function ready(req: Req, ctx: Ctx): Promise<Result> {
   meta.mixes = mixes;
   Object.assign(meta, { seconds, peaks, ready: true, size, updated, version });
   await ctx.storage.putJson(metaKey(id), meta);
+  return { status: 200, json: { ok: true } };
+}
+
+/** POST /api/songs/:id/delete: Tejp takes a song off the server, every mix and its place in its band. */
+export async function remove(req: Req, ctx: Ctx): Promise<Result> {
+  if (req.method !== "POST") return fail(405, "POST only");
+  if (!isTejp(req, ctx.env)) return fail(401, "wrong upload key");
+  if (!validId(req.id)) return fail(404, "no such song");
+  const id = req.id;
+  const meta = await ctx.storage.getJson<Meta>(metaKey(id));
+  if (!meta) return fail(404, "no such song");
+  // Every mix, an old song's audio.mp3, and an upload that never finished.
+  const files = new Set([...mixesOf(id, meta).map((m) => m.file), audioKey(id), mixKey(id, (meta.version ?? 0) + 1)]);
+  for (const file of files) await ctx.storage.delete(file);
+  if (meta.band) {
+    const band = await ctx.storage.getJson<Band>(bandKey(meta.band));
+    if (band?.songs.includes(id)) {
+      band.songs = band.songs.filter((s) => s !== id);
+      await ctx.storage.putJson(bandKey(meta.band), band);
+    }
+  }
+  await ctx.storage.delete(metaKey(id));
   return { status: 200, json: { ok: true } };
 }
 

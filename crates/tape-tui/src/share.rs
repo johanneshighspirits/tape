@@ -73,6 +73,11 @@ impl ShareRecord {
         Self::load(song_dir).filter(|r| r.server == server && r.password == password && r.mix.as_deref() == Some(mix))
     }
 
+    /// Forget the song's link (once the song is off the server).
+    pub fn forget(song_dir: &Path) {
+        let _ = std::fs::remove_file(song_dir.join(RECORD_FILE));
+    }
+
     fn save(&self, song_dir: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(song_dir.join(RECORD_FILE), text).map_err(|e| format!("saving the link: {e}"))
@@ -247,6 +252,58 @@ fn upload(
     };
     record.save(song_dir)?;
     Ok(record)
+}
+
+/// Take a shared song off `server`: its link stops working, every mix of it
+/// goes, and it leaves its band page. A song the server no longer has counts
+/// as gone. Only for a song shared to this server (its upload key is the key).
+pub fn unshare(server: &ShareServer, record: &ShareRecord) -> Result<(), String> {
+    if record.server != server.url {
+        return Err(format!("it was shared to {}, not this share server: delete it there", record.server));
+    }
+    let mut res = agent()
+        .post(format!("{}/api/songs/{}/delete", server.url, record.id))
+        .header("Authorization", format!("Bearer {}", server.key))
+        .send_empty()
+        .map_err(|e| why(&server.url, e))?;
+    match res.status().as_u16() {
+        200 | 404 => Ok(()),
+        status => {
+            let text = res.body_mut().read_to_string().unwrap_or_default();
+            Err(refused(status, &text, "deleting the song"))
+        }
+    }
+}
+
+/// A delete under way, on a thread of its own (as uploads are).
+pub struct Removal {
+    rx: Receiver<Result<(), String>>,
+}
+
+impl Removal {
+    /// Take the song in `song_dir` off `server`, then forget its link.
+    pub fn start(server: ShareServer, song_dir: PathBuf, record: ShareRecord) -> Removal {
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("tape-unshare".into())
+            .spawn(move || {
+                let done = unshare(&server, &record);
+                if done.is_ok() {
+                    ShareRecord::forget(&song_dir);
+                }
+                let _ = tx.send(done);
+            })
+            .expect("spawn unshare thread");
+        Removal { rx }
+    }
+
+    pub fn poll(&self) -> Option<Result<(), String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the delete stopped".into())),
+        }
+    }
 }
 
 /// Put `text` on the clipboard (macOS `pbcopy`); false if that didn't work.

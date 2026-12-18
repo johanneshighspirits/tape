@@ -79,8 +79,9 @@ What is left, and how to keep it at zero:
   a share uses a handful, a play a few reads. Someone with a password
   could fetch the MP3 over and over with a script while the link is valid;
   past the free reads that costs $0.36 a million. R2 has no spending cap,
-  so look at R2 → Metrics now and then, and delete songs nobody needs
-  (R2 → the bucket → `songs/<id>/`, the ID being the end of the link).
+  so look at R2 → Metrics now and then, and delete songs nobody needs:
+  `e s` then `d` in Tejp (or by hand: R2 → the bucket → `songs/<id>/`, the
+  ID being the end of the link).
 
 Prices as of 2026: check Cloudflare's and Vercel's pricing pages.
 

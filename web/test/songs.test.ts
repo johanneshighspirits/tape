@@ -282,6 +282,39 @@ test("a full bucket takes no more songs, but a new mix makes room by dropping ol
   assert.deepEqual(about.json.mixes.map((m: { version: number }) => m.version), [3, 2]);
 });
 
+test("Tejp deletes a song: every mix, its details and its place in the band", async () => {
+  const { ctx } = setup();
+  const say = (body: Record<string, unknown>) =>
+    upload({ method: "POST", headers: tape, body: { password: "garage band 74", ...body } }, ctx);
+  const first = (await say({ title: "Gone", size: 5 })).json;
+  ctx.storage.objects.set(`songs/${first.id}/mix-1.mp3`, "mix 1");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  await say({ title: "Gone", size: 6, id: first.id });
+  ctx.storage.objects.set(`songs/${first.id}/mix-2.mp3`, "mix 2!");
+  await ready({ method: "POST", headers: tape, id: first.id }, ctx);
+  const other = (await say({ title: "Stays", size: 3 })).json;
+  ctx.storage.objects.set(`songs/${other.id}/mix-1.mp3`, "mp3");
+  await ready({ method: "POST", headers: tape, id: other.id }, ctx);
+  // Half an upload of mix 3, never finished.
+  await say({ title: "Gone", size: 3, id: first.id });
+  ctx.storage.objects.set(`songs/${first.id}/mix-3.mp3`, "mp3");
+
+  const del = (headers: Record<string, string>, id = first.id) =>
+    api.remove({ method: "POST", headers, id }, ctx) as Promise<Answer>;
+  assert.equal((await del({})).status, 401, "only with the upload key");
+  assert.equal((await api.remove({ method: "GET", headers: tape, id: first.id }, ctx)).status, 405);
+  assert.equal((await del(tape)).status, 200);
+  assert.deepEqual(
+    [...ctx.storage.objects.keys()].filter((k) => k.includes(first.id)),
+    [],
+    "nothing of it is left",
+  );
+  const band = JSON.parse(ctx.storage.objects.get(`bands/${first.band.split("/").pop()}.json`)!);
+  assert.deepEqual(band.songs, [other.id], "the band keeps its other songs");
+  assert.equal((await del(tape)).status, 404, "gone already");
+  assert.equal((await del(tape, "nonsense")).status, 404);
+});
+
 test("every mix is kept and can be played, newest first", async () => {
   const { ctx, later } = setup();
   const first = (await upload({ method: "POST", headers: tape, body: { title: "Grow", size: 5, seconds: 60 } }, ctx)).json;

@@ -159,6 +159,9 @@ enum Mode {
     Import(Vec<ImportTrack>, Input),
     ConfirmPurge(PurgeMethod),
     ConfirmDelete(PurgeMethod),
+    /// A shared song was just deleted here: delete it from the share server
+    /// too? Its name, and its link as it was.
+    ConfirmUnshare(String, crate::share::ShareRecord),
 }
 
 struct Picker {
@@ -377,14 +380,36 @@ pub fn pick(
                 if key.code == KeyCode::Char('y')
                     && let Some(song) = p.selected().cloned()
                 {
-                    p.status = Some(match library::delete_song(&song, method) {
+                    // Read before the folder goes: the link is kept in it.
+                    let record = crate::share::ShareRecord::load(&song.dir);
+                    let deleted = library::delete_song(&song, method);
+                    p.status = Some(match &deleted {
                         Ok(()) if method == PurgeMethod::Trash => (format!("Moved {} to the Trash", song.name), GREEN),
                         Ok(()) => (format!("Deleted {}", song.name), GREEN),
                         Err(e) => (format!("Couldn't delete {}: {e}", song.name), RED),
                     });
                     p.rescan(None);
+                    if let (Ok(()), Some(record)) = (deleted, record) {
+                        p.mode = Mode::ConfirmUnshare(song.name.clone(), record);
+                    }
                 } else {
                     p.status = Some(("Nothing deleted".into(), Color::Reset));
+                }
+            }
+            Mode::ConfirmUnshare(name, record) => {
+                if key.code == KeyCode::Char('y') {
+                    p.status = Some((format!("Deleting {name} from the share server…"), Color::Reset));
+                    terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
+                    let done = match crate::config::Config::load().share {
+                        Some(server) => crate::share::unshare(&server, &record),
+                        None => Err("sharing isn't set up on this Mac any more".into()),
+                    };
+                    p.status = Some(match done {
+                        Ok(()) => (format!("Deleted {name} from the share server too"), GREEN),
+                        Err(e) => (format!("{name} is still on the share server: {e}"), RED),
+                    });
+                } else {
+                    p.status = Some((format!("{name}'s shared link stays online"), Color::Reset));
                 }
             }
         }
@@ -455,7 +480,7 @@ fn delete_question(song: &SongInfo, method: PurgeMethod) -> Vec<Line<'static>> {
         Line::styled(after, dim()),
     ];
     if crate::share::ShareRecord::load(&song.dir).is_some() {
-        lines.push(Line::styled("Its shared link stays online.", dim()));
+        lines.push(Line::styled("It's shared too: Tejp asks about that next.", dim()));
     }
     lines.push(Line::raw(""));
     lines.push(keyed_line("`y` / `n`", Style::new()));
@@ -548,6 +573,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         Mode::ConfirmPurge(_) => " `y` purge · any other key cancels",
         Mode::ConfirmDelete(PurgeMethod::Trash) => " `y` move to the Trash · any other key cancels",
         Mode::ConfirmDelete(PurgeMethod::Delete) => " `y` delete for good · any other key cancels",
+        Mode::ConfirmUnshare(..) => " `y` delete it from the share server · any other key keeps it online",
     };
     let area = crate::ui::app_area(f.area());
     let hint = wrap_keys(hint, area.width as usize);
@@ -645,6 +671,21 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         Mode::ConfirmDelete(method) => {
             let song = p.selected().expect("delete needs a song");
             draw_box(f, box_area, " DELETE SONG ", delete_question(song, *method), true);
+        }
+        Mode::ConfirmUnshare(name, record) => {
+            let lines = vec![
+                Line::styled(
+                    format!("Delete {name} from the share server too?"),
+                    Style::new().fg(YELLOW).add_modifier(Modifier::BOLD),
+                ),
+                Line::raw(""),
+                Line::raw("Its link stops working, every mix of it there goes,"),
+                Line::raw("and it leaves the band page."),
+                Line::styled(record.link.clone(), dim()),
+                Line::raw(""),
+                keyed_line("`y` / `n`", Style::new()),
+            ];
+            draw_box(f, box_area, " SHARED SONG ", lines, true);
         }
     }
 }
@@ -956,6 +997,32 @@ mod tests {
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
         for want in ["Delete demo for good?", "can't be undone", "y delete for good"] {
+            assert!(text.contains(want), "missing {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_shared_song_asks_about_its_link() {
+        let record = crate::share::ShareRecord {
+            server: "https://s".into(),
+            id: "i".into(),
+            link: "https://s/s/i".into(),
+            password: "p".into(),
+            band: None,
+            mix: None,
+        };
+        let mut p = Picker {
+            root: PathBuf::from("/songs"),
+            songs: vec![],
+            table: TableState::default(),
+            mode: Mode::ConfirmUnshare("demo".into(), record),
+            status: None,
+            choosing: false,
+        };
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw_picker(f, &mut p)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        for want in ["SHARED SONG", "Delete demo from the share server too?", "https://s/s/i", "keeps it online"] {
             assert!(text.contains(want), "missing {want:?}");
         }
     }

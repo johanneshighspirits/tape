@@ -146,7 +146,10 @@ band page that lists them all: Tejp shows it as a QR code and copies it, so
 the band needs one link and one password, and new songs show up there (`c`
 copies the song's own link instead). Sharing the song again updates the same
 link; if nothing in the mix changed, Tejp skips mixing and uploading and
-just shows the links. The server is a small Vercel app in
+just shows the links. `d` on the links (or `ctrl-d` on the password)
+deletes the song from the server: its link stops working and it leaves the
+band page. Deleting a shared song from the song list asks about its link
+too. The server is a small Vercel app in
 [`web/`](web/README.md), with the songs in a private bucket you choose;
 set it up once, then connect Tejp:
 
