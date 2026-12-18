@@ -1,3 +1,9 @@
+## What's new in 0.18.0
+
+- **Choose the input and output in settings.** Settings (`,`) has Input and Output rows: macOS's default or any device, with ← →. The song reopens with the new device; if it won't work, Tejp keeps the one you had.
+- **Songs open during a call.** With Bluetooth headphones in a Teams (or other) call, macOS uses their mic at 16 kHz and Tejp couldn't open a song. Now it records from the Mac's own microphone instead, and plays through the headphones.
+- **Help when the audio won't open.** The message says how to pick other devices: `tejp --list-devices`, then `tejp --input <#> --output <#>`.
+
 ## What's new in 0.17.0
 
 - **Performance mode.** In settings (`,`), choose to calm the screen while recording or while playing. Tejp then redraws about once a second, leaving more of the Mac to the audio: the counter counts whole seconds, the mixer meters stay dark and only light up red on clipping, and the input meters show a steady green average of the last second. Keys still answer at once. Good on older Macs, and on any Mac if you'd rather listen than watch.
