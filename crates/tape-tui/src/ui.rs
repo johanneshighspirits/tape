@@ -1063,8 +1063,8 @@ fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
                 ("g", "level check"),
                 ("u  U", "undo / redo take"),
             ],
-            // The song.
-            &[("e", "export L–R")],
+            // The song, and the input's level.
+            &[("e", "export L–R"), ("o", monitor), ("[  ]", "input volume")],
         ],
         Focus::Mixer => [
             // The track.
@@ -1077,7 +1077,7 @@ fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
             // Level and pan.
             &[("⇧↑ ⇧↓", "level ±1 dB"), ("⇧⌥↑ ⇧⌥↓", "level ±0.1 dB"), ("⇧← ⇧→", "pan ±10"), ("⇧⌥← ⇧⌥→", "pan ±1")],
             // Routing.
-            &[("m  s", "mute / solo"), ("i  I", "input channel"), ("o", monitor), ("k", "stereo / mono")],
+            &[("m  s", "mute / solo"), ("i  I", "input channel"), ("[  ]", "input volume"), ("k", "stereo / mono")],
         ],
         Focus::Counter => [
             // Moving.
@@ -1388,8 +1388,21 @@ fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
             let db = gain_to_db(level).max(-60.0);
             let text = if level <= 0.0 { "  -inf dB".to_string() } else { format!(" {db:>5.1} dB") };
             spans.push(Span::styled(text, Style::new()));
+            // The CLIP light keeps its place, so what follows doesn't jump.
             if app.input_clipping(t) {
                 spans.push(Span::styled(" CLIP ", lit(RED)));
+            } else {
+                spans.push(Span::raw("      "));
+            }
+            // The device's own volume for this input, before Tejp: [ ] turn it.
+            match app.input_volumes.get(&snap.tracks[t].input) {
+                Some(Some(v)) => {
+                    spans.push(Span::styled("  device ", dim()));
+                    spans.push(Span::raw(format!("{:+.1} dB ", v.db)));
+                    spans.extend(keyed("`[ ]`", dim()));
+                }
+                Some(None) => spans.push(Span::styled("  level on the device", dim())),
+                None => {}
             }
             Line::from(spans)
         })
@@ -1620,6 +1633,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("a", "arm / disarm; arm several tracks to record them together"),
         ("A", "disarm all tracks"),
         ("g", "level check: play for 5 s, then the gain is set or suggested"),
+        ("[  ]", "input volume on the audio device, before Tejp: lower it if CLIP shows (where macOS can)"),
         ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
         ("N", "rename the song (when stopped)"),
         ("enter", "track info: where the tracks have audio, is the counter free"),
@@ -2128,7 +2142,8 @@ mod tests {
             latency_frames: 0,
         };
         let mut app = App::new();
-        app.focus = Focus::Mixer;
+        // o is in the transport's keys, with recording.
+        app.focus = Focus::Transport;
         let mut deck = Deck::new(48_000);
         // A stereo pair makes the strips narrower; the MON line still fits.
         deck.handle(&Command::SetLink { track: 4, on: true });
@@ -2151,6 +2166,63 @@ mod tests {
             assert!(lines.iter().any(|l| l.contains(&format!("o       {next}"))), "{next}");
             assert!(!lines[1].contains("MON"), "not in the header any more");
         }
+    }
+
+    #[test]
+    fn brackets_set_the_input_volume_on_the_device_next_to_its_meter() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        use tape_engine::InputVolume;
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "MacBook Pro Microphone".into(),
+            output_name: "x".into(),
+            input_channels: 1,
+            latency_frames: 0,
+        };
+        let mut deck = Deck::new(48_000);
+        deck.handle(&Command::SetArm { track: 0, armed: true });
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        app.selected = 0;
+        let screen = |app: &App| {
+            let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+            term.draw(|f| draw(f, app, &snap, &info, None)).unwrap();
+            let buf = term.backend().buffer();
+            (0..44).map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>()
+        };
+        let press =
+            |app: &mut App, c| app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &snap, &info);
+
+        // Not read yet (or no track armed on it): nothing to turn.
+        press(&mut app, ']');
+        assert_eq!(app.input_volume_request, None);
+        assert!(matches!(app.status_text(), Some(Notice::Info(t)) if t.contains("Arm a track")));
+
+        // The Mac's mic: shown on the armed track's input line, a dB a step.
+        let mic = InputVolume { db: 3.0, min_db: -12.0, max_db: 12.0, all_inputs: true };
+        assert_eq!(mic.step(), 1.0);
+        assert_eq!(InputVolume { min_db: 0.0, max_db: 60.0, ..mic }.step(), 2.5);
+        assert_eq!(InputVolume { min_db: 0.0, max_db: 3.0, ..mic }.step(), 0.5);
+        app.input_volumes.insert(0, Some(mic));
+        let lines = screen(&app);
+        let line = lines.iter().find(|l| l.contains("in 1 → 1")).expect("input line");
+        assert!(line.contains("device +3.0 dB [ ]"), "{line}");
+        press(&mut app, '[');
+        assert_eq!(app.input_volume_request.take(), Some((0, 2.0)));
+        app.input_volumes.insert(0, Some(InputVolume { db: 12.0, ..mic }));
+        press(&mut app, ']');
+        assert_eq!(app.input_volume_request.take(), Some((0, 12.0)), "never past the end");
+
+        // An interface with a gain knob: say so.
+        app.input_volumes.insert(0, None);
+        assert!(screen(&app).iter().any(|l| l.contains("in 1 → 1") && l.contains("level on the device")));
+        press(&mut app, '[');
+        assert_eq!(app.input_volume_request, None);
+        assert!(matches!(app.status_text(), Some(Notice::Info(t)) if t.contains("gain knob")));
     }
 
     #[test]

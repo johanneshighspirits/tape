@@ -96,6 +96,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | a | arm / disarm the track (red lamp blinks); arm several to record them together |
 | A | disarm all tracks |
 | g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
+| [ ] | the selected track's input volume on the audio device, before Tejp: lower it if CLIP shows. The level shows on the armed track's input meter line; devices macOS can't change (most interfaces) say "level on the device": use their gain knob |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
 | N | rename the song (when stopped): its folder gets the new name too |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |

@@ -64,6 +64,23 @@ pub struct EngineOptions {
     pub latency_adjust_ms: f32,
 }
 
+/// An input's volume on the audio device, in dB (see `Engine::input_volume`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InputVolume {
+    pub db: f32,
+    pub min_db: f32,
+    pub max_db: f32,
+    /// One control for all the device's inputs (the Mac's mic has one).
+    pub all_inputs: bool,
+}
+
+impl InputVolume {
+    /// One step of ← →: a 24th of the range, in half dBs, at least 0.5 dB.
+    pub fn step(&self) -> f32 {
+        (((self.max_db - self.min_db) / 24.0) * 2.0).round().max(1.0) / 2.0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineInfo {
     pub project_name: String,
@@ -578,6 +595,30 @@ impl Engine {
             }
         };
         self.notices.push_back(Notice::Info(msg));
+    }
+
+    /// The audio device's own volume for input `ch` (0-based), before the
+    /// sound reaches Tejp, when macOS lets Tejp change it (the Mac's mic and
+    /// some USB mics do; interfaces mostly have a gain knob instead).
+    pub fn input_volume(&self, ch: u16) -> Option<InputVolume> {
+        let control = self.volume_control(ch)?;
+        Some(InputVolume {
+            db: ca::gain_db(&control)?,
+            min_db: control.min_db,
+            max_db: control.max_db,
+            all_inputs: control.element == 0,
+        })
+    }
+
+    /// Set input `ch`'s device volume (kept in its range); what it is after.
+    pub fn set_input_volume(&self, ch: u16, db: f32) -> Option<InputVolume> {
+        let control = self.volume_control(ch)?;
+        ca::set_gain_db(&control, db).ok()?;
+        self.input_volume(ch)
+    }
+
+    fn volume_control(&self, ch: u16) -> Option<ca::GainControl> {
+        (u32::from(ch) < self.input_device_channels).then(|| ca::input_gain_control(self.input_device, ch as u32))?
     }
 
     /// Seconds left in the running level check.

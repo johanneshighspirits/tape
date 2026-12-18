@@ -525,6 +525,7 @@ fn ui_loop(
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
     let mut upload: Option<share::Upload> = None;
     let mut removal: Option<share::Removal> = None;
+    let mut volume_read: Option<Instant> = None;
     // The fingerprint of the mix being exported to share, for its record.
     let mut sharing_mix: Option<String> = None;
     for track in &start.arm {
@@ -629,6 +630,17 @@ fn ui_loop(
         }
         if app.track_info {
             app.audio = std::array::from_fn(|t| engine.track_audio(t));
+        }
+        // The armed inputs' volumes on the audio device, read twice a second
+        // (macOS's own settings can change them too), and set with [ ].
+        if let Some((ch, db)) = app.input_volume_request.take() {
+            engine.set_input_volume(ch, db);
+            volume_read = None;
+        }
+        if volume_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            let inputs: std::collections::BTreeSet<u16> = snap.armed_tracks().map(|t| snap.tracks[t].input).collect();
+            app.input_volumes = inputs.into_iter().map(|ch| (ch, engine.input_volume(ch))).collect();
+            volume_read = Some(Instant::now());
         }
         if untitled && !asked_name {
             recorded |= snap.tracks.iter().any(|t| t.recording);

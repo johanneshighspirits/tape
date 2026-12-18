@@ -348,6 +348,11 @@ pub struct App {
     /// `y` in the share panel's delete question: the main loop takes the
     /// song off the share server.
     pub unshare_request: bool,
+    /// The input device's own volume for each armed track's input (None:
+    /// set on the device only), read by the main loop twice a second.
+    pub input_volumes: std::collections::BTreeMap<u16, Option<tape_engine::InputVolume>>,
+    /// `[` `]`: an input's new device volume, for the main loop to set.
+    pub input_volume_request: Option<(u16, f32)>,
     /// The phone remote panel (w) is open.
     pub phone_panel: bool,
     /// What the panel shows, filled in by the main loop.
@@ -426,6 +431,8 @@ impl App {
             share: None,
             share_password: String::new(),
             unshare_request: false,
+            input_volumes: Default::default(),
+            input_volume_request: None,
             phone_panel: false,
             phone: PhoneView::default(),
             own_network_request: None,
@@ -558,6 +565,13 @@ impl App {
 
     pub fn master_clipping(&self) -> bool {
         self.master_clip_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// The input `[` `]` turn: the selected track's, or with the master
+    /// selected the first armed track's (else track 1's).
+    pub fn volume_input(&self, snap: &Snapshot) -> u16 {
+        let track = if self.selected < NUM_TRACKS { self.selected } else { snap.armed_tracks().next().unwrap_or(0) };
+        snap.tracks[track].input
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, snap: &Snapshot, info: &EngineInfo) -> Vec<Command> {
@@ -1014,6 +1028,21 @@ impl App {
                 }
             }
             KeyCode::Char('g') => cmds.push(Command::CheckLevels),
+            // [ ]: the input's own volume on the audio device, before Tejp
+            // (what clips can only be turned down there).
+            KeyCode::Char(c @ ('[' | ']')) => {
+                let input = self.volume_input(snap);
+                match self.input_volumes.get(&input).copied() {
+                    Some(Some(v)) => {
+                        let step = if c == ']' { v.step() } else { -v.step() };
+                        self.input_volume_request = Some((input, (v.db + step).clamp(v.min_db, v.max_db)));
+                    }
+                    Some(None) => {
+                        self.info(format!("Input {}'s level is set on the device: turn its gain knob", input + 1))
+                    }
+                    None => self.info(format!("Arm a track on input {} to set its volume", input + 1)),
+                }
+            }
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
             KeyCode::Char(',') => {
                 self.track_info = false;
