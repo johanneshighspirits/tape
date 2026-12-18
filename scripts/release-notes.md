@@ -1,3 +1,9 @@
+## What's new in 0.19.0
+
+- **Delete a shared song.** In the share panel (`e s`), `d` takes the song off your share server, after asking: its link stops working, every mix of it there goes, and it leaves the band page. The song on your Mac stays.
+- **Deleting a song asks about its link.** Delete a shared song from the song list and Tejp asks whether to delete it from the share server too.
+- **Every mix is kept on the share site.** The band page lists each song with all its mixes under it, so the band can hear how a song grew; the song page switches between mixes from the same place. Both pages work from the keyboard. (Needs no new Tejp: it's on the server already.)
+
 ## What's new in 0.18.0
 
 - **Choose the input and output in settings.** Settings (`,`) has Input and Output rows: macOS's default or any device, with ← →. The song reopens with the new device; if it won't work, Tejp keeps the one you had.
