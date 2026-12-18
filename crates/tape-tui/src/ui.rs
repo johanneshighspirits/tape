@@ -219,6 +219,27 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, r
                 None,
                 format!("Smaller: less delay, more work. Now {:.1} ms round trip.", info.latency_ms()),
             ),
+            SettingsRow::Input | SettingsRow::Output => {
+                let input = *setting == SettingsRow::Input;
+                let (choice, devices, opened) = if input {
+                    (&app.input_choice, &app.inputs, &info.input_name)
+                } else {
+                    (&app.output_choice, &app.outputs, &info.output_name)
+                };
+                let named = choice.as_ref().map(|c| {
+                    devices.iter().find(|d| d.uid == *c || d.name.eq_ignore_ascii_case(c)).map_or(opened, |d| &d.name)
+                });
+                let value = match named {
+                    None => "macOS default".to_string(),
+                    Some(name) => truncate(name, 28),
+                };
+                let about = match named {
+                    None => format!("Follows macOS: now \"{opened}\". Changes while stopped."),
+                    Some(name) if name != opened => format!("Chosen, but opened \"{opened}\"."),
+                    Some(_) => "Changes while stopped: the song reopens with it.".to_string(),
+                };
+                (if input { "Input" } else { "Output" }, value, None, about)
+            }
             SettingsRow::Tape => (
                 "Tape saturation",
                 snap.tape.label().to_string(),
@@ -2136,11 +2157,64 @@ mod tests {
         assert!(text.contains("13.3 ms round trip"), "the help line, for the chosen row");
 
         assert!(app.handle_key(key(KeyCode::Left), &snap, &info).is_empty());
-        assert_eq!(app.buffer_change.take(), Some(64), "stopped: the song reopens with it");
+        assert_eq!(
+            app.audio_change.take(),
+            Some(crate::app::AudioChange::Buffer(64)),
+            "stopped: the song reopens with it"
+        );
         deck.handle(&Command::Play);
         let playing = deck.snapshot(true, [false; NUM_TRACKS]);
         app.handle_key(key(KeyCode::Left), &playing, &info);
-        assert_eq!(app.buffer_change, None, "not while the tape moves");
+        assert_eq!(app.audio_change, None, "not while the tape moves");
+    }
+
+    #[test]
+    fn input_and_output_devices_are_chosen_in_settings() {
+        use crate::app::{AudioChange, Device, SettingsRow, step_device};
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dev = |uid: &str, name: &str| Device { uid: uid.into(), name: name.into() };
+        let inputs = vec![dev("mic", "MacBook Pro Microphone"), dev("bose", "Bose QC Headphones")];
+        // macOS's default first, then each device; no wrapping round.
+        assert_eq!(step_device(&inputs, None, "x", true), Some("mic".into()));
+        assert_eq!(step_device(&inputs, None, "x", false), None);
+        assert_eq!(step_device(&inputs, Some("mic"), "x", true), Some("bose".into()));
+        assert_eq!(step_device(&inputs, Some("bose"), "x", true), Some("bose".into()));
+        assert_eq!(step_device(&inputs, Some("mic"), "x", false), None);
+        // A name typed after --input counts, and so does part of one (by what it opened).
+        assert_eq!(step_device(&inputs, Some("bose qc headphones"), "x", false), Some("mic".into()));
+        assert_eq!(step_device(&inputs, Some("2"), "Bose QC Headphones", false), Some("mic".into()));
+
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "MacBook Pro Microphone".into(),
+            output_name: "Bose QC Headphones".into(),
+            input_channels: 1,
+            latency_frames: 640,
+        };
+        let mut app = App::new();
+        app.inputs = inputs.clone();
+        app.outputs = vec![dev("spk", "MacBook Pro Speakers"), dev("bose", "Bose QC Headphones")];
+        app.output_choice = Some("bose".into());
+        app.settings = SettingsRow::ALL.iter().position(|r| *r == SettingsRow::Input);
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Input") && text.contains("macOS default"));
+        assert!(text.contains("Bose QC Headphones"), "the chosen output by name");
+        assert!(text.contains(r#"Follows macOS: now "MacBook Pro Microphone""#));
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_key(key(KeyCode::Right), &snap, &info);
+        assert_eq!(app.audio_change.take(), Some(AudioChange::Input(Some("mic".into()))));
+        app.handle_key(key(KeyCode::Down), &snap, &info);
+        app.handle_key(key(KeyCode::Left), &snap, &info);
+        assert_eq!(app.audio_change.take(), Some(AudioChange::Output(Some("spk".into()))));
+        app.handle_key(key(KeyCode::Right), &snap, &info);
+        assert_eq!(app.audio_change, None, "already the last one");
     }
 
     #[test]

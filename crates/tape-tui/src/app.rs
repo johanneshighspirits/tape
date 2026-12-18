@@ -126,8 +126,44 @@ pub enum SettingsRow {
     Pref(Pref),
     /// The audio buffer, for this Mac (in the config, not the prefs).
     Buffer,
+    /// The audio devices, for this Mac (in the config).
+    Input,
+    Output,
     Tape,
     Monitor,
+}
+
+/// An audio device to choose in settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub uid: String,
+    pub name: String,
+}
+
+/// A change to the audio setup, chosen in settings: the song closes and
+/// opens again with it. A device of None follows macOS's default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioChange {
+    Buffer(u32),
+    Input(Option<String>),
+    Output(Option<String>),
+}
+
+/// The choice after `now` (None: macOS's default, first) among `devices`,
+/// one step up or down. `now` is the saved choice: a device's uid or name
+/// (or a number or part of a name typed after --input), and `opened` the
+/// device it found.
+pub fn step_device(devices: &[Device], now: Option<&str>, opened: &str, up: bool) -> Option<String> {
+    let at = match now {
+        None => 0,
+        Some(c) => devices
+            .iter()
+            .position(|d| d.uid == c || d.name.eq_ignore_ascii_case(c))
+            .or_else(|| devices.iter().position(|d| d.name == opened))
+            .map_or(0, |i| i + 1),
+    };
+    let next = if up { (at + 1).min(devices.len()) } else { at.saturating_sub(1) };
+    next.checked_sub(1).map(|i| devices[i].uid.clone())
 }
 
 /// Audio buffer sizes to choose from, in samples: smaller is less delay and
@@ -145,7 +181,7 @@ pub fn step_buffer(now: u32, up: bool) -> u32 {
 }
 
 impl SettingsRow {
-    pub const ALL: [SettingsRow; 12] = [
+    pub const ALL: [SettingsRow; 14] = [
         SettingsRow::Pref(Pref::Highlight),
         SettingsRow::Pref(Pref::Accent),
         SettingsRow::Pref(Pref::Wind),
@@ -156,6 +192,8 @@ impl SettingsRow {
         SettingsRow::Pref(Pref::ScreenRate),
         SettingsRow::Pref(Pref::Performance),
         SettingsRow::Buffer,
+        SettingsRow::Input,
+        SettingsRow::Output,
         SettingsRow::Tape,
         SettingsRow::Monitor,
     ];
@@ -345,7 +383,13 @@ pub struct App {
     /// The name given: the song folder is renamed to it.
     pub song_renamed: Option<String>,
     /// A new audio buffer size chosen in settings: the song reopens with it.
-    pub buffer_change: Option<u32>,
+    pub audio_change: Option<AudioChange>,
+    /// Devices to choose from (filled by the main loop), and the saved
+    /// choices (None: macOS's default).
+    pub inputs: Vec<Device>,
+    pub outputs: Vec<Device>,
+    pub input_choice: Option<String>,
+    pub output_choice: Option<String>,
     pub song: SongView,
     /// Seconds left in a running level check.
     pub checking: Option<f32>,
@@ -395,7 +439,11 @@ impl App {
             renamed: None,
             song_name: None,
             song_renamed: None,
-            buffer_change: None,
+            audio_change: None,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            input_choice: None,
+            output_choice: None,
             song: SongView::default(),
             checking: None,
             started: Instant::now(),
@@ -479,6 +527,15 @@ impl App {
 
     pub fn input_clipping(&self, track: usize) -> bool {
         self.input_clip_until[track].is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Reopen the song with a new buffer or device, once stopped.
+    fn change_audio(&mut self, change: AudioChange, snap: &Snapshot) {
+        if snap.transport == TransportState::Stopped {
+            self.audio_change = Some(change);
+        } else {
+            self.info("Stop first: the audio restarts with the change");
+        }
     }
 
     pub fn track_clipping(&self, track: usize) -> bool {
@@ -600,11 +657,19 @@ impl App {
                         SettingsRow::Buffer => {
                             let frames = step_buffer(info.buffer_frames, up);
                             if frames != info.buffer_frames {
-                                if snap.transport == TransportState::Stopped {
-                                    self.buffer_change = Some(frames);
-                                } else {
-                                    self.info("Stop first: the audio restarts with a new buffer");
-                                }
+                                self.change_audio(AudioChange::Buffer(frames), snap);
+                            }
+                        }
+                        SettingsRow::Input => {
+                            let next = step_device(&self.inputs, self.input_choice.as_deref(), &info.input_name, up);
+                            if next != self.input_choice {
+                                self.change_audio(AudioChange::Input(next), snap);
+                            }
+                        }
+                        SettingsRow::Output => {
+                            let next = step_device(&self.outputs, self.output_choice.as_deref(), &info.output_name, up);
+                            if next != self.output_choice {
+                                self.change_audio(AudioChange::Output(next), snap);
                             }
                         }
                         SettingsRow::Tape => {

@@ -307,6 +307,8 @@ fn session(
         },
     };
     let mut last: Option<PathBuf> = None;
+    // The audio setup before a change in settings, while the song reopens.
+    let mut undo: Option<(Option<String>, Option<String>, u32)> = None;
     // Shown in the song picker: what moved when Tape became Tejp.
     let mut message = notice;
     loop {
@@ -331,14 +333,23 @@ fn session(
         });
         let engine = match opened {
             Ok(engine) => engine,
+            Err(e) if undo.is_some() => {
+                let Some((input, output, buffer)) = undo.take() else { unreachable!() };
+                (cfg.input, cfg.output, cfg.buffer) = (input, output, buffer);
+                cfg.save();
+                start.notice = Some(format!("Kept the audio as it was: {e}"));
+                next = Some(dir);
+                continue;
+            }
             Err(e) if use_picker => {
-                message = Some(format!("Couldn't open {}: {e}", config::tilde(&dir)));
+                message = Some(format!("Couldn't open {}: {e}{}", config::tilde(&dir), device_hint(&e)));
                 last = Some(dir);
                 start = Start::default();
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(format!("{e}{}", device_hint(&e))),
         };
+        undo = None;
         // Tejp's icon on the song's folder in Finder (on its own thread).
         tape_engine::folder_icon::mark(&dir);
         if cfg.last_song.as_ref() != Some(&dir) {
@@ -364,10 +375,25 @@ fn session(
                 start = resume;
                 continue;
             }
-            Outcome::Done(Leave::Rebuffer(frames, mut resume)) => {
-                cfg.buffer = frames;
+            Outcome::Done(Leave::Reopen(change, mut resume)) => {
+                // Should the song not open with the change, it opens again
+                // as it was.
+                undo = Some((cfg.input.clone(), cfg.output.clone(), cfg.buffer));
+                resume.settings = Some(match change {
+                    app::AudioChange::Buffer(frames) => {
+                        cfg.buffer = frames;
+                        app::SettingsRow::Buffer
+                    }
+                    app::AudioChange::Input(device) => {
+                        cfg.input = device;
+                        app::SettingsRow::Input
+                    }
+                    app::AudioChange::Output(device) => {
+                        cfg.output = device;
+                        app::SettingsRow::Output
+                    }
+                });
                 cfg.save();
-                resume.settings = true;
                 start = resume;
                 next = Some(dir.clone());
                 continue;
@@ -423,6 +449,16 @@ impl Look {
     }
 }
 
+/// After an error opening the audio (not the song's files): how to choose
+/// other devices.
+fn device_hint(error: &str) -> &'static str {
+    if error.starts_with("opening ") {
+        ""
+    } else {
+        ". To use other devices, quit and run  tejp --list-devices  then  tejp --input <#> --output <#>"
+    }
+}
+
 /// How a song opens: tracks to arm, where to put the counter, a message.
 #[derive(Default)]
 struct Start {
@@ -430,8 +466,8 @@ struct Start {
     locate: Option<u64>,
     selected: Option<usize>,
     notice: Option<String>,
-    /// Open with the settings page on the buffer row (after changing it there).
-    settings: bool,
+    /// Open with the settings page on this row (after changing it there).
+    settings: Option<app::SettingsRow>,
 }
 
 /// How the user left a song (besides quitting).
@@ -440,8 +476,9 @@ enum Leave {
     Songs,
     /// Named an untitled song: rename it and open it again like this.
     Rename(String, Start),
-    /// Chose a new audio buffer size: open the song again with it, like this.
-    Rebuffer(u32, Start),
+    /// Chose a new audio buffer size or device: open the song again with
+    /// it, like this.
+    Reopen(app::AudioChange, Start),
 }
 
 /// A folder for a new untitled song: "Untitled", or "Untitled 2"… if taken.
@@ -506,15 +543,22 @@ fn ui_loop(
     if let Some(text) = start.notice {
         app.info(text);
     }
-    if start.settings {
-        app.settings = app::SettingsRow::ALL.iter().position(|r| *r == app::SettingsRow::Buffer);
+    if let Some(row) = start.settings {
+        app.settings = app::SettingsRow::ALL.iter().position(|r| *r == row);
     }
+    // Devices to choose from in settings.
+    let devices = tape_engine::list_devices().unwrap_or_default();
+    let device = |d: &tape_engine::ca::DeviceInfo| app::Device { uid: d.uid.clone(), name: d.name.clone() };
+    app.inputs = devices.iter().filter(|d| d.inputs > 0).map(device).collect();
+    app.outputs = devices.iter().filter(|d| d.outputs > 0).map(device).collect();
+    app.input_choice = cfg.input.clone();
+    app.output_choice = cfg.output.clone();
     // An untitled song asks for a name once its first take is done.
     let untitled = is_untitled(&engine.info().project_name);
     let mut asked_name = false;
     let mut recorded = false;
     let mut rename: Option<String> = None;
-    let mut rebuffer: Option<u32> = None;
+    let mut rebuffer: Option<app::AudioChange> = None;
     // Performance mode draws only when something shown changes: a key, the
     // counter's second, the transport or arming, or after a while anyway.
     let mut drawn: Option<(Look, Instant)> = None;
@@ -625,8 +669,8 @@ fn ui_loop(
                         rename = Some(name);
                         break;
                     }
-                    if let Some(frames) = app.buffer_change.take() {
-                        rebuffer = Some(frames);
+                    if let Some(change) = app.audio_change.take() {
+                        rebuffer = Some(change);
                         break;
                     }
                     if let Some((track, name)) = app.renamed.take() {
@@ -656,12 +700,12 @@ fn ui_loop(
             locate: Some(snap.position),
             selected: Some(app.selected),
             notice: None,
-            settings: false,
+            settings: None,
         };
         drop(engine);
         return Ok(Outcome::Done(match (rename, rebuffer) {
             (Some(name), _) => Leave::Rename(name, resume),
-            (None, Some(frames)) => Leave::Rebuffer(frames, resume),
+            (None, Some(change)) => Leave::Reopen(change, resume),
             (None, None) => unreachable!("checked above"),
         }));
     }
