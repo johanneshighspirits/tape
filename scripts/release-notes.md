@@ -1,3 +1,8 @@
+## What's new in 0.22.0
+
+- **Track keys on the hardware remote.** Tap a track key on the Tejp remote to arm the track for recording, and hold it to solo the track. Tejp also takes the standard MMC track arm and mute messages, so other controllers can do the same.
+- **Track lights on the remote.** Tejp sends the remote which tracks are armed, muted and soloed, and how loud each one is, so a track's light shows green while it plays sound (or, armed, while its input does), like the phone remote.
+
 ## What's new in 0.21.0
 
 - **A hardware remote over USB-MIDI.** Tejp now talks to the Tejp remote, a box of transport keys, locators and a counter. Its locators L and R go to the song's start and end, and holding a locator key stores the current position there (MMC Move). Tejp sends the remote its position, whether it's playing or recording, and which locators are set, about ten times a second, to any MIDI device whose name starts with "Tejp remote". Turn on the MIDI remote in settings (`,`).
