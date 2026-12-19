@@ -1163,6 +1163,22 @@ impl App {
                 self.info(format!("{who}: track {} {what}", t + 1));
                 return cmds;
             }
+            Remote::SetArm(t, on) => {
+                let Some(ts) = snap.tracks.get(t as usize) else { return cmds };
+                if ts.armed != on {
+                    cmds.push(Command::SetArm { track: t, armed: on });
+                    self.info(format!("{who}: track {} {}", t + 1, if on { "armed" } else { "disarmed" }));
+                }
+                return cmds;
+            }
+            Remote::SetMute(t, on) => {
+                let Some(ts) = snap.tracks.get(t as usize) else { return cmds };
+                if ts.mute != on {
+                    cmds.push(Command::SetMute { track: t, on });
+                    self.info(format!("{who}: track {} {}", t + 1, if on { "muted" } else { "unmuted" }));
+                }
+                return cmds;
+            }
             Remote::SetSongStart => {
                 cmds.push(Command::SetSongStart(Some(snap.position)));
                 self.info(format!("{who}: L set here"));

@@ -37,6 +37,10 @@ pub enum Remote {
     SetSongEnd,
     /// Arm or disarm track 1–8 (0–7); a stereo pair as one.
     Arm(u8),
+    /// Arm (true) or disarm track 1–8 (0–7).
+    SetArm(u8, bool),
+    /// Mute (true) or unmute track 1–8 (0–7).
+    SetMute(u8, bool),
 }
 
 /// How the deck stands, for a hardware remote's counter and lamps: sent as a
@@ -114,6 +118,8 @@ impl Remote {
             Mmc::StoreRegister(4) => Remote::SetSongStart,
             Mmc::StoreRegister(5) => Remote::SetSongEnd,
             Mmc::StoreRegister(i) => Remote::StorePoint(i),
+            Mmc::Arm { track, on } => Remote::SetArm(track, on),
+            Mmc::Mute { track, on } => Remote::SetMute(track, on),
         }
     }
 

@@ -29,6 +29,16 @@ pub enum Mmc {
     /// Store the current position in register GP0–GP7 (0–7): MOVE from the
     /// selected time code (where the machine is) into the register.
     StoreRegister(u8),
+    /// Arm (record ready) or disarm track 1–8 (0–7).
+    Arm {
+        track: u8,
+        on: bool,
+    },
+    /// Mute or unmute track 1–8 (0–7).
+    Mute {
+        track: u8,
+        on: bool,
+    },
 }
 
 /// A standard MMC time: hours, minutes, seconds, frames and 1/100 frames at
@@ -76,6 +86,8 @@ impl MmcTime {
     }
 }
 
+const WRITE: u8 = 0x40;
+const MASKED_WRITE: u8 = 0x41;
 const LOCATE: u8 = 0x44;
 const MOVE: u8 = 0x4C;
 /// The field that holds the machine's current position.
@@ -85,6 +97,28 @@ const LOCATE_TARGET: u8 = 0x01;
 /// Field names of the general-purpose registers GP0–GP7.
 const GP0: u8 = 0x08;
 const GP7: u8 = 0x0F;
+/// Track bitmap registers.
+const RECORD_READY: u8 = 0x4F;
+const TRACK_MUTE: u8 = 0x62;
+/// Tejp's tracks.
+const TRACKS: u8 = 8;
+
+/// Where track `t` (0-based) is in a standard MMC track bitmap: byte 0 holds
+/// video, a reserved bit, time code and aux tracks A and B in bits 0–4, then
+/// tracks 1 and 2; each byte after holds 7 more tracks.
+fn track_bit(t: u8) -> (usize, u8) {
+    let n = t as usize + 5;
+    (n / 7, 1 << (n % 7))
+}
+
+/// The arm or mute command for a track bitmap register.
+fn track_cmd(register: u8, track: u8, on: bool) -> Option<Mmc> {
+    match register {
+        RECORD_READY => Some(Mmc::Arm { track, on }),
+        TRACK_MUTE => Some(Mmc::Mute { track, on }),
+        _ => None,
+    }
+}
 
 /// The commands in one complete SysEx message (`F0 … F7`). Anything that is
 /// not MMC, or that Tape does not use, gives nothing.
@@ -104,6 +138,28 @@ pub fn parse(msg: &[u8]) -> Vec<Mmc> {
             let Some(&count) = body.get(i) else { break };
             let data = body.get(i + 1..i + 1 + count as usize).unwrap_or(&[]);
             i += 1 + count as usize;
+            if cmd == WRITE {
+                // Register, then its whole bitmap: every track it covers.
+                if let [register, bitmap @ ..] = data {
+                    for t in 0..TRACKS {
+                        let (byte, bit) = track_bit(t);
+                        if let Some(&b) = bitmap.get(byte) {
+                            out.extend(track_cmd(*register, t, b & bit != 0));
+                        }
+                    }
+                }
+            }
+            if cmd == MASKED_WRITE {
+                // Register, byte number, mask, data: only the masked bits.
+                if let [register, byte, mask, value, ..] = data {
+                    for t in 0..TRACKS {
+                        let (b, bit) = track_bit(t);
+                        if b == *byte as usize && mask & bit != 0 {
+                            out.extend(track_cmd(*register, t, value & bit != 0));
+                        }
+                    }
+                }
+            }
             if cmd == MOVE {
                 // Destination, then source.
                 if let [dest, SELECTED_TIME_CODE, ..] = data
@@ -219,6 +275,28 @@ mod tests {
         assert_eq!(parse(&msg), [Mmc::StoreRegister(4)]);
         // From another register, not from where the machine is: not a store.
         assert!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x4C, 0x02, 0x0C, 0x08, 0xF7]).is_empty());
+    }
+
+    #[test]
+    fn arm_and_mute_tracks() {
+        // MASKED WRITE to RECORD READY: byte 0, track 1 (bit 5) on.
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x41, 0x04, 0x4F, 0x00, 0x20, 0x20, 0xF7];
+        assert_eq!(parse(&msg), [Mmc::Arm { track: 0, on: true }]);
+        // Track 3 is byte 1, bit 0; track 8 byte 1, bit 5. Mute 8 off.
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x41, 0x04, 0x62, 0x01, 0x20, 0x00, 0xF7];
+        assert_eq!(parse(&msg), [Mmc::Mute { track: 7, on: false }]);
+        // WRITE the whole bitmap: tracks 2 and 3 armed, the rest not.
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x40, 0x03, 0x4F, 0x40, 0x01, 0xF7];
+        let on: Vec<bool> = parse(&msg)
+            .into_iter()
+            .map(|c| match c {
+                Mmc::Arm { on, .. } => on,
+                c => panic!("{c:?}"),
+            })
+            .collect();
+        assert_eq!(on, [false, true, true, false, false, false, false, false]);
+        // Another register (e.g. 0x53 TRACK SYNC MONITOR): nothing.
+        assert!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x41, 0x04, 0x53, 0x00, 0x20, 0x20, 0xF7]).is_empty());
     }
 
     #[test]
