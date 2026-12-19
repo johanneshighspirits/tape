@@ -1,3 +1,8 @@
+## What's new in 0.21.0
+
+- **A hardware remote over USB-MIDI.** Tejp now talks to the Tejp remote, a box of transport keys, locators and a counter. Its locators L and R go to the song's start and end, and holding a locator key stores the current position there (MMC Move). Tejp sends the remote its position, whether it's playing or recording, and which locators are set, about ten times a second, to any MIDI device whose name starts with "Tejp remote". Turn on the MIDI remote in settings (`,`).
+- **"remote connected"** in the status line, since the phone page isn't the only remote any more.
+
 ## What's new in 0.20.0
 
 - **Input volume from the keyboard.** `[` and `]` turn the selected track's input down and up on the audio device itself, before the sound reaches Tejp: that's where clipping happens, so that's where to lower it. The level shows at the end of the armed track's input meter line, so you watch the meter as you turn it. Works where macOS allows it, like the Mac's own mic; for interfaces with a gain knob, the line says to use the knob.
