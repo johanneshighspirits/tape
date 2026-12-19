@@ -196,6 +196,7 @@ fn remote_status(app: &App, snap: &Snapshot, sample_rate: u32) -> RemoteStatus {
         locators: points | 1 << 4 | 1 << 5,
         armed: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.armed)),
         muted: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.mute)),
+        soloed: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.solo)),
         // Per track; both sides of a stereo pair get the pair's level.
         signal: {
             let mut sig = [0u8; 8];
@@ -272,12 +273,13 @@ mod tests {
         snap.position = 48_000 * 3 + 24_000;
         snap.locates[1] = Some(1000);
         snap.tracks[2].mute = true;
+        snap.tracks[5].solo = true;
         let app = App::new();
         let s = remote_status(&app, &snap, 48_000);
         assert_eq!(s.position_ms, 3500);
         assert!(!s.playing && !s.recording && !s.winding);
         assert_eq!(s.locators, 0b11_0010);
-        assert_eq!((s.armed, s.muted), (0b1000_0000, 0b0000_0100));
+        assert_eq!((s.armed, s.muted, s.soloed), (0b1000_0000, 0b0000_0100, 0b0010_0000));
         assert_eq!(s.signal, [0; 8], "silence");
         let mut app = App::new();
         app.track_levels = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];

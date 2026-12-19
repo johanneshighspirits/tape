@@ -1179,6 +1179,14 @@ impl App {
                 }
                 return cmds;
             }
+            Remote::SetSolo(t, on) => {
+                let Some(ts) = snap.tracks.get(t as usize) else { return cmds };
+                if ts.solo != on {
+                    cmds.push(Command::SetSolo { track: t, on });
+                    self.info(format!("{who}: track {} {}", t + 1, if on { "soloed" } else { "unsoloed" }));
+                }
+                return cmds;
+            }
             Remote::SetSongStart => {
                 cmds.push(Command::SetSongStart(Some(snap.position)));
                 self.info(format!("{who}: L set here"));

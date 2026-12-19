@@ -34,6 +34,12 @@ pub enum Mmc {
         track: u8,
         on: bool,
     },
+    /// Solo or unsolo track 1–8 (0–7). Not MMC, which has no solo: tejp's
+    /// own message, read along with it (see `parse`).
+    Solo {
+        track: u8,
+        on: bool,
+    },
     /// Mute or unmute track 1–8 (0–7).
     Mute {
         track: u8,
@@ -122,8 +128,18 @@ fn track_cmd(register: u8, track: u8, on: bool) -> Option<Mmc> {
 
 /// The commands in one complete SysEx message (`F0 … F7`). Anything that is
 /// not MMC, or that Tape does not use, gives nothing.
+///
+/// Also reads tejp's own solo message, which the hardware remote sends: MMC
+/// has none. `F0 7D 'T' 'J' 01 02 <track 0–7> <on 0/1> F7` (7D is MIDI's
+/// non-commercial ID, 'T' 'J' tejp, version 1, message 2: solo).
 pub fn parse(msg: &[u8]) -> Vec<Mmc> {
     let mut out = Vec::new();
+    if let [0xF0, 0x7D, b'T', b'J', 0x01, 0x02, track, on, 0xF7] = *msg {
+        if track < TRACKS {
+            out.push(Mmc::Solo { track, on: on != 0 });
+        }
+        return out;
+    }
     let body = match msg {
         [0xF0, 0x7F, _device, 0x06, rest @ ..] => rest,
         _ => return out,
@@ -275,6 +291,14 @@ mod tests {
         assert_eq!(parse(&msg), [Mmc::StoreRegister(4)]);
         // From another register, not from where the machine is: not a store.
         assert!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x4C, 0x02, 0x0C, 0x08, 0xF7]).is_empty());
+    }
+
+    #[test]
+    fn tejps_solo_message() {
+        assert_eq!(parse(&[0xF0, 0x7D, b'T', b'J', 0x01, 0x02, 0x02, 0x01, 0xF7]), [Mmc::Solo { track: 2, on: true }]);
+        assert_eq!(parse(&[0xF0, 0x7D, b'T', b'J', 0x01, 0x02, 0x07, 0x00, 0xF7]), [Mmc::Solo { track: 7, on: false }]);
+        assert!(parse(&[0xF0, 0x7D, b'T', b'J', 0x01, 0x02, 0x08, 0x01, 0xF7]).is_empty(), "no track 9");
+        assert!(parse(&[0xF0, 0x7D, b'X', b'Y', 0x01, 0x02, 0x02, 0x01, 0xF7]).is_empty(), "someone else's");
     }
 
     #[test]

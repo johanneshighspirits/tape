@@ -41,6 +41,8 @@ pub enum Remote {
     SetArm(u8, bool),
     /// Mute (true) or unmute track 1–8 (0–7).
     SetMute(u8, bool),
+    /// Solo (true) or unsolo track 1–8 (0–7).
+    SetSolo(u8, bool),
 }
 
 /// How the deck stands, for a hardware remote's counter and lamps: sent as a
@@ -59,6 +61,7 @@ pub struct RemoteStatus {
     /// Tracks 1–8, bit 0 is track 1.
     pub armed: u8,
     pub muted: u8,
+    pub soloed: u8,
     /// How much sound each track has, 0–3 (none, faint, there, strong):
     /// what comes in on an armed track, else what it plays. For the lights,
     /// like the phone remote's.
@@ -66,10 +69,10 @@ pub struct RemoteStatus {
 }
 
 impl RemoteStatus {
-    /// The status message, 21 bytes:
+    /// The status message, 23 bytes:
     ///
     /// ```text
-    /// F0 7D 'T' 'J' 01 01  p0 p1 p2 p3 p4  flags  locs  armlo armhi  mutelo mutehi  s0 s1 s2  F7
+    /// F0 7D 'T' 'J' 01 01  p0 p1 p2 p3 p4  flags  locs  armlo armhi  mutelo mutehi  s0 s1 s2  sololo solohi  F7
     /// ```
     ///
     /// 7D is MIDI's non-commercial ID, 'T' 'J' says it is tejp's, then version
@@ -79,7 +82,7 @@ impl RemoteStatus {
     /// in bit 0 of `hi`. The signal levels take 2 bits a track, 3 tracks a
     /// byte: s0 tracks 1–3 (track 1 in bits 0–1), s1 tracks 4–6, s2 tracks
     /// 7–8. The hardware remote decodes exactly this.
-    pub fn sysex(&self) -> [u8; 21] {
+    pub fn sysex(&self) -> [u8; 23] {
         let pos = self.position_ms.min((1 << 35) - 1);
         let p = |shift: u32| ((pos >> shift) & 0x7F) as u8;
         let flags = self.playing as u8
@@ -97,6 +100,7 @@ impl RemoteStatus {
             self.armed & 0x7F, self.armed >> 7,
             self.muted & 0x7F, self.muted >> 7,
             sig(0), sig(3), sig(6),
+            self.soloed & 0x7F, self.soloed >> 7,
             0xF7,
         ];
         msg
@@ -132,6 +136,7 @@ impl Remote {
             Mmc::StoreRegister(i) => Remote::StorePoint(i),
             Mmc::Arm { track, on } => Remote::SetArm(track, on),
             Mmc::Mute { track, on } => Remote::SetMute(track, on),
+            Mmc::Solo { track, on } => Remote::SetSolo(track, on),
         }
     }
 
@@ -212,6 +217,7 @@ mod tests {
             armed: 0b1000_0011,
             muted: 0b0000_1000,
             signal: [3, 0, 1, 2, 0, 0, 1, 3],
+            soloed: 0b1000_0100,
         };
         let pos = 207_412u32;
         #[rustfmt::skip]
@@ -219,14 +225,21 @@ mod tests {
             0xF0, 0x7D, b'T', b'J', 0x01, 0x01,
             0, (pos >> 21 & 0x7F) as u8, (pos >> 14 & 0x7F) as u8, (pos >> 7 & 0x7F) as u8, (pos & 0x7F) as u8,
             0x0B, 0x13, 0x03, 0x01, 0x08, 0x00,
-            0b01_00_11, 0b00_00_10, 0b11_01, 0xF7,
+            0b01_00_11, 0b00_00_10, 0b11_01, 0x04, 0x01, 0xF7,
         ];
         assert_eq!(s.sysex(), want);
         // Every data byte stays under 0x80, even at the extremes.
-        let max =
-            RemoteStatus { position_ms: u64::MAX, locators: 0xFF, armed: 0xFF, muted: 0xFF, signal: [0xFF; 8], ..s };
+        let max = RemoteStatus {
+            position_ms: u64::MAX,
+            locators: 0xFF,
+            armed: 0xFF,
+            muted: 0xFF,
+            signal: [0xFF; 8],
+            soloed: 0xFF,
+            ..s
+        };
         let bytes = max.sysex();
-        assert!(bytes[1..20].iter().all(|&b| b < 0x80));
+        assert!(bytes[1..22].iter().all(|&b| b < 0x80));
         assert_eq!(&bytes[6..11], &[0x7F; 5], "a position past 35 bits saturates");
     }
 }
