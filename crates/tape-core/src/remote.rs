@@ -39,6 +39,61 @@ pub enum Remote {
     Arm(u8),
 }
 
+/// How the deck stands, for a hardware remote's counter and lamps: sent as a
+/// SysEx of tejp's own (see `sysex`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RemoteStatus {
+    pub position_ms: u64,
+    pub playing: bool,
+    pub recording: bool,
+    /// Rewinding or fast forwarding.
+    pub winding: bool,
+    /// Record from a remote is allowed in settings.
+    pub record_allowed: bool,
+    /// Which locators can be gone to: bits 0–3 points 1–4, bit 4 L, bit 5 R.
+    pub locators: u8,
+    /// Tracks 1–8, bit 0 is track 1.
+    pub armed: u8,
+    pub muted: u8,
+}
+
+impl RemoteStatus {
+    /// The status message, 18 bytes:
+    ///
+    /// ```text
+    /// F0 7D 'T' 'J' 01 01  p0 p1 p2 p3 p4  flags  locs  armlo armhi  mutelo mutehi  F7
+    /// ```
+    ///
+    /// 7D is MIDI's non-commercial ID, 'T' 'J' says it is tejp's, then version
+    /// 1 and message 1 (status). The position is in ms, 7 bits a byte, most
+    /// significant first. Flags: bit 0 playing, 1 recording, 2 winding, 3
+    /// record allowed. A track byte pair holds tracks 1–7 in `lo` and track 8
+    /// in bit 0 of `hi`. The hardware remote decodes exactly this.
+    pub fn sysex(&self) -> [u8; 18] {
+        let pos = self.position_ms.min((1 << 35) - 1);
+        let p = |shift: u32| ((pos >> shift) & 0x7F) as u8;
+        let flags = self.playing as u8
+            | (self.recording as u8) << 1
+            | (self.winding as u8) << 2
+            | (self.record_allowed as u8) << 3;
+        #[rustfmt::skip]
+        let msg = [
+            0xF0, 0x7D, b'T', b'J', 0x01, 0x01,
+            p(28), p(21), p(14), p(7), p(0),
+            flags, self.locators & 0x3F,
+            self.armed & 0x7F, self.armed >> 7,
+            self.muted & 0x7F, self.muted >> 7,
+            0xF7,
+        ];
+        msg
+    }
+
+    /// The same apart from the position (which moves all the time).
+    pub fn same_but_position(&self, other: &RemoteStatus) -> bool {
+        RemoteStatus { position_ms: 0, ..*self } == RemoteStatus { position_ms: 0, ..*other }
+    }
+}
+
 impl Remote {
     /// An MMC command; locate times become frames at `sample_rate`.
     pub fn from_mmc(mmc: Mmc, sample_rate: u32) -> Remote {
@@ -51,7 +106,14 @@ impl Remote {
             Mmc::RecordStrobe => Remote::Record,
             Mmc::RecordExit => Remote::PunchOut,
             Mmc::Locate(t) => Remote::Locate(t.to_frames(sample_rate)),
+            // GP0–GP3 are points 1–4, GP4 is L and GP5 is R (the hardware
+            // remote's locator keys).
+            Mmc::LocateRegister(4) => Remote::SongStart,
+            Mmc::LocateRegister(5) => Remote::SongEnd,
             Mmc::LocateRegister(i) => Remote::LocatePoint(i),
+            Mmc::StoreRegister(4) => Remote::SetSongStart,
+            Mmc::StoreRegister(5) => Remote::SetSongEnd,
+            Mmc::StoreRegister(i) => Remote::StorePoint(i),
         }
     }
 
@@ -113,5 +175,37 @@ mod tests {
         assert_eq!(Remote::from_name("a0"), None);
         assert_eq!(Remote::from_mmc(Mmc::DeferredPlay, 48_000), Remote::Play);
         assert_eq!(Remote::from_mmc(Mmc::LocateRegister(1), 48_000), Remote::LocatePoint(1));
+        assert_eq!(Remote::from_mmc(Mmc::LocateRegister(4), 48_000), Remote::SongStart);
+        assert_eq!(Remote::from_mmc(Mmc::LocateRegister(5), 48_000), Remote::SongEnd);
+        assert_eq!(Remote::from_mmc(Mmc::StoreRegister(3), 48_000), Remote::StorePoint(3));
+        assert_eq!(Remote::from_mmc(Mmc::StoreRegister(4), 48_000), Remote::SetSongStart);
+        assert_eq!(Remote::from_mmc(Mmc::StoreRegister(5), 48_000), Remote::SetSongEnd);
+    }
+
+    #[test]
+    fn status_message_layout() {
+        let s = RemoteStatus {
+            position_ms: 207_412,
+            playing: true,
+            recording: true,
+            winding: false,
+            record_allowed: true,
+            locators: 0b01_0011,
+            armed: 0b1000_0011,
+            muted: 0b0000_1000,
+        };
+        let pos = 207_412u32;
+        #[rustfmt::skip]
+        let want = [
+            0xF0, 0x7D, b'T', b'J', 0x01, 0x01,
+            0, (pos >> 21 & 0x7F) as u8, (pos >> 14 & 0x7F) as u8, (pos >> 7 & 0x7F) as u8, (pos & 0x7F) as u8,
+            0x0B, 0x13, 0x03, 0x01, 0x08, 0x00, 0xF7,
+        ];
+        assert_eq!(s.sysex(), want);
+        // Every data byte stays under 0x80, even at the extremes.
+        let max = RemoteStatus { position_ms: u64::MAX, locators: 0xFF, armed: 0xFF, muted: 0xFF, ..s };
+        let bytes = max.sysex();
+        assert!(bytes[1..17].iter().all(|&b| b < 0x80));
+        assert_eq!(&bytes[6..11], &[0x7F; 5], "a position past 35 bits saturates");
     }
 }

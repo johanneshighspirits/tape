@@ -10,7 +10,7 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use tape_core::remote::Remote;
+use tape_core::remote::{Remote, RemoteStatus};
 use tape_core::{NUM_LOCATES, Snapshot, TransportState};
 use tape_engine::EngineInfo;
 use tape_engine::midi::MidiInput;
@@ -30,7 +30,13 @@ pub struct Remotes {
     error: Option<String>,
     addrs: Vec<(String, Ipv4Addr)>,
     addrs_at: Option<Instant>,
+    /// The status last sent to hardware remotes, and when.
+    sent: Option<(RemoteStatus, Instant)>,
 }
+
+/// How often hardware remotes hear the status when nothing changes but the
+/// position (a change of anything else goes out at once).
+const STATUS_EVERY: Duration = Duration::from_millis(100);
 
 impl Remotes {
     /// Starts MIDI if it is on in the preferences; the phone remote waits.
@@ -42,6 +48,7 @@ impl Remotes {
             error: None,
             addrs: Vec::new(),
             addrs_at: None,
+            sent: None,
         }
     }
 
@@ -100,6 +107,15 @@ impl Remotes {
         let mut cmds: Vec<(RemoteFrom, Remote)> = Vec::new();
         if let Some(midi) = &self.midi {
             cmds.extend(midi.take().into_iter().map(|m| (RemoteFrom::Midi, Remote::from_mmc(m, info.sample_rate))));
+            let now = remote_status(app, snap, info.sample_rate);
+            let due = match &self.sent {
+                Some((last, at)) => !last.same_but_position(&now) || at.elapsed() >= STATUS_EVERY,
+                None => true,
+            };
+            if due {
+                midi.send_to_remotes(&now.sysex());
+                self.sent = Some((now, Instant::now()));
+            }
         }
         if let Some(web) = &self.web {
             cmds.extend(web.take().into_iter().map(|r| (RemoteFrom::Phone, r)));
@@ -166,6 +182,23 @@ fn signal(app: &App, snap: &Snapshot, t: usize, stereo: bool) -> u8 {
     }
 }
 
+/// What a hardware remote shows (its counter; later its lamps).
+fn remote_status(app: &App, snap: &Snapshot, sample_rate: u32) -> RemoteStatus {
+    let bits = |f: &dyn Fn(usize) -> bool| (0..8).filter(|&t| f(t)).fold(0u8, |b, t| b | 1 << t);
+    let points = (0..NUM_LOCATES).filter(|&i| snap.locates[i].is_some()).fold(0u8, |b, i| b | 1 << i);
+    RemoteStatus {
+        position_ms: snap.position * 1000 / sample_rate.max(1) as u64,
+        playing: matches!(snap.transport, TransportState::Playing | TransportState::Recording),
+        recording: snap.transport == TransportState::Recording,
+        winding: matches!(snap.transport, TransportState::Rewinding | TransportState::FastForwarding),
+        record_allowed: app.prefs.remote_record,
+        // L and R can always be gone to: automatic ones are the tape's ends.
+        locators: points | 1 << 4 | 1 << 5,
+        armed: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.armed)),
+        muted: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.mute)),
+    }
+}
+
 /// What the phone page shows (see `remote.html`).
 fn status_json(app: &App, snap: &Snapshot, info: &EngineInfo) -> String {
     let state = match snap.transport {
@@ -220,5 +253,21 @@ mod tests {
         // 1 loud, 2 faint, 3 armed: its input (faint), not what it plays,
         // 4 silent, 5 + 6 the louder side, 7 under -50 dB, 8 silent.
         assert_eq!(sig, [3, 1, 1, 0, 2, 0, 0]);
+    }
+
+    #[test]
+    fn hardware_remote_status() {
+        let mut deck = Deck::new(48_000);
+        deck.handle(&Command::SetArm { track: 7, armed: true });
+        let mut snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        snap.position = 48_000 * 3 + 24_000;
+        snap.locates[1] = Some(1000);
+        snap.tracks[2].mute = true;
+        let app = App::new();
+        let s = remote_status(&app, &snap, 48_000);
+        assert_eq!(s.position_ms, 3500);
+        assert!(!s.playing && !s.recording && !s.winding);
+        assert_eq!(s.locators, 0b11_0010);
+        assert_eq!((s.armed, s.muted), (0b1000_0000, 0b0000_0100));
     }
 }

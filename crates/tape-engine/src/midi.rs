@@ -1,5 +1,6 @@
-//! MIDI input for remote control: MIDI Machine Control (MMC) from every MIDI
-//! source, such as an audio interface's MIDI in.
+//! MIDI for remote control: MIDI Machine Control (MMC) in from every MIDI
+//! source, such as an audio interface's MIDI in, and the deck's status out to
+//! hardware remotes (MIDI destinations named "Tejp remote...").
 //!
 //! Minimal hand-written CoreMIDI bindings, like `ca.rs`: only calls that exist
 //! since Mac OS X 10.0, so this also runs on Yosemite (the Rust MIDI crates may
@@ -74,13 +75,31 @@ unsafe extern "C" {
     fn MIDISourceCreate(client: MIDIClientRef, name: CFStringRef, out: *mut MIDIEndpointRef) -> OSStatus;
     fn MIDIReceived(source: MIDIEndpointRef, packets: *const MIDIPacketList) -> OSStatus;
     fn MIDIEndpointDispose(endpoint: MIDIEndpointRef) -> OSStatus;
+    fn MIDIOutputPortCreate(client: MIDIClientRef, name: CFStringRef, out: *mut MIDIPortRef) -> OSStatus;
+    fn MIDIGetNumberOfDestinations() -> usize;
+    fn MIDIGetDestination(index: usize) -> MIDIEndpointRef;
+    #[cfg(test)]
+    fn MIDIDestinationCreate(
+        client: MIDIClientRef,
+        name: CFStringRef,
+        read: MIDIReadProc,
+        refcon: *mut c_void,
+        out: *mut MIDIEndpointRef,
+    ) -> OSStatus;
+    fn MIDISend(port: MIDIPortRef, dest: MIDIEndpointRef, packets: *const MIDIPacketList) -> OSStatus;
 }
+
+/// Destinations whose name starts with this (any case) get the status.
+const REMOTE_DESTINATION: &str = "tejp remote";
 
 /// Commands not collected yet are dropped past this many.
 const QUEUE_MAX: usize = 64;
 
 struct State {
     port: AtomicU32,
+    out_port: AtomicU32,
+    /// Hardware remotes to send the status to.
+    remotes: Mutex<Vec<MIDIEndpointRef>>,
     /// One reader per source, so split SysEx from two sources can't mix.
     readers: Mutex<HashMap<MIDIEndpointRef, MmcReader>>,
     events: Mutex<VecDeque<Mmc>>,
@@ -172,6 +191,27 @@ fn reconnect(state: &State) {
         }
     }
     state.readers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    drop(sources);
+
+    let mut remotes = state.remotes.lock().unwrap_or_else(|e| e.into_inner());
+    remotes.clear();
+    for i in 0..unsafe { MIDIGetNumberOfDestinations() } {
+        let dest = unsafe { MIDIGetDestination(i) };
+        if dest != 0 && name_of(dest).to_lowercase().starts_with(REMOTE_DESTINATION) {
+            remotes.push(dest);
+        }
+    }
+}
+
+/// One MIDI message (at most 256 bytes) as a packet list, timestamp 0 (now).
+fn packet_list(bytes: &[u8]) -> [u8; 4 + 8 + 2 + 256 + 4] {
+    let len = bytes.len().min(256);
+    // u32 count, u64 timestamp, u16 length, the bytes.
+    let mut buf = [0u8; 4 + 8 + 2 + 256 + 4];
+    buf[..4].copy_from_slice(&1u32.to_ne_bytes());
+    buf[12..14].copy_from_slice(&(len as u16).to_ne_bytes());
+    buf[14..14 + len].copy_from_slice(&bytes[..len]);
+    buf
 }
 
 impl MidiInput {
@@ -179,6 +219,8 @@ impl MidiInput {
     pub fn start() -> Self {
         let state = Arc::new(State {
             port: AtomicU32::new(0),
+            out_port: AtomicU32::new(0),
+            remotes: Mutex::new(Vec::new()),
             readers: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             sources: Mutex::new(Vec::new()),
@@ -207,6 +249,21 @@ impl MidiInput {
         self.state.sources.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, n)| n.clone()).collect()
     }
 
+    /// Send a message (at most 256 bytes) to every hardware remote plugged
+    /// in. Returns how many it went to.
+    pub fn send_to_remotes(&self, bytes: &[u8]) -> usize {
+        let port = self.state.out_port.load(Ordering::Acquire);
+        if port == 0 {
+            return 0;
+        }
+        let buf = packet_list(bytes);
+        let remotes = self.state.remotes.lock().unwrap_or_else(|e| e.into_inner());
+        remotes
+            .iter()
+            .filter(|&&dest| unsafe { MIDISend(port, dest, buf.as_ptr() as *const MIDIPacketList) } == 0)
+            .count()
+    }
+
     /// Why MIDI is not working, if it isn't.
     pub fn error(&self) -> Option<String> {
         self.state.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -230,6 +287,16 @@ fn run(st: Arc<State>) {
         unsafe { MIDIClientDispose(client) };
         return fail(format!("MIDI input failed (error {status})"));
     }
+    let mut out_port = 0;
+    let status = unsafe { MIDIOutputPortCreate(client, port_name.as_concrete_TypeRef(), &mut out_port) };
+    if status != 0 {
+        unsafe {
+            MIDIPortDispose(port);
+            MIDIClientDispose(client);
+        }
+        return fail(format!("MIDI output failed (error {status})"));
+    }
+    st.out_port.store(out_port, Ordering::Release);
     st.port.store(port, Ordering::Release);
     reconnect(&st);
     *st.run_loop.lock().unwrap_or_else(|e| e.into_inner()) = Some(CFRunLoop::get_current());
@@ -245,7 +312,10 @@ fn run(st: Arc<State>) {
     }
     st.run_loop.lock().unwrap_or_else(|e| e.into_inner()).take();
     st.port.store(0, Ordering::Release);
+    st.out_port.store(0, Ordering::Release);
+    st.remotes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     unsafe {
+        MIDIPortDispose(out_port);
         MIDIPortDispose(port);
         MIDIClientDispose(client);
     }
@@ -293,12 +363,7 @@ impl VirtualSource {
 
     /// Send bytes (one MIDI message or SysEx, at most 256 bytes) from the source.
     pub fn send(&self, bytes: &[u8]) -> Result<(), String> {
-        let len = bytes.len().min(256);
-        // u32 count, u64 timestamp (0: now), u16 length, the bytes.
-        let mut buf = [0u8; 4 + 8 + 2 + 256 + 4];
-        buf[..4].copy_from_slice(&1u32.to_ne_bytes());
-        buf[12..14].copy_from_slice(&(len as u16).to_ne_bytes());
-        buf[14..14 + len].copy_from_slice(&bytes[..len]);
+        let buf = packet_list(bytes);
         let status = unsafe { MIDIReceived(self.source, buf.as_ptr() as *const MIDIPacketList) };
         if status == 0 { Ok(()) } else { Err(format!("MIDI send failed (error {status})")) }
     }
@@ -345,5 +410,44 @@ mod tests {
         assert_eq!(got, Some(vec![Mmc::Play]));
         drop(source);
         drop(input);
+    }
+
+    extern "C" fn collect(list: *const MIDIPacketList, refcon: *mut c_void, _src: *mut c_void) {
+        // SAFETY: refcon is the test's `Mutex<Vec<u8>>`, alive while the destination is.
+        let got = unsafe { &*(refcon as *const Mutex<Vec<u8>>) };
+        unsafe { for_each_packet(list, |b| got.lock().unwrap().extend_from_slice(b)) };
+    }
+
+    #[test]
+    fn sends_to_a_remote_that_appears_later_and_only_to_remotes() {
+        let input = MidiInput::start();
+        let got: Box<Mutex<Vec<u8>>> = Box::default();
+        let other: Box<Mutex<Vec<u8>>> = Box::default();
+        let mut client = 0;
+        let cf = CFString::new("Tape test");
+        assert_eq!(unsafe { MIDIClientCreate(cf.as_concrete_TypeRef(), None, std::ptr::null_mut(), &mut client) }, 0);
+        let make = |name: &str, sink: &Mutex<Vec<u8>>| {
+            let name = CFString::new(name);
+            let mut dest = 0;
+            let refcon = sink as *const _ as *mut c_void;
+            let status =
+                unsafe { MIDIDestinationCreate(client, name.as_concrete_TypeRef(), collect, refcon, &mut dest) };
+            assert_eq!(status, 0);
+            dest
+        };
+        let pid = std::process::id();
+        let remote = make(&format!("Tejp Remote test {pid}"), &got);
+        let synth = make(&format!("A synth {pid}"), &other);
+        let msg = [0xF0, 0x7D, b'T', b'J', 0x01, 0x01, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0xF7];
+        wait_for(|| (input.send_to_remotes(&msg) > 0).then_some(())).expect("finds the remote");
+        wait_for(|| (got.lock().unwrap().len() >= msg.len()).then_some(())).expect("the remote hears it");
+        assert_eq!(&got.lock().unwrap()[..msg.len()], &msg);
+        assert!(other.lock().unwrap().is_empty(), "other destinations get nothing");
+        drop(input);
+        unsafe {
+            MIDIEndpointDispose(remote);
+            MIDIEndpointDispose(synth);
+            MIDIClientDispose(client);
+        }
     }
 }

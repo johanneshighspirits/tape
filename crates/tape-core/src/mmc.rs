@@ -26,6 +26,9 @@ pub enum Mmc {
     Locate(MmcTime),
     /// Go to a stored position: general-purpose register GP0–GP7 (0–7).
     LocateRegister(u8),
+    /// Store the current position in register GP0–GP7 (0–7): MOVE from the
+    /// selected time code (where the machine is) into the register.
+    StoreRegister(u8),
 }
 
 /// A standard MMC time: hours, minutes, seconds, frames and 1/100 frames at
@@ -74,6 +77,9 @@ impl MmcTime {
 }
 
 const LOCATE: u8 = 0x44;
+const MOVE: u8 = 0x4C;
+/// The field that holds the machine's current position.
+const SELECTED_TIME_CODE: u8 = 0x01;
 const LOCATE_FIELD: u8 = 0x00;
 const LOCATE_TARGET: u8 = 0x01;
 /// Field names of the general-purpose registers GP0–GP7.
@@ -98,6 +104,14 @@ pub fn parse(msg: &[u8]) -> Vec<Mmc> {
             let Some(&count) = body.get(i) else { break };
             let data = body.get(i + 1..i + 1 + count as usize).unwrap_or(&[]);
             i += 1 + count as usize;
+            if cmd == MOVE {
+                // Destination, then source.
+                if let [dest, SELECTED_TIME_CODE, ..] = data
+                    && (GP0..=GP7).contains(dest)
+                {
+                    out.push(Mmc::StoreRegister(dest - GP0));
+                }
+            }
             if cmd == LOCATE {
                 match data {
                     [LOCATE_TARGET, time @ ..] => {
@@ -197,6 +211,14 @@ mod tests {
     fn locate_to_a_register() {
         let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x02, 0x00, 0x09, 0xF7];
         assert_eq!(parse(&msg), [Mmc::LocateRegister(1)]);
+    }
+
+    #[test]
+    fn store_in_a_register() {
+        let msg = [0xF0, 0x7F, 0x7F, 0x06, 0x4C, 0x02, 0x0C, 0x01, 0xF7];
+        assert_eq!(parse(&msg), [Mmc::StoreRegister(4)]);
+        // From another register, not from where the machine is: not a store.
+        assert!(parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x4C, 0x02, 0x0C, 0x08, 0xF7]).is_empty());
     }
 
     #[test]
