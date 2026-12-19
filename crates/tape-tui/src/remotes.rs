@@ -109,7 +109,7 @@ impl Remotes {
             cmds.extend(midi.take().into_iter().map(|m| (RemoteFrom::Midi, Remote::from_mmc(m, info.sample_rate))));
             let now = remote_status(app, snap, info.sample_rate);
             let due = match &self.sent {
-                Some((last, at)) => !last.same_but_position(&now) || at.elapsed() >= STATUS_EVERY,
+                Some((last, at)) => !last.same_but_moving(&now) || at.elapsed() >= STATUS_EVERY,
                 None => true,
             };
             if due {
@@ -182,7 +182,7 @@ fn signal(app: &App, snap: &Snapshot, t: usize, stereo: bool) -> u8 {
     }
 }
 
-/// What a hardware remote shows (its counter; later its lamps).
+/// What a hardware remote shows: its counter and its track lights.
 fn remote_status(app: &App, snap: &Snapshot, sample_rate: u32) -> RemoteStatus {
     let bits = |f: &dyn Fn(usize) -> bool| (0..8).filter(|&t| f(t)).fold(0u8, |b, t| b | 1 << t);
     let points = (0..NUM_LOCATES).filter(|&i| snap.locates[i].is_some()).fold(0u8, |b, i| b | 1 << i);
@@ -196,6 +196,15 @@ fn remote_status(app: &App, snap: &Snapshot, sample_rate: u32) -> RemoteStatus {
         locators: points | 1 << 4 | 1 << 5,
         armed: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.armed)),
         muted: bits(&|t| snap.tracks.get(t).is_some_and(|s| s.mute)),
+        // Per track; both sides of a stereo pair get the pair's level.
+        signal: {
+            let mut sig = [0u8; 8];
+            for (t, stereo) in snap.strips() {
+                let s = signal(app, snap, t, stereo);
+                sig.iter_mut().skip(t).take(1 + stereo as usize).for_each(|x| *x = s);
+            }
+            sig
+        },
     }
 }
 
@@ -269,5 +278,10 @@ mod tests {
         assert!(!s.playing && !s.recording && !s.winding);
         assert_eq!(s.locators, 0b11_0010);
         assert_eq!((s.armed, s.muted), (0b1000_0000, 0b0000_0100));
+        assert_eq!(s.signal, [0; 8], "silence");
+        let mut app = App::new();
+        app.track_levels = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        app.input_levels[7] = 0.05;
+        assert_eq!(remote_status(&app, &snap, 48_000).signal, [3, 0, 0, 0, 0, 0, 0, 2], "8 armed: its input");
     }
 }
