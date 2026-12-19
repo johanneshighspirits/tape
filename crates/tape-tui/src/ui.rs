@@ -328,7 +328,7 @@ fn draw_phone(f: &mut Frame, app: &App) {
     let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
     if p.connected {
-        text.push(Line::from(Span::styled("  ● phone connected", Style::new().fg(GREEN).add_modifier(Modifier::BOLD))));
+        text.push(Line::from(Span::styled("  ● remote connected", Style::new().fg(GREEN).add_modifier(Modifier::BOLD))));
     } else if p.url.is_some() {
         text.push(say("Scan with the phone's camera:".into()));
     }
