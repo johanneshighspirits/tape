@@ -1,3 +1,7 @@
+## What's new in 0.22.1
+
+- **Songs open when the audio interface is off.** If the input or output chosen in settings isn't connected, the song now opens with the Mac's default device instead of failing, and the status line says so. The choice is kept: once the interface is back, the next song you open uses it again.
+
 ## What's new in 0.22.0
 
 - **Track keys on the hardware remote.** Tap a track key on the Tejp remote to arm the track for recording, and hold it to solo the track. Tejp also takes the standard MMC track arm and mute messages, so other controllers can do the same.
