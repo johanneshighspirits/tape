@@ -164,11 +164,40 @@ fn resolve(devices: &[DeviceInfo], choice: &DeviceChoice, input: bool) -> Result
     }
 }
 
+/// The chosen device, or macOS's default while the chosen one isn't
+/// connected (the interface is off or unplugged): the song still opens, with
+/// a note. The choice itself is kept, so the device is used again once it's back.
+/// Also says whether the device is macOS's default.
+fn resolve_or_default(
+    devices: &[DeviceInfo],
+    choice: &DeviceChoice,
+    input: bool,
+    default: impl FnOnce() -> Result<DeviceInfo, String>,
+    notes: &mut Vec<Notice>,
+) -> Result<(DeviceInfo, bool), String> {
+    let chosen = resolve(devices, choice, input);
+    let DeviceChoice::Named(_) = choice else { return chosen.map(|d| (d, true)) };
+    let missing = matches!(&chosen, Err(e) if e.starts_with("no "));
+    if !missing {
+        return chosen.map(|d| (d, false));
+    }
+    let fallback = default()?;
+    let kind = if input { "input" } else { "output" };
+    notes.push(Notice::Info(format!(
+        "The chosen {kind} isn't connected: using \"{}\", the macOS default, until it's back",
+        fallback.name
+    )));
+    Ok((fallback, true))
+}
+
 impl Engine {
     pub fn open(opts: EngineOptions) -> Result<Engine, String> {
         let devices = ca::list_devices().map_err(|e| e.to_string())?;
-        let input = resolve(&devices, &opts.input, true)?;
-        let output = resolve(&devices, &opts.output, false)?;
+        let mut fallbacks = Vec::new();
+        let devs = &devices;
+        let default = |input| move || resolve(devs, &DeviceChoice::Default, input);
+        let (input, input_is_default) = resolve_or_default(&devices, &opts.input, true, default(true), &mut fallbacks)?;
+        let (output, _) = resolve_or_default(&devices, &opts.output, false, default(false), &mut fallbacks)?;
 
         let (project, recovered) = Project::open_or_create(&opts.project_dir, opts.new_sample_rate)
             .map_err(|e| format!("opening {}: {e}", opts.project_dir.display()))?;
@@ -196,10 +225,11 @@ impl Engine {
         let mut input_ok = at_rate(&input);
         let output_ok = if output.id == input.id { input_ok.clone() } else { at_rate(&output) };
         let mut notices: VecDeque<Notice> = recovered.into_iter().map(Notice::Info).collect();
+        notices.extend(fallbacks);
         // The default input stuck at its own rate: usually Bluetooth
         // headphones whose mic a call is using (16 kHz). Record from the Mac's
         // own microphone, or other hardware that runs at the song's rate.
-        if input_ok.is_err() && matches!(opts.input, DeviceChoice::Default) {
+        if input_ok.is_err() && input_is_default {
             let mut spares: Vec<&DeviceInfo> =
                 devices.iter().filter(|d| d.is_real_input() && d.id != input.id && d.id != output.id).collect();
             spares.sort_by_key(|d| !d.is_built_in());
@@ -965,6 +995,40 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_device_that_is_gone_falls_back_to_the_default() {
+        let dev = |id, name: &str, inputs, outputs| DeviceInfo {
+            id,
+            uid: format!("uid.{name}"),
+            name: name.into(),
+            inputs,
+            outputs,
+            transport: 0,
+        };
+        let mac = dev(1, "MacBook Pro Microphone", 1, 0);
+        let devices = vec![mac.clone(), dev(2, "Speakers", 0, 2)];
+        let default = || Ok(mac.clone());
+        let mut notes = Vec::new();
+
+        // The interface is unplugged: the song opens with the Mac's mic, and says so.
+        let motu = DeviceChoice::Named("com_motu_driver_FWA_Engine:0000098910".into());
+        let (d, is_default) = resolve_or_default(&devices, &motu, true, default, &mut notes).unwrap();
+        assert_eq!((d.id, is_default), (1, true));
+        assert!(matches!(&notes[..], [Notice::Info(n)]
+            if n == "The chosen input isn't connected: using \"MacBook Pro Microphone\", the macOS default, until it's back"));
+
+        // Connected: used as chosen, no note.
+        let mut notes = Vec::new();
+        let (d, is_default) =
+            resolve_or_default(&devices, &DeviceChoice::Named("uid.Speakers".into()), false, default, &mut notes)
+                .unwrap();
+        assert_eq!((d.id, is_default, notes.len()), (2, false, 0));
+
+        // There, but the wrong way round: still an error, not a silent switch.
+        let wrong = DeviceChoice::Named("Speakers".into());
+        assert!(resolve_or_default(&devices, &wrong, true, default, &mut notes).is_err());
+    }
 
     #[test]
     fn level_advice_reads_well() {
