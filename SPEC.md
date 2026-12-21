@@ -450,6 +450,7 @@ Rules that keep this split possible:
 ## Open decisions
 
 - The studio iMac runs OS X 10.10 Yosemite (decided: the build targets 10.10, see
-  Build and install). Not yet tried on it; check its model year is 2008 or later.
+  Build and install). It is a late 2008 iMac, 3.06 GHz Core 2 Duo (Penryn, so
+  SSE4.1 is there) with 8 GB: new enough. Not yet tried on it.
 - MOTU 8pre model and connection (FireWire vs USB). The original FireWire 8pre
   works on the studio iMac but not on macOS 26 and later, which dropped FireWire.
