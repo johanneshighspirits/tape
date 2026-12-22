@@ -1,6 +1,7 @@
 //! Screens shown before a song is open: the first-run question about where songs
 //! live, and the song picker (open, create, import, purge unused takes).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -14,6 +15,7 @@ use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, 
 use crate::screen::Screen;
 use tape_core::NUM_TRACKS;
 use tape_core::time::counter_parts;
+use tape_engine::album;
 use tape_engine::import::{self, ImportTrack};
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
@@ -62,6 +64,14 @@ fn title_line(right: &str) -> Line<'static> {
     ])
 }
 
+/// ctrl-w: erase the last word, or the song after its album ("revolver/tax"
+/// to "revolver/"), then the album.
+pub fn erase_word(text: &mut String) {
+    let kept = text.trim_end_matches([' ', '/']);
+    let at = kept.rfind([' ', '/']).map_or(0, |i| i + 1);
+    text.truncate(at);
+}
+
 /// A one-line text field. The cursor is always at the end.
 #[derive(Default)]
 struct Input(String);
@@ -71,6 +81,7 @@ impl Input {
     fn edit(&mut self, key: &KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.0.clear(),
+            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => erase_word(&mut self.0),
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.0.push(c),
             KeyCode::Backspace => {
                 self.0.pop();
@@ -78,6 +89,17 @@ impl Input {
             _ => return false,
         }
         true
+    }
+
+    /// As `edit`, for a song's name: tab completes the album.
+    fn edit_name(&mut self, key: &KeyEvent, albums: &[String]) -> bool {
+        if key.code != KeyCode::Tab {
+            return self.edit(key);
+        }
+        let done = album::complete(&self.0, albums);
+        let changed = done.is_some();
+        self.0 = done.unwrap_or(std::mem::take(&mut self.0));
+        changed
     }
 
     fn line(&self, prompt: &str) -> Line<'static> {
@@ -149,11 +171,19 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
 // ---------------------------------------------------------------------------
 // Song picker
 
+#[derive(Default)]
 enum Mode {
+    #[default]
     Browse,
-    NewSong(Input),
-    /// The selected song's new name.
+    /// `/`: only the songs whose name has these words, until esc.
+    Filter(Input),
+    /// The selected song's new name, with its album ("album/song").
     Rename(Input),
+    /// The selected album's new name.
+    RenameAlbum(Input),
+    /// Moving the selected song: the album typed so far, and the chosen line
+    /// of [`Picker::targets`].
+    Move(Input, usize),
     /// Files chosen for import, shown with their track names; the input is the
     /// new song's name.
     Import(Vec<ImportTrack>, Input),
@@ -164,9 +194,32 @@ enum Mode {
     ConfirmUnshare(String, crate::share::ShareRecord),
 }
 
+/// A line of the song list.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Album(String),
+    /// A song, by its place in `songs`; in an open album, whether it is the
+    /// last one there.
+    Song(usize, Option<bool>),
+}
+
+/// Where a song can be moved.
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    Album(String),
+    NewAlbum(String),
+    /// The songs folder itself.
+    NoAlbum,
+}
+
+#[derive(Default)]
 struct Picker {
     root: PathBuf,
     songs: Vec<SongInfo>,
+    /// The albums shown with their songs.
+    open: HashSet<String>,
+    /// What is on the lines, for the albums open now or the words after `/`.
+    items: Vec<Item>,
     table: TableState,
     mode: Mode,
     status: Option<(String, Color)>,
@@ -175,8 +228,15 @@ struct Picker {
 }
 
 impl Picker {
+    fn new(root: &Path, open: HashSet<String>) -> Self {
+        Picker { root: root.to_path_buf(), open, ..Default::default() }
+    }
+
+    /// Read the songs folder again. `select` is the song to put the cursor on
+    /// (its album opens); without one the cursor stays.
     fn rescan(&mut self, select: Option<&Path>) {
-        let previous = select.map(Path::to_path_buf).or_else(|| self.selected().map(|s| s.dir.clone()));
+        let kept = self.selected().map(|s| s.dir.clone());
+        let album = self.selected_album().map(str::to_string);
         match library::list_songs(&self.root) {
             Ok(songs) => self.songs = songs,
             Err(e) => {
@@ -184,27 +244,221 @@ impl Picker {
                 self.status = Some((format!("Can't read {}: {e}", tilde(&self.root)), RED));
             }
         }
-        let index = previous.and_then(|p| self.songs.iter().position(|s| s.dir == p));
-        self.table.select(if self.songs.is_empty() { None } else { Some(index.unwrap_or(0)) });
+        let at = self.table.selected().unwrap_or(0);
+        if let Some(album) = select.and_then(|dir| album::album_of(&self.root, dir)) {
+            self.open.insert(album);
+        }
+        self.lay_out("");
+        let found = match (select.or(kept.as_deref()), album) {
+            (Some(dir), _) => self.line_of(dir),
+            (None, Some(album)) => self.items.iter().position(|i| *i == Item::Album(album.clone())),
+            (None, None) => None,
+        };
+        // A deleted song leaves the cursor where it was.
+        self.put_cursor(found.unwrap_or(if select.is_some() { 0 } else { at }));
+    }
+
+    /// Work out the lines: albums and songs, last changed first, an album
+    /// where its last changed song would be; or only the songs that have
+    /// every word of `filter` in their whole name.
+    fn lay_out(&mut self, filter: &str) {
+        let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+        self.items.clear();
+        if !words.is_empty() {
+            let fits = |s: &SongInfo| {
+                let name = whole_name(s).to_lowercase();
+                words.iter().all(|w| name.contains(w))
+            };
+            self.items = (0..self.songs.len()).filter(|&i| fits(&self.songs[i])).map(|i| Item::Song(i, None)).collect();
+            return;
+        }
+        let mut seen = HashSet::new();
+        for (i, song) in self.songs.iter().enumerate() {
+            let Some(album) = &song.album else {
+                self.items.push(Item::Song(i, None));
+                continue;
+            };
+            if !seen.insert(album) {
+                continue;
+            }
+            self.items.push(Item::Album(album.clone()));
+            if self.open.contains(album) {
+                let inside: Vec<usize> =
+                    (0..self.songs.len()).filter(|&j| self.songs[j].album.as_ref() == Some(album)).collect();
+                self.items.extend(inside.iter().map(|&j| Item::Song(j, Some(Some(&j) == inside.last()))));
+            }
+        }
+    }
+
+    fn put_cursor(&mut self, line: usize) {
+        self.table.select((!self.items.is_empty()).then(|| line.min(self.items.len() - 1)));
+    }
+
+    fn line_of(&self, dir: &Path) -> Option<usize> {
+        self.items.iter().position(|i| matches!(i, Item::Song(s, _) if self.songs[*s].dir == dir))
+    }
+
+    fn item(&self) -> Option<&Item> {
+        self.table.selected().and_then(|i| self.items.get(i))
     }
 
     fn selected(&self) -> Option<&SongInfo> {
-        self.table.selected().and_then(|i| self.songs.get(i))
+        match self.item()? {
+            Item::Song(i, _) => self.songs.get(*i),
+            Item::Album(_) => None,
+        }
+    }
+
+    fn selected_album(&self) -> Option<&str> {
+        match self.item()? {
+            Item::Album(name) => Some(name),
+            Item::Song(..) => None,
+        }
+    }
+
+    /// The album the cursor is on or in: where a new song goes.
+    fn here(&self) -> Option<&str> {
+        self.selected_album().or_else(|| self.selected()?.album.as_deref())
+    }
+
+    fn songs_in<'a>(&'a self, album: &'a str) -> impl Iterator<Item = &'a SongInfo> {
+        self.songs.iter().filter(move |s| s.album.as_deref() == Some(album))
+    }
+
+    /// The albums, last changed first.
+    fn albums(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.songs.iter().filter_map(|s| s.album.clone()).filter(|a| seen.insert(a.clone())).collect()
+    }
+
+    /// Open or close an album and put the cursor on it.
+    fn set_open(&mut self, album: &str, open: bool) {
+        if open {
+            self.open.insert(album.to_string());
+        } else {
+            self.open.remove(album);
+        }
+        self.lay_out("");
+        let line = self.items.iter().position(|i| *i == Item::Album(album.to_string()));
+        self.put_cursor(line.unwrap_or(0));
+    }
+
+    /// Show only the songs with these words, the cursor on the first.
+    fn filter(&mut self, words: &str) {
+        self.lay_out(words);
+        self.put_cursor(0);
+    }
+
+    /// Back to the whole list, the cursor on the song it was on.
+    fn end_filter(&mut self) {
+        let dir = self.selected().map(|s| s.dir.clone());
+        if let Some(album) = self.selected().and_then(|s| s.album.clone()) {
+            self.open.insert(album);
+        }
+        self.lay_out("");
+        self.put_cursor(dir.and_then(|d| self.line_of(&d)).unwrap_or(0));
+    }
+
+    /// Where the selected song can go, for the album typed so far: the albums
+    /// that fit, a new one, and out of the one it is in.
+    fn targets(&self, typed: &str) -> Vec<Target> {
+        let typed = typed.trim().trim_end_matches('/').trim_end();
+        let lower = typed.to_lowercase();
+        let current = self.selected().and_then(|s| s.album.clone());
+        let albums = self.albums();
+        let mut out: Vec<Target> = albums
+            .iter()
+            .filter(|a| Some(*a) != current.as_ref() && a.to_lowercase().contains(&lower))
+            .map(|a| Target::Album(a.clone()))
+            .collect();
+        if !typed.is_empty() && !albums.iter().any(|a| a.to_lowercase() == lower) {
+            out.push(Target::NewAlbum(typed.to_string()));
+        }
+        if typed.is_empty() && current.is_some() {
+            out.push(Target::NoAlbum);
+        }
+        out
     }
 
     fn move_by(&mut self, delta: isize) {
-        if self.songs.is_empty() {
+        if self.items.is_empty() {
             return;
         }
-        let last = self.songs.len() as isize - 1;
+        let last = self.items.len() as isize - 1;
         let i = self.table.selected().unwrap_or(0) as isize + delta;
         self.table.select(Some(i.clamp(0, last) as usize));
+    }
+
+    /// The keys that move the cursor, as in vim and less. True if `key` did.
+    fn navigate(&mut self, key: &KeyEvent) -> bool {
+        let all = self.items.len() as isize;
+        match key.code {
+            KeyCode::Char('d') if ctrl(key) => self.move_by(10),
+            KeyCode::Char('u') if ctrl(key) => self.move_by(-10),
+            KeyCode::Char('n') if ctrl(key) => self.move_by(1),
+            KeyCode::Char('p') if ctrl(key) => self.move_by(-1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
+            KeyCode::PageUp => self.move_by(-10),
+            KeyCode::PageDown => self.move_by(10),
+            KeyCode::Home | KeyCode::Char('g') => self.move_by(-all),
+            KeyCode::End | KeyCode::Char('G') => self.move_by(all),
+            // → opens an album, then goes in; ← goes up to it, then closes it.
+            KeyCode::Right | KeyCode::Char('l') => match self.selected_album().map(str::to_string) {
+                Some(album) if self.open.contains(&album) => self.move_by(1),
+                Some(album) => self.set_open(&album, true),
+                None => {}
+            },
+            KeyCode::Left | KeyCode::Char('h') => {
+                if let Some(album) = self.selected_album().map(str::to_string) {
+                    self.set_open(&album, false);
+                } else if let Some(album) = self.here().map(str::to_string) {
+                    let line = self.items.iter().position(|i| *i == Item::Album(album.clone()));
+                    self.put_cursor(line.unwrap_or(0));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Give the selected song the name `typed`, which may move it to another
+    /// album. Err says why not.
+    fn rename_selected(&mut self, typed: &str) -> Result<(), String> {
+        let Some(song) = self.selected().cloned() else { return Ok(()) };
+        let Some(dir) = album::renamed_song_dir(&self.root, &song.dir, typed)? else { return Ok(()) };
+        album::move_song(&self.root, &song.dir, &dir).map_err(|e| format!("Couldn't rename the song: {e}"))?;
+        let to = album::album_of(&self.root, &dir);
+        let name = album::full_name(&self.root, &dir);
+        self.status = Some((
+            match to {
+                _ if to == song.album => format!("Renamed {} to {}", song.name, file_name(&dir)),
+                Some(_) => format!("Moved {} to {name}", whole_name(&song)),
+                None => format!("Moved {} out of its album: {name}", whole_name(&song)),
+            },
+            GREEN,
+        ));
+        self.rescan(Some(&dir));
+        Ok(())
+    }
+}
+
+fn ctrl(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// "revolver/taxman", or "taxman" outside albums.
+fn whole_name(song: &SongInfo) -> String {
+    match &song.album {
+        Some(album) => format!("{album}/{}", song.name),
+        None => song.name.clone(),
     }
 }
 
 /// Let the user choose or create a song in `root`. `last` is the song that was
 /// just closed, selected again; `message` is shown in the status line (for
 /// example why a song failed to open). `rate` is the sample rate for new songs.
+/// `open_albums` are the albums shown open, kept from one time to the next.
 pub fn pick(
     terminal: &mut Screen,
     root: &Path,
@@ -212,20 +466,28 @@ pub fn pick(
     message: Option<String>,
     rate: u32,
     reload: ReloadCheck,
+    open_albums: &mut HashSet<String>,
 ) -> Res<Outcome<PathBuf>> {
+    let mut p = Picker::new(root, std::mem::take(open_albums));
+    p.status = message.map(|m| (m, RED));
+    let outcome = run(terminal, &mut p, last, rate, reload);
+    *open_albums = p.open;
+    outcome
+}
+
+fn run(
+    terminal: &mut Screen,
+    p: &mut Picker,
+    last: Option<&Path>,
+    rate: u32,
+    reload: ReloadCheck,
+) -> Res<Outcome<PathBuf>> {
+    let root = &p.root.clone();
     // The songs folder gets Tejp's icon too (on its own thread).
     tape_engine::folder_icon::mark(root);
-    let mut p = Picker {
-        root: root.to_path_buf(),
-        songs: Vec::new(),
-        table: TableState::default(),
-        mode: Mode::Browse,
-        status: message.map(|m| (m, RED)),
-        choosing: false,
-    };
     p.rescan(last);
     loop {
-        terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
+        terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
         let Some(key) = read_key(reload)? else { return Ok(Outcome::Reload) };
         if is_ctrl_c(&key) {
             return Ok(Outcome::Quit);
@@ -234,29 +496,51 @@ pub fn pick(
         match mode {
             Mode::Browse => {
                 p.status = None;
+                if p.navigate(&key) || ctrl(&key) {
+                    continue;
+                }
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(Outcome::Quit),
-                    KeyCode::Up | KeyCode::Char('k') => p.move_by(-1),
-                    KeyCode::Down | KeyCode::Char('j') => p.move_by(1),
-                    KeyCode::PageUp => p.move_by(-10),
-                    KeyCode::PageDown => p.move_by(10),
-                    KeyCode::Home => p.move_by(-(p.songs.len() as isize)),
-                    KeyCode::End => p.move_by(p.songs.len() as isize),
                     KeyCode::Enter => {
                         if let Some(song) = p.selected() {
                             return Ok(Outcome::Done(song.dir.clone()));
                         }
+                        if let Some(album) = p.selected_album().map(str::to_string) {
+                            let open = !p.open.contains(&album);
+                            p.set_open(&album, open);
+                        }
                     }
-                    KeyCode::Char('n') => p.mode = Mode::NewSong(Input::default()),
+                    KeyCode::Char('/') => p.mode = Mode::Filter(Input::default()),
+                    // Straight to the tape, in the album the cursor is in: it
+                    // is named after its first take.
+                    KeyCode::Char('n') => {
+                        let dir = p.here().map_or(root.clone(), |a| root.join(a));
+                        return Ok(Outcome::Done(crate::untitled_dir(&dir)));
+                    }
                     KeyCode::Char('N') => {
                         if let Some(song) = p.selected() {
-                            p.mode = Mode::Rename(Input(song.name.clone()));
+                            p.mode = Mode::Rename(Input(whole_name(song)));
+                        } else if let Some(album) = p.selected_album() {
+                            p.mode = Mode::RenameAlbum(Input(album.to_string()));
                         }
+                    }
+                    KeyCode::Char('m') => match p.item() {
+                        Some(Item::Song(..)) => p.mode = Mode::Move(Input::default(), 0),
+                        Some(Item::Album(_)) => {
+                            p.status = Some(("Songs move, not albums: choose a song".into(), Color::Reset))
+                        }
+                        None => {}
+                    },
+                    KeyCode::Char('p' | 'd') | KeyCode::Delete | KeyCode::Backspace if p.selected_album().is_some() => {
+                        p.status = Some((
+                            "That's for one song at a time: open the album and choose a song".into(),
+                            Color::Reset,
+                        ));
                     }
                     KeyCode::Char('i') => {
                         p.choosing = true;
-                        terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
-                        let chosen = choose_import(root);
+                        terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
+                        let chosen = choose_import(root, p.here());
                         p.choosing = false;
                         match chosen {
                             Ok(Some((tracks, name))) => {
@@ -290,35 +574,52 @@ pub fn pick(
                     _ => {}
                 }
             }
-            Mode::NewSong(mut input) => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter => match new_song_dir(root, &input.0) {
-                    Ok(dir) => return Ok(Outcome::Done(dir)),
-                    Err(e) => {
-                        p.status = Some((e, RED));
-                        p.mode = Mode::NewSong(input);
-                    }
+            Mode::Filter(mut input) => match key.code {
+                KeyCode::Esc => p.end_filter(),
+                KeyCode::Enter => match p.selected() {
+                    Some(song) => return Ok(Outcome::Done(song.dir.clone())),
+                    None => p.mode = Mode::Filter(input),
                 },
+                // Every letter is typed; the arrows, and ctrl-n and ctrl-p, move.
                 _ => {
                     if input.edit(&key) {
-                        p.status = None;
+                        p.filter(&input.0);
+                    } else if !matches!(key.code, KeyCode::Left | KeyCode::Right) {
+                        p.navigate(&key);
                     }
-                    p.mode = Mode::NewSong(input);
+                    p.mode = Mode::Filter(input);
                 }
             },
             Mode::Rename(mut input) => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
-                    let Some(song) = p.selected().cloned() else { continue };
-                    match rename_song(&song.dir, &input.0) {
-                        Ok(Some(dir)) => {
-                            p.rescan(Some(&dir));
-                            p.status = Some((format!("Renamed {} to {}", song.name, input.0.trim()), GREEN));
+                    if let Err(e) = p.rename_selected(&input.0) {
+                        p.status = Some((e, RED));
+                        p.mode = Mode::Rename(input);
+                    }
+                }
+                _ => {
+                    if input.edit_name(&key, &p.albums()) {
+                        p.status = None;
+                    }
+                    p.mode = Mode::Rename(input);
+                }
+            },
+            Mode::RenameAlbum(mut input) => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    let Some(old) = p.selected_album().map(str::to_string) else { continue };
+                    match album::rename_album(root, &old, &input.0) {
+                        Ok(Some(new)) => {
+                            let was_open = p.open.remove(&old);
+                            p.rescan(None);
+                            p.set_open(&new, was_open);
+                            p.status = Some((format!("Renamed {old} to {new}"), GREEN));
                         }
                         Ok(None) => {}
                         Err(e) => {
                             p.status = Some((e, RED));
-                            p.mode = Mode::Rename(input);
+                            p.mode = Mode::RenameAlbum(input);
                         }
                     }
                 }
@@ -326,18 +627,52 @@ pub fn pick(
                     if input.edit(&key) {
                         p.status = None;
                     }
-                    p.mode = Mode::Rename(input);
+                    p.mode = Mode::RenameAlbum(input);
                 }
             },
+            Mode::Move(mut input, at) => {
+                let targets = p.targets(&input.0);
+                match key.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter => {
+                        let name = p.selected().map(|s| s.name.clone()).unwrap_or_default();
+                        let typed = match targets.get(at) {
+                            Some(Target::Album(album) | Target::NewAlbum(album)) => format!("{album}/{name}"),
+                            Some(Target::NoAlbum) => name,
+                            None => {
+                                p.mode = Mode::Move(input, at);
+                                continue;
+                            }
+                        };
+                        if let Err(e) = p.rename_selected(&typed) {
+                            p.status = Some((e, RED));
+                            p.mode = Mode::Move(input, at);
+                        }
+                    }
+                    KeyCode::Up => p.mode = Mode::Move(input, at.saturating_sub(1)),
+                    KeyCode::Down => p.mode = Mode::Move(input, (at + 1).min(targets.len().saturating_sub(1))),
+                    KeyCode::Char('p') if ctrl(&key) => p.mode = Mode::Move(input, at.saturating_sub(1)),
+                    KeyCode::Char('n') if ctrl(&key) => {
+                        p.mode = Mode::Move(input, (at + 1).min(targets.len().saturating_sub(1)))
+                    }
+                    _ => {
+                        let edited = input.edit_name(&key, &p.albums());
+                        if edited {
+                            p.status = None;
+                        }
+                        p.mode = Mode::Move(input, if edited { 0 } else { at });
+                    }
+                }
+            }
             Mode::Import(tracks, mut input) => match key.code {
                 KeyCode::Esc => p.status = Some(("Nothing imported".into(), Color::Reset)),
-                KeyCode::Enter => match new_song_dir(root, &input.0) {
+                KeyCode::Enter => match album::new_song_dir(root, &input.0) {
                     Ok(dir) => {
                         let song_rate = import::song_rate(&tracks, rate);
                         let result = import::import_song(&dir, &tracks, song_rate, |i| {
                             let name = file_name(&tracks[i].file);
                             p.status = Some((format!("Importing {}/{}: {name}…", i + 1, tracks.len()), Color::Reset));
-                            let _ = terminal.draw(|f| draw_picker(f, &mut p));
+                            let _ = terminal.draw(|f| draw_picker(f, p));
                         });
                         match result {
                             Ok(()) => return Ok(Outcome::Done(dir)),
@@ -353,7 +688,7 @@ pub fn pick(
                     }
                 },
                 _ => {
-                    if input.edit(&key) {
+                    if input.edit_name(&key, &p.albums()) {
                         p.status = None;
                     }
                     p.mode = Mode::Import(tracks, input);
@@ -383,6 +718,10 @@ pub fn pick(
                     // Read before the folder goes: the link is kept in it.
                     let record = crate::share::ShareRecord::load(&song.dir);
                     let deleted = library::delete_song(&song, method);
+                    if deleted.is_ok() {
+                        // An album goes with its last song.
+                        album::remove_if_empty(root, song.dir.parent());
+                    }
                     p.status = Some(match &deleted {
                         Ok(()) if method == PurgeMethod::Trash => (format!("Moved {} to the Trash", song.name), GREEN),
                         Ok(()) => (format!("Deleted {}", song.name), GREEN),
@@ -399,7 +738,7 @@ pub fn pick(
             Mode::ConfirmUnshare(name, record) => {
                 if key.code == KeyCode::Char('y') {
                     p.status = Some((format!("Deleting {name} from the share server…"), Color::Reset));
-                    terminal.draw(|f| draw_picker(f, &mut p)).map_err(|e| e.to_string())?;
+                    terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
                     let done = match crate::config::Config::load().share {
                         Some(server) => crate::share::unshare(&server, &record),
                         None => Err("sharing isn't set up on this Mac any more".into()),
@@ -417,8 +756,8 @@ pub fn pick(
 }
 
 /// Ask for files to import and check them. Returns the tracks and a name for
-/// the song, or None if the user cancelled.
-fn choose_import(root: &Path) -> Res<Option<(Vec<ImportTrack>, String)>> {
+/// the song (in `album`, if any), or None if the user cancelled.
+fn choose_import(root: &Path, album: Option<&str>) -> Res<Option<(Vec<ImportTrack>, String)>> {
     let chosen = import::choose_files()?;
     if chosen.is_empty() {
         return Ok(None);
@@ -432,19 +771,25 @@ fn choose_import(root: &Path) -> Res<Option<(Vec<ImportTrack>, String)>> {
     }
     let tracks = import::prepare(files, crate::app::NAME_MAX)?;
     import::placement(&tracks)?;
-    // Named after the folder the stems came from, like "My Song Stems".
-    let folder = match chosen.as_slice() {
-        [dir] if dir.is_dir() => dir.clone(),
-        _ => tracks[0].file.parent().map(Path::to_path_buf).unwrap_or_default(),
-    };
-    let base = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let base = base.trim_start_matches('.').replace([':', '/'], " ");
-    let base = if base.trim().is_empty() { "Imported".to_string() } else { base };
+    let base = album.map(|a| format!("{a}/")).unwrap_or_default() + &import_name(&chosen);
     let name = (1..)
         .map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") })
         .find(|n| !root.join(n).exists())
         .expect("some name is free");
     Ok(Some((tracks, name)))
+}
+
+/// What an imported song is called at first: one file gives its own name;
+/// several (stems) the name of the folder they are in, and a folder its own.
+fn import_name(chosen: &[PathBuf]) -> String {
+    let name = match chosen {
+        [dir] if dir.is_dir() => dir.file_name(),
+        [file] => file.file_stem(),
+        _ => chosen.first().and_then(|f| f.parent()).and_then(Path::file_name),
+    };
+    let name = name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = name.trim_start_matches('.').replace([':', '/'], " ").trim().to_string();
+    if name.is_empty() { "Imported".to_string() } else { name }
 }
 
 fn file_name(path: &Path) -> String {
@@ -491,52 +836,6 @@ fn takes(n: usize) -> String {
     if n == 1 { "1 unused take".into() } else { format!("{n} unused takes") }
 }
 
-/// Check a new song name and return its folder.
-pub fn new_song_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let name = name.trim();
-    check_name(name)?;
-    let dir = root.join(name);
-    if dir.exists() {
-        return Err(format!("There is already a {name} in {}", tilde(root)));
-    }
-    Ok(dir)
-}
-
-fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("Type a name for the song".into());
-    }
-    if name.contains('/') || name.contains(':') || name.starts_with('.') {
-        return Err("A song name can't contain / or : or start with a dot".into());
-    }
-    Ok(())
-}
-
-/// Check a new name for the song in `dir` and return its new folder, or
-/// None if the name is the same. Only the case may change too ("sun rise" to
-/// "Sun Rise"), though the Mac sees those as the same folder.
-pub fn renamed_song_dir(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
-    let name = name.trim();
-    check_name(name)?;
-    let old = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if name == old {
-        return Ok(None);
-    }
-    let root = dir.parent().unwrap_or(dir);
-    let new = root.join(name);
-    if new.exists() && name.to_lowercase() != old.to_lowercase() {
-        return Err(format!("There is already a {name} in {}", tilde(root)));
-    }
-    Ok(Some(new))
-}
-
-/// Rename the song in `dir` to `name`; its new folder, or None if unchanged.
-pub fn rename_song(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
-    let Some(new) = renamed_song_dir(dir, name)? else { return Ok(None) };
-    std::fs::rename(dir, &new).map_err(|e| format!("Couldn't rename the song: {e}"))?;
-    Ok(Some(new))
-}
-
 /// "just now", "5 min ago", "3 h ago", "2 days ago", "4 months ago".
 fn age(time: Option<SystemTime>) -> String {
     let Some(secs) = time.and_then(|t| SystemTime::now().duration_since(t).ok()).map(|d| d.as_secs()) else {
@@ -556,20 +855,39 @@ fn age(time: Option<SystemTime>) -> String {
 /// Song length as MM:SS (hours added past an hour).
 fn length(song: &SongInfo) -> String {
     let (m, s, _) = counter_parts(song.length_frames, song.sample_rate);
+    clock(u64::from(m) * 60 + u64::from(s))
+}
+
+fn clock(seconds: u64) -> String {
+    let (m, s) = (seconds / 60, seconds % 60);
     if m >= 60 { format!("{}:{:02}:{s:02}", m / 60, m % 60) } else { format!("{m:02}:{s:02}") }
 }
 
 const SIZE_W: u16 = 9;
 
 fn draw_picker(f: &mut Frame, p: &mut Picker) {
-    let hint = match p.mode {
+    let hint = match &p.mode {
         Mode::Browse if p.songs.is_empty() => " `n` new song · `i` import · `q` quit",
-        Mode::Browse => {
-            " `↑↓` choose · `enter` open · `n` new song · `N` rename · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
-        }
-        Mode::NewSong(_) => " `enter` create and open · `esc` cancel",
-        Mode::Rename(_) => " `enter` rename · `esc` cancel",
-        Mode::Import(..) => " type the song's name · `enter` import and open · `esc` cancel",
+        // What the keys do on this line.
+        Mode::Browse => match p.item() {
+            Some(Item::Album(a)) if p.open.contains(a) => {
+                " `↑↓` choose · `←` close · `/` find · `n` new song in it · `N` rename · `i` import into it · `r` refresh · `q` quit"
+            }
+            Some(Item::Album(_)) => {
+                " `↑↓` choose · `→` open · `/` find · `n` new song in it · `N` rename · `i` import into it · `r` refresh · `q` quit"
+            }
+            Some(Item::Song(_, Some(_))) => {
+                " `↑↓` choose · `enter` open · `←` album · `/` find · `n` new song in the album · `N` rename · `m` move · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+            }
+            _ => {
+                " `↑↓` choose · `enter` open · `/` find · `n` new song · `N` rename · `m` move to an album · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+            }
+        },
+        Mode::Filter(_) => " type to find · `↑↓` choose · `enter` open · `esc` all songs",
+        Mode::Rename(_) => " `enter` rename · `tab` complete an album · `esc` cancel",
+        Mode::RenameAlbum(_) => " `enter` rename · `esc` cancel",
+        Mode::Move(..) => " type an album, new or not · `↑↓` choose · `enter` move · `esc` cancel",
+        Mode::Import(..) => " type the song's name, or album/song · `enter` import and open · `esc` cancel",
         Mode::ConfirmPurge(_) => " `y` purge · any other key cancels",
         Mode::ConfirmDelete(PurgeMethod::Trash) => " `y` move to the Trash · any other key cancels",
         Mode::ConfirmDelete(PurgeMethod::Delete) => " `y` delete for good · any other key cancels",
@@ -580,6 +898,14 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
     // Questions and text fields go in a box in the middle; the status line is
     // for messages while browsing.
     let status_line = match (&p.mode, &p.status) {
+        // The words to find, at the bottom as in less.
+        (Mode::Filter(input), _) => {
+            let mut line = input.line(" /");
+            if p.items.is_empty() {
+                line.push_span(Span::styled("  no song like that", dim()));
+            }
+            line
+        }
         (Mode::Browse, Some((text, color))) => Line::styled(format!(" {text}"), Style::new().fg(*color)),
         // Nothing else to say: a newer Tejp, if the daily check found one.
         (Mode::Browse, None) => match crate::upgrade::available() {
@@ -618,6 +944,11 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         1 => "1 song".to_string(),
         n => format!("{n} songs"),
     };
+    let count = match p.albums().len() {
+        0 => count,
+        1 => format!("{count}, 1 album"),
+        n => format!("{count}, {n} albums"),
+    };
     let mut parts = vec![Span::styled(format!(" {count} · {}", format_size(total)), dim())];
     if unused > 0 {
         parts.push(Span::styled(" · ", dim()));
@@ -636,16 +967,46 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         return;
     }
     match &p.mode {
-        Mode::Browse => {}
-        Mode::NewSong(input) => {
-            let mut lines = vec![input.line("Name  ")];
-            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
-            draw_box(f, box_area, " NEW SONG ", lines, false);
-        }
+        Mode::Browse | Mode::Filter(_) => {}
         Mode::Rename(input) => {
             let mut lines = vec![input.line("Name  ")];
             lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            lines.push(Line::raw(""));
+            lines.push(Line::styled("album/song puts it in an album", dim()));
             draw_box(f, box_area, " RENAME SONG ", lines, false);
+        }
+        Mode::RenameAlbum(input) => {
+            let mut lines = vec![input.line("Name  ")];
+            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            draw_box(f, box_area, " RENAME ALBUM ", lines, false);
+        }
+        Mode::Move(input, at) => {
+            let mut lines = vec![input.line("Album  "), Line::raw("")];
+            let targets = p.targets(&input.0);
+            if targets.is_empty() {
+                let current = p.selected().and_then(|s| s.album.clone());
+                lines.push(Line::styled(
+                    match current {
+                        Some(a) if !input.0.is_empty() => format!("It is in {a} already"),
+                        _ => "No other albums yet: type a name to make one".to_string(),
+                    },
+                    dim(),
+                ));
+            }
+            // As many as fit, around the chosen one.
+            let room = (box_area.height as usize).saturating_sub(8).clamp(1, 8);
+            let from = at.saturating_sub(room - 1);
+            for (i, target) in targets.iter().enumerate().skip(from).take(room) {
+                let text = match target {
+                    Target::Album(a) => format!(" {a}/ "),
+                    Target::NewAlbum(a) => format!(" new album {a}/ "),
+                    Target::NoAlbum => " no album: with the other songs ".to_string(),
+                };
+                lines.push(Line::from(Span::styled(text, if i == *at { lit(highlight()) } else { Style::new() })));
+            }
+            lines.extend(note.into_iter().flat_map(|n| [Line::raw(""), n]));
+            let song = p.selected().map(|s| s.name.to_uppercase()).unwrap_or_default();
+            draw_box(f, box_area, &format!(" MOVE {song} "), lines, false);
         }
         Mode::Import(_, input) => {
             let mut lines = vec![input.line("Song name  ")];
@@ -832,22 +1193,57 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
     }));
     let right = |text: String, style: Style| Cell::from(Line::from(text).right_aligned()).style(style);
     let selected = p.table.selected();
-    let rows = p.songs.iter().enumerate().map(|(i, s)| {
+    // Songs line up with the albums' names when there are any.
+    let indent = if p.items.iter().any(|i| matches!(i, Item::Album(_))) { "  " } else { "" };
+    let finding = matches!(p.mode, Mode::Filter(_));
+    let rows = p.items.iter().enumerate().map(|(i, item)| {
         // The selected row is white on blue as a whole, like a selected track.
         let on = selected == Some(i);
         let tint = |style: Style| if on { Style::default() } else { style };
-        let unused = if s.unused.is_empty() {
-            right("—".into(), tint(dim()))
-        } else {
-            right(format_size(s.unused_bytes), tint(Style::new().fg(YELLOW)))
+        let row = |name: Line<'static>, length: String, modified, total: u64, unused: u64| {
+            let unused = if unused == 0 {
+                right("—".into(), tint(dim()))
+            } else {
+                right(format_size(unused), tint(Style::new().fg(YELLOW)))
+            };
+            Row::new(vec![
+                Cell::from(name),
+                right(length, tint(dim())),
+                Cell::from(age(modified)).style(tint(dim())),
+                right(format_size(total), Style::default()),
+                unused,
+            ])
         };
-        Row::new(vec![
-            Cell::from(s.name.clone()),
-            right(length(s), tint(dim())),
-            Cell::from(age(s.modified)).style(tint(dim())),
-            right(format_size(s.total_bytes), Style::default()),
-            unused,
-        ])
+        match item {
+            Item::Song(s, branch) => {
+                let s = &p.songs[*s];
+                let before = match branch {
+                    Some(true) => "  └ ".to_string(),
+                    Some(false) => "  ├ ".to_string(),
+                    None if finding => s.album.as_ref().map(|a| format!("{a}/")).unwrap_or_default(),
+                    None => indent.to_string(),
+                };
+                let name = Line::from(vec![Span::styled(before, tint(dim())), Span::raw(s.name.clone())]);
+                row(name, length(s), s.modified, s.total_bytes, s.unused_bytes)
+            }
+            Item::Album(album) => {
+                let songs: Vec<&SongInfo> = p.songs_in(album).collect();
+                let count = if songs.len() == 1 { "1 song".to_string() } else { format!("{} songs", songs.len()) };
+                let name = Line::from(vec![
+                    Span::raw(if p.open.contains(album) { "▾ " } else { "▸ " }),
+                    Span::styled(format!("{album}/"), Style::new().add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("  {count}"), tint(dim())),
+                ]);
+                let seconds = songs.iter().map(|s| s.length_frames / u64::from(s.sample_rate.max(1))).sum();
+                row(
+                    name,
+                    clock(seconds),
+                    songs.iter().filter_map(|s| s.modified).max(),
+                    songs.iter().map(|s| s.total_bytes).sum(),
+                    songs.iter().map(|s| s.unused_bytes).sum(),
+                )
+            }
+        }
     });
     let widths = [
         Constraint::Fill(1),
@@ -859,7 +1255,7 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(2)
-        .highlight_symbol(" ▸ ")
+        .highlight_symbol(" › ")
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
         .row_highlight_style(lit(highlight()));
     let area = Rect { width: area.width.min(100), ..area };
@@ -877,6 +1273,7 @@ mod tests {
         SongInfo {
             name: name.into(),
             dir: PathBuf::from("/songs").join(name),
+            album: None,
             total_bytes: total,
             unused: if unused > 0 { vec![PathBuf::from("x.wav")] } else { vec![] },
             unused_bytes: unused,
@@ -886,16 +1283,21 @@ mod tests {
         }
     }
 
+    /// Lines worked out, the cursor on the first.
+    fn shown(mut p: Picker) -> Picker {
+        p.lay_out("");
+        p.put_cursor(0);
+        p
+    }
+
     #[test]
     fn picker_shows_sizes_and_totals() {
-        let mut p = Picker {
+        let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
             songs: vec![song("first-takes", 12_400_000, 3_400_000), song("demo", 98_000_000, 0)],
-            table: TableState::default().with_selected(Some(0)),
             mode: Mode::Browse,
-            status: None,
-            choosing: false,
-        };
+            ..Default::default()
+        });
         let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
@@ -915,7 +1317,7 @@ mod tests {
         // The selected song is a blue bar across the whole row (reverse video,
         // so the theme's blue).
         let buf = term.backend().buffer();
-        let y = (0..buf.area.height).find(|&y| (0..buf.area.width).any(|x| buf[(x, y)].symbol() == "▸")).unwrap();
+        let y = (0..buf.area.height).find(|&y| (0..buf.area.width).any(|x| buf[(x, y)].symbol() == "›")).unwrap();
         let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         assert!(row.contains("first-takes"));
         assert!(
@@ -930,6 +1332,19 @@ mod tests {
     }
 
     #[test]
+    fn one_imported_file_names_the_song_and_stems_take_their_folders_name() {
+        let name = |files: &[&str]| import_name(&files.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(name(&["/Music/Demos/Sun rise.v2.mp3"]), "Sun rise.v2");
+        assert_eq!(name(&["/Music/My Song Stems/Kick.wav", "/Music/My Song Stems/Bass.wav"]), "My Song Stems");
+        assert_eq!(name(&["/Kick.wav", "/Bass.wav"]), "Imported");
+        // A folder, even with a dot in its name.
+        let dir = std::env::temp_dir().join(format!("Stems 1.2 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(import_name(std::slice::from_ref(&dir)), format!("Stems 1.2 {}", std::process::id()));
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn import_shows_each_file_on_its_track() {
         use tape_engine::import::AudioInfo;
         let track = |file: &str, name: &str, channels| ImportTrack {
@@ -940,14 +1355,12 @@ mod tests {
             info: AudioInfo { sample_rate: 44_100, channels, frames: 44_100 * 200 },
         };
         let tracks = vec![track("Song_01_Kick.wav", "Kick", 1), track("Song_02_Lead Vocal.wav", "LdVox", 2)];
-        let mut p = Picker {
+        let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
             songs: Vec::new(),
-            table: TableState::default(),
             mode: Mode::Import(tracks, Input("Song Stems".into())),
-            status: None,
-            choosing: false,
-        };
+            ..Default::default()
+        });
         p.choosing = true;
         let mut term = Terminal::new(TestBackend::new(100, 16)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
@@ -979,14 +1392,12 @@ mod tests {
 
     #[test]
     fn delete_explains_that_the_audio_goes_too() {
-        let mut p = Picker {
+        let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
             songs: vec![song("demo", 98_000_000, 0)],
-            table: TableState::default().with_selected(Some(0)),
             mode: Mode::ConfirmDelete(PurgeMethod::Trash),
-            status: None,
-            choosing: false,
-        };
+            ..Default::default()
+        });
         let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
@@ -1011,14 +1422,12 @@ mod tests {
             band: None,
             mix: None,
         };
-        let mut p = Picker {
+        let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
             songs: vec![],
-            table: TableState::default(),
             mode: Mode::ConfirmUnshare("demo".into(), record),
-            status: None,
-            choosing: false,
-        };
+            ..Default::default()
+        });
         let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
@@ -1027,34 +1436,142 @@ mod tests {
         }
     }
 
+    /// A songs folder on disk: "album/song" names, first the last changed.
+    fn library(name: &str, songs: &[&str]) -> Picker {
+        let root = std::env::temp_dir().join(format!("tape-picker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (i, song) in songs.iter().enumerate() {
+            let dir = root.join(song);
+            std::fs::create_dir_all(dir.join("audio")).unwrap();
+            let file = std::fs::File::create(dir.join("session.json")).unwrap();
+            serde_json::to_writer(&file, &tape_core::Session::new(48_000)).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(60 * (i as u64 + 1))).unwrap();
+        }
+        let mut p = Picker::new(&root, HashSet::new());
+        p.rescan(None);
+        p
+    }
+
+    fn lines(p: &Picker) -> Vec<String> {
+        p.items
+            .iter()
+            .map(|i| match i {
+                Item::Album(a) => format!("{a}/"),
+                Item::Song(s, Some(_)) => format!("  {}", p.songs[*s].name),
+                Item::Song(s, None) => whole_name(&p.songs[*s]),
+            })
+            .collect()
+    }
+
+    fn press(p: &mut Picker, code: KeyCode) {
+        assert!(p.navigate(&KeyEvent::new(code, KeyModifiers::NONE)), "{code:?}");
+    }
+
+    fn screen(p: &mut Picker) -> String {
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| draw_picker(f, p)).unwrap();
+        let buf = term.backend().buffer();
+        (0..24).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
+    }
+
+    const SONGS: [&str; 5] = ["havet", "revolver/taxman", "slask", "revolver/for no one", "demos/taxi"];
+
     #[test]
-    fn new_song_names_are_checked() {
-        let root = std::env::temp_dir();
-        assert!(new_song_dir(&root, "  ").is_err());
-        assert!(new_song_dir(&root, "a/b").is_err());
-        assert!(new_song_dir(&root, ".hidden").is_err());
-        assert_eq!(new_song_dir(&root, " my song ").unwrap(), root.join("my song"));
+    fn albums_open_and_close_with_the_arrows() {
+        let mut p = library("tree", &SONGS);
+        // An album is where its last changed song would be.
+        assert_eq!(lines(&p), ["havet", "revolver/", "slask", "demos/"]);
+        press(&mut p, KeyCode::Down);
+        assert_eq!((p.selected_album(), p.here()), (Some("revolver"), Some("revolver")));
+        press(&mut p, KeyCode::Right);
+        assert_eq!(lines(&p), ["havet", "revolver/", "  taxman", "  for no one", "slask", "demos/"]);
+        press(&mut p, KeyCode::Char('l'));
+        press(&mut p, KeyCode::Char('j'));
+        assert_eq!((p.selected().unwrap().name.as_str(), p.here()), ("for no one", Some("revolver")));
+        let text = screen(&mut p);
+        for want in
+            ["▾ revolver/  2 songs", "├ taxman", "└ for no one", "▸ demos/  1 song", "5 songs, 2 albums", "m move"]
+        {
+            assert!(text.contains(want), "missing {want:?} in\n{text}");
+        }
+        // Up to the album, then closed.
+        press(&mut p, KeyCode::Left);
+        assert_eq!(p.selected_album(), Some("revolver"));
+        press(&mut p, KeyCode::Char('h'));
+        assert_eq!(lines(&p), ["havet", "revolver/", "slask", "demos/"]);
+        press(&mut p, KeyCode::Char('G'));
+        assert_eq!(p.selected_album(), Some("demos"));
+        press(&mut p, KeyCode::Char('g'));
+        assert_eq!(p.selected().unwrap().name, "havet");
+        // Back from a song in an album: it opens, with the cursor on the song.
+        let taxi = p.root.join("demos/taxi");
+        p.rescan(Some(&taxi));
+        assert_eq!(p.selected().unwrap().dir, taxi);
+        let _ = std::fs::remove_dir_all(&p.root);
     }
 
     #[test]
-    fn songs_are_renamed_with_their_folder() {
-        let root = std::env::temp_dir().join(format!("tape-rename-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("sun rise/audio")).unwrap();
-        std::fs::create_dir_all(root.join("Taken")).unwrap();
-        let song = root.join("sun rise");
-        assert_eq!(renamed_song_dir(&song, " sun rise ").unwrap(), None, "the same name changes nothing");
-        assert!(renamed_song_dir(&song, "Taken").unwrap_err().contains("already"));
-        assert!(renamed_song_dir(&song, "a:b").is_err());
+    fn songs_are_found_by_words_of_their_whole_name() {
+        let mut p = library("find", &SONGS);
+        p.filter("tax");
+        assert_eq!(lines(&p), ["revolver/taxman", "demos/taxi"]);
+        p.filter("TAX rev");
+        assert_eq!(lines(&p), ["revolver/taxman"]);
+        p.mode = Mode::Filter(Input("TAX rev".into()));
+        let text = screen(&mut p);
+        assert!(text.contains("› revolver/taxman") && text.contains("/TAX rev"), "{text}");
+        p.filter("nothing");
+        assert!(p.selected().is_none());
+        assert!(screen(&mut p).contains("no song like that"));
+        // Esc: every song again, the cursor on the one found.
+        p.filter("man");
+        p.end_filter();
+        assert_eq!(p.selected().unwrap().name, "taxman");
+        assert!(lines(&p).contains(&"slask".to_string()));
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
 
-        // Only the case: the Mac's disks see the same folder, which is fine.
-        let cased = rename_song(&song, "Sun Rise").unwrap().unwrap();
-        assert_eq!(cased, root.join("Sun Rise"));
-        let names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert!(names.contains(&"Sun Rise".into()), "{names:?}");
+    #[test]
+    fn songs_move_between_albums() {
+        let mut p = library("move", &SONGS);
+        let album = |a: &str| Target::Album(a.into());
+        // havet is in none: any album, or one typed.
+        assert_eq!(p.targets(""), [album("revolver"), album("demos")]);
+        assert_eq!(p.targets("de"), [album("demos"), Target::NewAlbum("de".into())]);
+        assert_eq!(p.targets("Demos/"), [album("demos")]);
+        p.mode = Mode::Move(Input("de".into()), 1);
+        let text = screen(&mut p);
+        assert!(text.contains("MOVE HAVET") && text.contains("demos/") && text.contains("new album de/"), "{text}");
+        p.mode = Mode::Browse;
 
-        let moved = rename_song(&cased, "Sunset").unwrap().unwrap();
-        assert!(moved.join("audio").is_dir() && !cased.exists());
-        let _ = std::fs::remove_dir_all(root);
+        p.rename_selected("demos/havet").unwrap();
+        assert!(p.root.join("demos/havet/session.json").exists());
+        assert_eq!(p.status.as_ref().unwrap().0, "Moved havet to demos/havet");
+        assert_eq!(p.selected().unwrap().name, "havet", "the cursor goes along");
+        // From an album: the others, or out.
+        assert_eq!(p.targets(""), [album("revolver"), Target::NoAlbum]);
+        assert_eq!(p.targets("demos"), []);
+        assert!(p.rename_selected("slask").unwrap_err().contains("already"));
+        p.rename_selected("havet").unwrap();
+        assert_eq!(p.status.as_ref().unwrap().0, "Moved demos/havet out of its album: havet");
+
+        // The last song out takes the album with it.
+        let taxi = p.root.join("demos/taxi");
+        p.rescan(Some(&taxi));
+        p.rename_selected("revolver/").unwrap();
+        assert_eq!(p.albums(), ["revolver"]);
+        assert!(!p.root.join("demos").exists());
+        p.rename_selected("revolver/cab").unwrap();
+        assert_eq!(p.status.as_ref().unwrap().0, "Renamed taxi to cab");
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
+
+    #[test]
+    fn ctrl_w_erases_the_song_then_the_album() {
+        let mut text = "revolver/for no one".to_string();
+        for want in ["revolver/for no ", "revolver/for ", "revolver/", ""] {
+            erase_word(&mut text);
+            assert_eq!(text, want);
+        }
     }
 }

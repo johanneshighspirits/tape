@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use tape_core::Session;
 
+use crate::album::subfolders;
 use crate::disk::sidecar_path;
 
 /// One song folder, as shown in the song picker.
@@ -15,6 +16,8 @@ use crate::disk::sidecar_path;
 pub struct SongInfo {
     pub name: String,
     pub dir: PathBuf,
+    /// The album it is in: the folder between the songs folder and its own.
+    pub album: Option<String>,
     /// Every file in the folder, audio and mixdowns included.
     pub total_bytes: u64,
     /// Takes in `audio/` that are never heard: not on tape, or recorded over.
@@ -32,16 +35,18 @@ pub fn is_song(dir: &Path) -> bool {
     dir.join("session.json").is_file()
 }
 
-/// All songs directly inside `root`, most recently changed first.
+/// All songs in `root` and in its albums, most recently changed first.
 pub fn list_songs(root: &Path) -> io::Result<Vec<SongInfo>> {
+    fs::read_dir(root)?; // say so when the songs folder can't be read
     let mut songs = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let dir = entry?.path();
-        if dir.is_dir() && is_song(&dir) {
-            match song_info(&dir) {
-                Ok(info) => songs.push(info),
-                Err(_) => continue,
-            }
+    for dir in subfolders(root) {
+        if is_song(&dir) {
+            songs.extend(song_info(&dir));
+            continue;
+        }
+        let album = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        for song in subfolders(&dir).iter().filter(|d| is_song(d)) {
+            songs.extend(song_info(song).map(|info| SongInfo { album: album.clone(), ..info }));
         }
     }
     songs.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
@@ -80,6 +85,7 @@ pub fn song_info(dir: &Path) -> io::Result<SongInfo> {
     Ok(SongInfo {
         name: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         dir: dir.to_path_buf(),
+        album: None,
         total_bytes: folder_size(dir),
         unused,
         unused_bytes,
@@ -268,8 +274,16 @@ mod tests {
         fs::write(song.join("mixdown/mixdown-001.wav"), vec![0; 1000]).unwrap();
         fs::create_dir_all(root.join("not-a-song")).unwrap();
 
+        // Another in an album, and one too deep to be a song here.
+        for dir in ["album/inside", "album/deep/er"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("session.json"), serde_json::to_vec(&Session::new(48_000)).unwrap()).unwrap();
+        }
         let songs = list_songs(&root).unwrap();
-        assert_eq!(songs.len(), 1);
+        let mut names: Vec<_> = songs.iter().map(|s| (s.album.as_deref(), s.name.as_str())).collect();
+        names.sort();
+        assert_eq!(names, [(None, "demo"), (Some("album"), "inside")]);
+        let songs: Vec<_> = songs.into_iter().filter(|s| s.album.is_none()).collect();
         let info = &songs[0];
         assert_eq!(info.name, "demo");
         assert_eq!(info.unused, vec![song.join("audio/take-0001-t1.wav"), song.join("audio/take-0004-t2.wav")]);

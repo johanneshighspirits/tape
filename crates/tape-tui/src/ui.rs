@@ -132,7 +132,7 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     let [mixer, legend_area] =
         Layout::vertical([Constraint::Length((fixed + faders).min(middle.height)), Constraint::Fill(1)]).areas(middle);
 
-    draw_title(f, title, info);
+    draw_title(f, title, app, info);
     draw_info(f, header, app, snap, info);
     draw_counter(f, counter, app, snap);
     draw_mixer(f, mixer, app, snap);
@@ -178,6 +178,7 @@ fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInf
     lines.push(Line::raw(""));
     let save = if dialog.renaming { "renames it" } else { "saves it" };
     lines.push(keyed_line(&format!("`enter` {save} · `esc` keeps {}", info.project_name), dim()));
+    lines.push(keyed_line("album/song puts it in an album · `tab` completes", dim()));
     let title = if dialog.renaming { " RENAME THE SONG " } else { " NAME THE SONG " };
     crate::picker::draw_box(f, app_area(f.area()), title, lines, false);
 }
@@ -693,10 +694,12 @@ fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).collect::<String>() + "…" }
 }
 
-fn draw_title(f: &mut Frame, area: Rect, info: &EngineInfo) {
+fn draw_title(f: &mut Frame, area: Rect, app: &App, info: &EngineInfo) {
+    let album = app.album(info).map(|a| format!("{a}/")).unwrap_or_default();
     let line = Line::from(vec![
         Span::styled(" TEJP ", lit(highlight())),
-        Span::styled(format!("  {}", info.project_name), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {album}"), Style::new().fg(accent())),
+        Span::styled(info.project_name.clone(), Style::new().fg(accent()).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
@@ -1635,7 +1638,7 @@ fn draw_help(f: &mut Frame, app: &App) {
         ("g", "level check: play for 5 s, then the gain is set or suggested"),
         ("[  ]", "input volume on the audio device, before Tejp: lower it if CLIP shows (where macOS can)"),
         ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
-        ("N", "rename the song (when stopped)"),
+        ("N", "rename the song (when stopped); `album/song` moves it to an album"),
         ("enter", "track info: where the tracks have audio, is the counter free"),
         ("i  I", "next / previous input channel"),
         ("k", "stereo: the track and its neighbour (1–2, 3–4…) as one, or mono again"),
@@ -2613,7 +2616,7 @@ mod tests {
             assert!(press(&mut app, KeyCode::Char(c)).is_empty());
         }
         press(&mut app, KeyCode::Enter);
-        assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, Some("Sun rise".into())));
+        assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, Some(root.join("Sun rise"))));
 
         // Esc keeps the name.
         app.song_renamed = None;
@@ -2634,7 +2637,30 @@ mod tests {
         shift(&mut app, 'N');
         press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Enter);
-        assert_eq!(app.song_renamed.as_deref(), Some("Untitled2"));
+        assert_eq!(app.song_renamed.take(), Some(root.join("Untitled2")));
+
+        // album/song puts it in an album; tab completes one that is there.
+        app.albums = vec!["revolver".into()];
+        app.song_name = Some(NameSong::default());
+        for c in "rev".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Tab);
+        for c in "taxman".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.song_renamed.take(), Some(root.join("revolver/taxman")));
+
+        // A song in an album says so, and its new name starts in there.
+        let inside = EngineInfo { project_dir: root.join("revolver/Untitled"), ..info.clone() };
+        app.song_root = Some(root.clone());
+        app.ask_song_name(&inside);
+        assert_eq!(app.song_name.as_ref().unwrap().input, "revolver/");
+        app.song_name = None;
+        term.draw(|f| draw(f, &app, &snap, &inside, None)).unwrap();
+        let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("revolver/Untitled"));
 
         // Not while the tape moves: the song closes and opens again to rename.
         app.song_renamed = None;

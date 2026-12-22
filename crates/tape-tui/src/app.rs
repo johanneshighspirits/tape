@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tape_core::{Command, ExportKind, Meters, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
-use tape_engine::{EngineInfo, Notice};
+use tape_engine::{EngineInfo, Notice, album};
 
 use crate::prefs::{Pref, Prefs};
 use tape_core::remote::Remote;
@@ -90,8 +90,8 @@ pub const MASTER: usize = NUM_TRACKS;
 
 /// Longest track name: it has to fit a mixer column.
 pub const NAME_MAX: usize = 7;
-/// Longest song name (a folder name) typed in the app.
-pub const SONG_NAME_MAX: usize = 60;
+/// Longest song name ("album/song") typed in the app.
+pub const SONG_NAME_MAX: usize = 100;
 
 /// The dialog naming an untitled song, or renaming one (`N`).
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -399,7 +399,12 @@ pub struct App {
     /// Asking for an untitled song's name, after its first take.
     pub song_name: Option<NameSong>,
     /// The name given: the song folder is renamed to it.
-    pub song_renamed: Option<String>,
+    pub song_renamed: Option<std::path::PathBuf>,
+    /// The folder the song's name is a path from: the songs folder, or for a
+    /// song opened by its path the folder it is in (None: that one).
+    pub song_root: Option<std::path::PathBuf>,
+    /// The albums there, for tab to complete.
+    pub albums: Vec<String>,
     /// A new audio buffer size chosen in settings: the song reopens with it.
     pub audio_change: Option<AudioChange>,
     /// Devices to choose from (filled by the main loop), and the saved
@@ -460,6 +465,8 @@ impl App {
             renamed: None,
             song_name: None,
             song_renamed: None,
+            song_root: None,
+            albums: Vec::new(),
             audio_change: None,
             inputs: Vec::new(),
             outputs: Vec::new(),
@@ -567,6 +574,21 @@ impl App {
         self.master_clip_until.is_some_and(|t| Instant::now() < t)
     }
 
+    fn song_root(&self, info: &EngineInfo) -> std::path::PathBuf {
+        self.song_root.clone().unwrap_or_else(|| info.project_dir.parent().unwrap_or(&info.project_dir).into())
+    }
+
+    /// The album the song is in, if any.
+    pub fn album(&self, info: &EngineInfo) -> Option<String> {
+        album::album_of(&self.song_root(info), &info.project_dir)
+    }
+
+    /// Ask what an untitled song is called: in its album, when it is in one.
+    pub fn ask_song_name(&mut self, info: &EngineInfo) {
+        let input = self.album(info).map(|a| format!("{a}/")).unwrap_or_default();
+        self.song_name = Some(NameSong { input, ..Default::default() });
+    }
+
     /// The input `[` `]` turn: the selected track's, or with the master
     /// selected the first armed track's (else track 1's).
     pub fn volume_input(&self, snap: &Snapshot) -> u16 {
@@ -587,12 +609,13 @@ impl App {
             self.quit_all = true;
             return cmds;
         }
+        let root = self.song_root(info);
         if let Some(dialog) = &mut self.song_name {
             let input = &mut dialog.input;
             match key.code {
-                KeyCode::Enter => match crate::picker::renamed_song_dir(&info.project_dir, input) {
-                    Ok(Some(_)) => {
-                        self.song_renamed = Some(input.trim().to_string());
+                KeyCode::Enter => match album::renamed_song_dir(&root, &info.project_dir, input) {
+                    Ok(Some(new)) => {
+                        self.song_renamed = Some(new);
                         self.song_name = None;
                     }
                     Ok(None) => {
@@ -609,7 +632,14 @@ impl App {
                     input.pop();
                     dialog.error = None;
                 }
+                KeyCode::Tab => {
+                    if let Some(done) = album::complete(input, &self.albums) {
+                        *input = done;
+                        dialog.error = None;
+                    }
+                }
                 KeyCode::Char('u') if ctrl => input.clear(),
+                KeyCode::Char('w') if ctrl => crate::picker::erase_word(input),
                 KeyCode::Char(c) if !ctrl && !c.is_control() && input.chars().count() < SONG_NAME_MAX => {
                     input.push(c);
                     dialog.error = None;
@@ -1012,7 +1042,7 @@ impl App {
             }
             KeyCode::Char('N') => {
                 if snap.transport == TransportState::Stopped {
-                    let input = info.project_name.clone();
+                    let input = album::full_name(&self.song_root(info), &info.project_dir);
                     self.song_name = Some(NameSong { input, error: None, renaming: true });
                 } else {
                     self.info("Stop first to rename the song");

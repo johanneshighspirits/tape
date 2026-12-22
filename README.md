@@ -37,24 +37,42 @@ first take of an untitled song stops, Tejp asks what the song is called. In
 Finder, the songs folder and every song folder Tejp opens wear its icon (made
 from `assets/icon.svg` by `scripts/make-icon.sh`).
 
-`q` in a song opens the song picker: choose a song with ↑↓ and Enter, `n` makes a
-new one, `N` renames one (`N` in a song does too), `d` moves a song's whole folder (audio included) to the Trash, and `p`
+`q` in a song opens the song picker: choose a song with ↑↓ and Enter, `n` opens a
+new "Untitled" ready to record (named after its first take, like the first time), `N` renames one (`N` in a song does too), `d` moves a song's whole folder (audio included) to the Trash, and `p`
 purges takes a song no longer uses. Sizes in the list cover the
 whole song folder; UNUSED is what a purge would free.
+
+Songs can be kept in albums. Name a song `revolver/taxman`, after its first take
+or with `N`, and it goes in the album "revolver", which is made if it isn't
+there; tab completes an album's name, and `revolver/` alone keeps the song's own
+name. An album is a folder in the songs folder and is gone with its last song.
+In the song picker:
+
+| Key | |
+|---|---|
+| → / l | open an album, then go into it |
+| ← / h | from a song up to its album, then close it |
+| Enter | open the song, or open / close the album |
+| / | find: type words from the song's or album's name, ↑ ↓ choose, Enter opens, Esc shows every song |
+| m | move the song: type an album, new or not, or choose one with ↑ ↓ |
+| N | rename: `album/song` moves it, just `song` takes it out of its album; on an album, the album itself |
+| n, i | new song or import, in the album the cursor is in |
+| j k, g G, ctrl-d ctrl-u | down and up, first and last, ten at a time |
 
 `i` imports a song from another program: pick audio files, or a folder of
 stems, in the Mac's file window (up to 8 tracks; WAV, AIFF, CAF, MP3, M4A and
 FLAC). Each file becomes a track that starts at the top of the tape; a stereo
 file becomes a stereo track on a pair (1–2, 3–4, 5–6 or 7–8), and so do two
-files named "… L" and "… R". Track
+files named "… L" and "… R". The song is named after the file when you pick
+one, and after the folder for several (change it before importing). Track
 names come from the file names: track numbers, the song name repeated in every
 file and words like "Stem" or "120bpm" are dropped, and long names get the usual
 studio short forms ("Lead Vocal" → LdVox, "Overheads" → OH). Stems at 44.1 or
 48 kHz keep their rate; others are converted.
 
 To open a song directly, name it: `cargo run --bin tejp -- my-song` opens or
-creates `my-song` in the songs folder. Anything with a `/` is a path instead
-(`./somewhere/my-song`).
+creates `my-song` in the songs folder, and `my-album/my-song` one in an album.
+Anything else with a `/` is a path (`./somewhere/my-song`).
 
 Each song is a folder: `session.json`, every take in `audio/` as a 24-bit WAV,
 and exports in `mixdown/` and `stems/`. Copy, rename or delete songs in Finder.
@@ -98,7 +116,7 @@ Every key works whatever section has focus, so you can set L while recording.
 | g | level check: play for 5 s, then each armed input's gain is set (if macOS allows) or suggested |
 | [ ] | the selected track's input volume on the audio device, before Tejp: lower it if CLIP shows. The level shows on the armed track's input meter line; devices macOS can't change (most interfaces) say "level on the device": use their gain knob |
 | n | name the track, e.g. El.Bass (Enter saves, Esc cancels) |
-| N | rename the song (when stopped): its folder gets the new name too |
+| N | rename the song (when stopped): its folder gets the new name too; `album/song` puts it in an album |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
 | + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
 | i | input channel for the track |

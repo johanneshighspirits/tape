@@ -5,6 +5,7 @@
 //! [`Engine::send`] a [`Command`], read [`Engine::snapshot`] and [`Engine::meters`],
 //! and call [`Engine::poll`] regularly for notices.
 
+pub mod album;
 mod bounce;
 pub use bounce::{WAVE_BARS, wave_path};
 pub mod ca;

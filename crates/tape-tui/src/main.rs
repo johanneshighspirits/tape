@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use tape_core::{Command, ExportKind};
-use tape_engine::{DeviceChoice, Engine, EngineOptions};
+use tape_engine::{DeviceChoice, Engine, EngineOptions, album};
 
 use crate::app::App;
 use crate::config::Config;
@@ -136,10 +136,19 @@ fn list_devices() -> Result<(), String> {
     Ok(())
 }
 
-/// A bare name means a song in the songs folder; anything with a / is a path.
+/// A bare name or "album/song" means a song in the songs folder; anything else
+/// with a / is a path.
 fn resolve_song(arg: &Path, songs_dir: &Path) -> PathBuf {
     let text = arg.to_string_lossy();
-    if text.contains('/') || text == "." || text == ".." { config::expand_tilde(&text) } else { songs_dir.join(arg) }
+    // "album/song" is in the songs folder too, unless a song is at that path.
+    let in_album = text.split('/').count() == 2
+        && text.split('/').all(|part| !part.is_empty() && !part.starts_with(['.', '~']))
+        && !tape_engine::library::is_song(arg);
+    if in_album || !(text.contains('/') || text == "." || text == "..") {
+        songs_dir.join(arg)
+    } else {
+        config::expand_tilde(&text)
+    }
 }
 
 /// `--share-server`: remember the server and its upload key.
@@ -296,17 +305,25 @@ fn session(
     // Straight into a song: the one named, else the one open last time. With
     // no songs at all, a new "Untitled" with track 1 armed: one key to record.
     let mut next = match song {
-        Some(s) => Some(resolve_song(s, &songs_dir)),
+        Some(s) => {
+            let dir = resolve_song(s, &songs_dir);
+            if album::is_album(&dir) {
+                let name = s.display();
+                return Err(format!("{name} is an album: open a song in it with  tejp \"{name}/<song>\""));
+            }
+            Some(dir)
+        }
         None => match cfg.last_song.clone().filter(|d| tape_engine::library::is_song(d)) {
             Some(last) => Some(last),
             None if tape_engine::library::list_songs(&songs_dir).is_ok_and(|s| s.is_empty()) => {
-                start.arm = vec![0];
                 Some(untitled_dir(&songs_dir))
             }
             None => None,
         },
     };
     let mut last: Option<PathBuf> = None;
+    // The albums left open in the song list.
+    let mut open_albums = std::collections::HashSet::new();
     // The audio setup before a change in settings, while the song reopens.
     let mut undo: Option<(Option<String>, Option<String>, u32)> = None;
     // Shown in the song picker: what moved when Tape became Tejp.
@@ -315,7 +332,15 @@ fn session(
         let dir = match next.take() {
             Some(dir) => dir,
             None if use_picker => {
-                match picker::pick(terminal, &songs_dir, last.as_deref(), message.take(), rate, &mut check)? {
+                match picker::pick(
+                    terminal,
+                    &songs_dir,
+                    last.as_deref(),
+                    message.take(),
+                    rate,
+                    &mut check,
+                    &mut open_albums,
+                )? {
                     Outcome::Done(dir) => dir,
                     Outcome::Quit => return Ok(false),
                     Outcome::Reload => return Ok(true),
@@ -323,6 +348,11 @@ fn session(
             }
             None => return Ok(false),
         };
+        // A new untitled song is ready to record: `r` starts. (Not when it
+        // reopens after a change in settings: then it stays as it was.)
+        if start.locate.is_none() && is_blank_untitled(&dir) {
+            start.arm = vec![0];
+        }
         let opened = Engine::open(EngineOptions {
             project_dir: dir.clone(),
             input: choice(&cfg.input),
@@ -358,13 +388,13 @@ fn session(
         }
         match ui_loop(terminal, engine, use_picker, &mut check, cfg, remotes, std::mem::take(&mut start))? {
             Outcome::Done(Leave::Songs) => {}
-            Outcome::Done(Leave::Rename(name, mut resume)) => {
+            Outcome::Done(Leave::Rename(renamed, mut resume)) => {
                 // The song is closed and saved: rename its folder, then open it
                 // again as it was (armed tracks, counter).
-                let renamed = dir.with_file_name(&name);
-                match std::fs::rename(&dir, &renamed) {
+                let root = album::root_of(&dir, &songs_dir);
+                match album::move_song(&root, &dir, &renamed) {
                     Ok(()) => {
-                        resume.notice = Some(format!("Saved as {name}"));
+                        resume.notice = Some(format!("Saved as {}", album::full_name(&root, &renamed)));
                         next = Some(renamed);
                     }
                     Err(e) => {
@@ -475,18 +505,26 @@ enum Leave {
     /// Back to the song list.
     Songs,
     /// Named an untitled song: rename it and open it again like this.
-    Rename(String, Start),
+    Rename(PathBuf, Start),
     /// Chose a new audio buffer size or device: open the song again with
     /// it, like this.
     Reopen(app::AudioChange, Start),
 }
 
 /// A folder for a new untitled song: "Untitled", or "Untitled 2"… if taken.
-fn untitled_dir(songs_dir: &Path) -> PathBuf {
+/// One left without a take is used again, so they don't pile up.
+pub(crate) fn untitled_dir(songs_dir: &Path) -> PathBuf {
     (1..)
         .map(|n| songs_dir.join(if n == 1 { UNTITLED.to_string() } else { format!("{UNTITLED} {n}") }))
-        .find(|d| !d.exists())
+        .find(|d| !d.exists() || (tape_engine::library::is_song(d) && is_blank_untitled(d)))
         .expect("some name is free")
+}
+
+/// An untitled song with nothing recorded, not even an undone take (or not
+/// made yet).
+fn is_blank_untitled(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| is_untitled(&n.to_string_lossy()))
+        && tape_engine::library::audio_file_count(dir) == 0
 }
 
 const UNTITLED: &str = "Untitled";
@@ -520,6 +558,11 @@ fn ui_loop(
     remotes.clear(); // nothing from before the song opened
     app.back_to_songs = back_to_songs;
     app.names = std::array::from_fn(|t| engine.track_name(t).to_string());
+    if let Some(songs_dir) = &cfg.songs_dir {
+        let root = album::root_of(&engine.info().project_dir, songs_dir);
+        app.albums = album::albums(&root);
+        app.song_root = Some(root);
+    }
     let mut reloading = false;
     app.share_server = cfg.share.is_some();
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
@@ -559,7 +602,7 @@ fn ui_loop(
     let untitled = is_untitled(&engine.info().project_name);
     let mut asked_name = false;
     let mut recorded = false;
-    let mut rename: Option<String> = None;
+    let mut rename: Option<PathBuf> = None;
     let mut rebuffer: Option<app::AudioChange> = None;
     // Performance mode draws only when something shown changes: a key, the
     // counter's second, the transport or arming, or after a while anyway.
@@ -646,7 +689,7 @@ fn ui_loop(
             recorded |= snap.tracks.iter().any(|t| t.recording);
             if recorded && snap.transport == tape_core::TransportState::Stopped && engine.song_length() > 0 {
                 asked_name = true;
-                app.song_name = Some(app::NameSong::default());
+                app.ask_song_name(engine.info());
             }
         }
         app.perf = app.prefs.performance.applies(&snap);
@@ -776,6 +819,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn song_arguments_are_names_in_the_songs_folder_or_paths() {
+        let songs = Path::new("/songs");
+        let at = |arg: &str| resolve_song(Path::new(arg), songs);
+        assert_eq!(at("taxman"), songs.join("taxman"));
+        assert_eq!(at("revolver/taxman"), songs.join("revolver/taxman"));
+        for path in ["./taxman", "/x/taxman", "a/b/c", "..", "../x", "x/..", "x/"] {
+            assert_eq!(at(path), Path::new(path), "{path}");
+        }
+    }
+
+    #[test]
     fn untitled_songs_are_numbered_and_recognized() {
         let root = std::env::temp_dir().join(format!("tape-untitled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -783,6 +837,15 @@ mod tests {
         assert_eq!(untitled_dir(&root), root.join("Untitled"));
         std::fs::create_dir_all(root.join("Untitled")).unwrap();
         assert_eq!(untitled_dir(&root), root.join("Untitled 2"));
+        // A song nothing was recorded in is used again; one with a take isn't.
+        std::fs::write(root.join("Untitled/session.json"), "{}").unwrap();
+        assert_eq!(untitled_dir(&root), root.join("Untitled"));
+        assert!(is_blank_untitled(&root.join("Untitled")));
+        std::fs::create_dir_all(root.join("Untitled/audio")).unwrap();
+        std::fs::write(root.join("Untitled/audio/take.wav"), "").unwrap();
+        assert!(!is_blank_untitled(&root.join("Untitled")));
+        assert_eq!(untitled_dir(&root), root.join("Untitled 2"));
+        assert!(!is_blank_untitled(&root.join("Sun rise")), "a named song isn't armed");
         assert!(is_untitled("Untitled") && is_untitled("Untitled 2"));
         assert!(!is_untitled("Untitled love song") && !is_untitled("Sun rise"));
         let _ = std::fs::remove_dir_all(root);
