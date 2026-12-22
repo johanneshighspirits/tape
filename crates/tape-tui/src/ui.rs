@@ -8,14 +8,15 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use tape_core::mixer::gain_to_db;
 use tape_core::time::format_counter;
 use tape_core::{MonitorMode, NUM_LOCATES, NUM_TRACKS, Snapshot, TransportState, VOL_MAX_DB, VOL_MIN_DB};
 use tape_engine::{EngineInfo, Notice};
 
-use crate::app::{App, Copied, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, StopReturn};
+use crate::app::{App, Copied, Focus, MASTER, NAME_MAX, Prefix, SettingsRow, ShareView, Shared, StopReturn};
 use crate::font;
+use crate::hints::{Group, columns, widest};
 use crate::prefs::{Pref, Prefs, ThemeColor};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -136,8 +137,12 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
     draw_info(f, header, app, snap, info);
     draw_counter(f, counter, app, snap);
     draw_mixer(f, mixer, app, snap);
-    f.render_widget(Paragraph::new(legend), center_width(legend_area, LEGEND_W));
-    draw_transport(f, transport, app, snap, export);
+    // All of the legend or none of it: half would hide keys unseen.
+    let legend_fits = legend_area.height as usize >= legend.len();
+    if legend_fits {
+        f.render_widget(Paragraph::new(legend), center_width(legend_area, LEGEND_W));
+    }
+    draw_transport(f, transport, app, snap, export, legend_fits);
     if app.track_info {
         draw_track_info(f, app, snap, info);
     }
@@ -154,12 +159,12 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
         draw_help(f, app);
     }
     if let Some(dialog) = &app.song_name {
-        draw_name_song(f, dialog, info);
+        draw_name_song(f, dialog);
     }
 }
 
 /// After the first take of an untitled song: what to call it.
-fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInfo) {
+fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong) {
     let question =
         if dialog.renaming { "What should the song be called?" } else { "Nice take! What's the song called?" };
     let mut lines = vec![
@@ -176,9 +181,11 @@ fn draw_name_song(f: &mut Frame, dialog: &crate::app::NameSong, info: &EngineInf
         lines.push(Line::styled(e.clone(), Style::new().fg(RED)));
     }
     lines.push(Line::raw(""));
-    let save = if dialog.renaming { "renames it" } else { "saves it" };
-    lines.push(keyed_line(&format!("`enter` {save} · `esc` keeps {}", info.project_name), dim()));
-    lines.push(keyed_line("album/song puts it in an album · `tab` completes", dim()));
+    lines.push(Line::styled("album/song puts it in an album", dim()));
+    lines.push(Line::raw(""));
+    let (save, keep) = if dialog.renaming { ("rename", "keep the name") } else { ("save", "keep Untitled") };
+    let keys = vec![vec![("tab", "complete album"), ("ctrl-u", "clear")], vec![("enter", save), ("esc", keep)]];
+    lines.extend(columns(keys, 0, 60, dim()));
     let title = if dialog.renaming { " RENAME THE SONG " } else { " NAME THE SONG " };
     crate::picker::draw_box(f, app_area(f.area()), title, lines, false);
 }
@@ -274,18 +281,51 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, r
         lines.push(Line::from(spans));
     }
     lines.push(Line::default());
-    lines.push(Line::from(Span::styled(format!("  {help}"), dim())));
+    // Always two rows, so the page keeps its height from setting to setting.
+    let mut help = wrap(&help, 60);
+    help.resize(help.len().max(2), String::new());
+    lines.extend(help.into_iter().map(|l| Line::styled(format!("  {l}"), dim())));
+    let keys = vec![vec![("↑ ↓", "choose")], vec![("← →", "change")], vec![("esc", "close")]];
+    draw_panel(f, "SETTINGS", Vec::new(), lines, keys, 66);
+}
 
+/// A panel in the middle of the screen: a QR code if there is one, `text`,
+/// and the keys in columns. It grows (from `min_w`) to what is in it. Where
+/// the window is too short, the QR code goes first; the keys always show.
+fn draw_panel(f: &mut Frame, title: &str, qr: Vec<Line>, mut text: Vec<Line<'static>>, keys: Vec<Group>, min_w: u16) {
     let area = app_area(f.area());
-    let w = 66.min(area.width);
-    let h = (lines.len() as u16 + 2).min(area.height);
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
+    let mut keys = columns(keys, 2, area.width.saturating_sub(3) as usize, dim());
+    if !keys.is_empty() {
+        keys.insert(0, Line::default());
+    }
+    keys.push(Line::default());
+    let mut qr = qr;
+    if !qr.is_empty() && qr.len() + text.len() + keys.len() + 2 > area.height as usize {
+        qr.clear();
+        text.insert(1, Line::styled("  (The QR code shows in a taller window.)", dim()));
+    }
+    let qr_w = widest(&qr);
+    let w = (widest(&text).max(widest(&keys)) + 3).max(qr_w + 4).max(min_w as usize).min(area.width as usize);
+    let pad = w.saturating_sub(2 + qr_w) / 2;
+    let mut all: Vec<Line> = Vec::new();
+    for mut l in qr {
+        l.spans.insert(0, Span::raw(" ".repeat(pad)));
+        all.push(l);
+    }
+    all.extend(text);
+    let h = ((all.len() + keys.len() + 2) as u16).min(area.height);
+    let w = w as u16;
+    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
     f.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(keyed_line(" SETTINGS · `↑ ↓` choose · `← →` change · `esc` closes ", Style::new()));
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+        .title(format!(" {} ", truncate(title, w.saturating_sub(4) as usize)));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let [above, below] = Layout::vertical([Constraint::Fill(1), Constraint::Length(keys.len() as u16)]).areas(inner);
+    f.render_widget(Paragraph::new(all), above);
+    f.render_widget(Paragraph::new(keys), below);
 }
 
 /// A QR code as text: two rows of modules per line with half blocks, dark on
@@ -324,7 +364,6 @@ pub fn qr_lines(text: &str) -> Vec<Line<'static>> {
 fn draw_phone(f: &mut Frame, app: &App) {
     let p = &app.phone;
     let qr = p.url.as_deref().map(qr_lines).unwrap_or_default();
-    let qr_w = qr.first().map_or(0, |l| l.width()) as u16;
     let mut text: Vec<Line> = vec![Line::default()];
     let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
@@ -336,14 +375,16 @@ fn draw_phone(f: &mut Frame, app: &App) {
     if let Some(url) = &p.url {
         text.push(note(url.clone()));
     }
-    text.push(Line::default());
+    if text.len() > 1 {
+        text.push(Line::default());
+    }
     match (p.on, &p.own_network, &p.url) {
         (false, _, _) => {
             text.push(say("The phone remote is off: nothing runs, nothing listens.".into()));
-            text.push(say("`s` turns it on and shows a QR code to scan.".into()));
+            text.push(say("Turned on, it shows a QR code to scan.".into()));
             text.push(Line::default());
-            text.push(note("No Wi-Fi here? `n` turns it on with a Wi-Fi network".into()));
-            text.push(note("of the Mac's own (leaves the current Wi-Fi).".into()));
+            text.push(note("No Wi-Fi here? The Mac can make a network of its own".into()));
+            text.push(note("(it leaves the current Wi-Fi).".into()));
         }
         (true, Some(name), _) => {
             text.push(say(format!("Wi-Fi network “{name}” is on: join it on the phone")));
@@ -351,19 +392,16 @@ fn draw_phone(f: &mut Frame, app: &App) {
             if p.url.is_none() {
                 text.push(note("Waiting for the Mac's address on it…".into()));
             }
-            text.push(note("`n` stops it (the Mac goes back to its usual Wi-Fi)".into()));
+            text.push(note("Stopped, the Mac goes back to its usual Wi-Fi.".into()));
         }
         (true, None, None) => {
             text.push(say("The Mac is on no network.".into()));
-            text.push(say("`n` makes a Wi-Fi network “Tejp” for the phone.".into()));
+            text.push(say("It can make a Wi-Fi network “Tejp” for the phone.".into()));
         }
         (true, None, Some(_)) => {
             text.push(note("Phone and Mac must be on the same Wi-Fi.".into()));
-            text.push(note("No Wi-Fi here? `n` makes one (leaves the current Wi-Fi).".into()));
+            text.push(note("No Wi-Fi here? The Mac can make one (it leaves the current).".into()));
         }
-    }
-    if p.on {
-        text.push(note("`s` turns the phone remote off".into()));
     }
     if let Some(e) = &p.error {
         text.push(Line::default());
@@ -372,34 +410,15 @@ fn draw_phone(f: &mut Frame, app: &App) {
         }
     }
 
-    let area = app_area(f.area());
-    let w = (qr_w + 4).max(66).min(area.width);
-    let mut lines: Vec<Line> = Vec::new();
-    let pad = (w.saturating_sub(2 + qr_w) / 2) as usize;
-    for mut l in qr {
-        l.spans.insert(0, Span::raw(" ".repeat(pad)));
-        lines.push(l);
-    }
-    lines.extend(text);
-    let h = (lines.len() as u16 + 2).min(area.height);
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
-    f.render_widget(Clear, rect);
-    let block =
-        Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(accent())).title(keyed_line(
-            if p.on { " PHONE REMOTE · on · `w` closes " } else { " PHONE REMOTE · off · `w` closes " },
-            Style::new(),
-        ));
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+    let network = if p.own_network.is_some() { "stop Wi-Fi network" } else { "make Wi-Fi network" };
+    let remote = if p.on { "turn off" } else { "turn on" };
+    let keys = vec![vec![("s", remote)], vec![("n", network)], vec![("w", "close")]];
+    draw_panel(f, if p.on { "PHONE REMOTE · on" } else { "PHONE REMOTE · off" }, qr, text, keys, 66);
 }
 
 /// A password as shown: dots unless it is to be read.
 fn secret(password: &str, visible: bool) -> String {
     if visible { password.to_string() } else { "•".repeat(password.chars().count()) }
-}
-
-/// What tab does to a password.
-fn show(visible: bool) -> &'static str {
-    if visible { "hide" } else { "show" }
 }
 
 /// Sharing a song (e s): progress, then the link with its QR code and the
@@ -412,8 +431,48 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
     let mut lines = vec![Line::default()];
     let mut qr = Vec::new();
+    // From the song list esc stops the mixing, and the panel stays until the
+    // server has answered; in the song it all goes on with the panel closed.
+    let esc = match share {
+        ShareView::Password { .. } => ("esc", "cancel"),
+        ShareView::Mixing if song.is_some() => ("esc", "cancel"),
+        ShareView::Uploading | ShareView::Deleting if song.is_some() => ("", ""),
+        _ => ("esc", "close"),
+    };
+    let keys: Vec<Group> = match share {
+        // The password, then the song on the server: shared, deleted.
+        ShareView::Password { shared, visible, .. } => vec![
+            vec![("tab", if *visible { "hide password" } else { "show password" }), ("ctrl-u", "clear password")],
+            vec![("enter", "mix and share"), if *shared { ("ctrl-d", "delete share") } else { ("", "") }],
+            vec![esc],
+        ],
+        ShareView::Done { band, password, copied, state, visible, .. } => vec![
+            vec![
+                match (password.is_empty(), *visible) {
+                    (true, _) => ("", ""),
+                    (_, true) => ("tab", "hide password"),
+                    (_, false) => ("tab", "show password"),
+                },
+                ("p", "change password"),
+            ],
+            vec![(
+                "c",
+                match (band, copied) {
+                    (Some(_), Some(Copied::Band)) => "copy song link",
+                    (Some(_), _) => "copy band page",
+                    (None, _) => "copy link",
+                },
+            )],
+            vec![if *state == Shared::Changed { ("s", "share new mix") } else { ("", "") }, ("d", "delete share")],
+            vec![esc],
+        ],
+        ShareView::ConfirmDelete => vec![vec![("y", "delete share")], vec![("any other key", "keep it")]],
+        ShareView::Deleted => vec![vec![(again, "share again")], vec![esc]],
+        ShareView::Failed(_) | ShareView::DeleteFailed(_) => vec![vec![(again, "try again")], vec![esc]],
+        ShareView::Mixing | ShareView::Uploading | ShareView::Deleting => vec![vec![esc]],
+    };
     match share {
-        ShareView::Password { input, error, shared, visible } => {
+        ShareView::Password { input, error, visible, .. } => {
             lines.push(say("Password for the band:".into()));
             lines.push(Line::from(vec![
                 Span::raw("  > "),
@@ -426,10 +485,6 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
             lines.push(Line::default());
             lines.push(note("Keep one password for all of a band's songs, so they".into()));
             lines.push(note("only remember one. Case, spaces and dashes don't matter.".into()));
-            lines.push(note(format!("`enter` mixes and shares · `tab` {} it · `esc` cancels", show(*visible))));
-            if *shared {
-                lines.push(note("`ctrl-d` deletes this song from the share server".into()));
-            }
         }
         ShareView::ConfirmDelete => {
             lines.push(Line::from(Span::styled(
@@ -439,8 +494,6 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
             lines.push(Line::default());
             lines.push(say("Its link stops working, every mix of it there goes,".into()));
             lines.push(say("and it leaves the band page. The song here stays.".into()));
-            lines.push(Line::default());
-            lines.push(note("`y` deletes it · any other key keeps it".into()));
         }
         ShareView::Deleting => lines.push(say("Deleting it from the share server…".into())),
         ShareView::Deleted => {
@@ -450,17 +503,17 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
             ]));
             lines.push(say("The song is off the share server: its link no longer works.".into()));
             lines.push(Line::default());
-            lines.push(note(format!("Sharing it again (`{again}`) gives it a new link.")));
+            lines.push(note("Shared again, it gets a new link.".into()));
         }
         ShareView::Mixing => {
             let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
             lines.push(say(format!("Mixing L–R to MP3…{pct}")));
         }
         ShareView::Uploading => lines.push(say("Uploading the mix…".into())),
-        ShareView::Done { link, band, password, copied, unchanged, visible } => {
+        ShareView::Done { link, band, password, copied, state, visible, .. } => {
             // The QR code is for the band page: one link for all the band's songs.
             qr = qr_lines(band.as_deref().unwrap_or(link));
-            let status = if *unchanged { "● up to date" } else { "● shared" };
+            let status = if *state == Shared::UpToDate { "● up to date" } else { "● shared" };
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(status, Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
@@ -480,74 +533,47 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
             } else {
                 lines.push(say(link.clone()));
             }
-            let mut line = Line::from(vec![
+            lines.push(Line::from(vec![
                 Span::raw("  password  "),
-                Span::styled(secret(password, *visible), Style::new().add_modifier(Modifier::BOLD)),
-            ]);
-            line.spans.extend(keyed(&format!("  `tab` {}s it", show(*visible)), dim()));
-            lines.push(line);
+                // A song shared from another Mac comes without its password.
+                match password.is_empty() {
+                    true => Span::styled("not known on this Mac", dim()),
+                    false => Span::styled(secret(password, *visible), Style::new().add_modifier(Modifier::BOLD)),
+                },
+            ]));
             if band.is_some() {
                 lines.push(Line::default());
                 lines.push(note("This song only:".into()));
                 lines.push(note(link.clone()));
             }
             lines.push(Line::default());
-            if *unchanged {
-                lines.push(note("Nothing changed since the last share: nothing uploaded.".into()));
-            }
-            if band.is_some() {
-                lines.push(note("Send the band page and password once: new songs show".into()));
-                lines.push(note(format!("up there. Sharing again (`{again}`) updates this song.")));
-                lines.push(note("`c` copies the other link · `d` deletes it from the server".into()));
-            } else {
-                lines.push(note(format!("Send both to the band. Sharing again (`{again}`) puts the")));
-                lines.push(note("new mix behind the same link. `d` deletes it from the server.".into()));
+            match state {
+                Shared::Sent if band.is_some() => {
+                    lines.push(note("Send the band page and password once: new songs show there.".into()));
+                }
+                Shared::Sent => lines.push(note("Send the link and the password to the band.".into())),
+                Shared::UpToDate => lines.push(note("Nothing has changed since this mix was shared.".into())),
+                Shared::Changed => {
+                    lines.push(Line::styled(
+                        "  The song has changed since this mix was shared.",
+                        Style::new().fg(YELLOW),
+                    ));
+                }
             }
         }
         ShareView::DeleteFailed(e) => {
             for chunk in wrap(&format!("Still shared: {e}"), 60) {
                 lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
             }
-            lines.push(Line::default());
-            lines.push(note(format!("`{again}` then `ctrl-d` tries again")));
         }
         ShareView::Failed(e) => {
             for chunk in wrap(&format!("Not shared: {e}"), 60) {
                 lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
             }
-            lines.push(Line::default());
-            lines.push(note(format!("`{again}` tries again")));
         }
     }
-    lines.push(Line::default());
-
-    let area = app_area(f.area());
-    let qr_w = qr.first().map_or(0, |l| l.width()) as u16;
-    let w = (qr_w + 4).max(66).min(area.width);
-    let pad = (w.saturating_sub(2 + qr_w) / 2) as usize;
-    let mut all: Vec<Line> = qr
-        .into_iter()
-        .map(|mut l| {
-            l.spans.insert(0, Span::raw(" ".repeat(pad)));
-            l
-        })
-        .collect();
-    all.extend(lines);
-    let h = (all.len() as u16 + 2).min(area.height);
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
-    f.render_widget(Clear, rect);
-    let title = match (song, share) {
-        (None, _) => " SHARE · listening link · `esc` closes ".to_string(),
-        // From the song list the panel stays until the server has answered.
-        (Some(song), ShareView::Uploading | ShareView::Deleting) => format!(" SHARE · {song} "),
-        (Some(song), ShareView::Password { .. } | ShareView::Mixing) => format!(" SHARE · {song} · `esc` cancels "),
-        (Some(song), _) => format!(" SHARE · {song} · `esc` closes "),
-    };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(accent()))
-        .title(keyed_line(&title, Style::new()));
-    f.render_widget(Paragraph::new(all).block(block), rect);
+    let title = format!("SHARE · {}", song.unwrap_or("listening link"));
+    draw_panel(f, &title, qr, lines, keys, 66);
 }
 
 /// Splits `text` into lines of at most `width` characters, at spaces.
@@ -702,14 +728,8 @@ fn draw_track_info(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo)
         v
     }));
 
-    let h = (lines.len() as u16 + 2).min(area.height);
-    let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
-    f.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(accent()))
-        .title(keyed_line(" TRACK INFO · `↑ ↓` track · `enter` / `esc` closes ", Style::new()));
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+    let keys = vec![vec![("↑ ↓", "choose track")], vec![("esc", "close")]];
+    draw_panel(f, "TRACK INFO", Vec::new(), lines, keys, w);
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1078,6 +1098,20 @@ fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
         MonitorMode::On => "monitor off",
     };
     let columns: [&[(&str, &str)]; 3] = match app.focus {
+        // After e, l or L: what the next key does.
+        _ if app.prefix == Some(Prefix::Export) => [
+            // The mix.
+            &[("e", "WAV + MP3"), ("w", "WAV only"), ("m", "MP3 only")],
+            // The tracks, and the band.
+            &[("t", "stems for a DAW"), ("s", "share link")],
+            &[("esc", "cancel")],
+        ],
+        _ if app.prefix == Some(Prefix::Locate) => {
+            [&[("1–4", "go to point")], &[("l", "go to L"), ("r", "go to R")], &[("esc", "cancel")]]
+        }
+        _ if app.prefix == Some(Prefix::Store) => {
+            [&[("1–4", "set point here")], &[("l", "set L here"), ("r", "set R here")], &[("esc", "cancel")]]
+        }
         Focus::Transport => [
             // Playing and winding.
             &[("space", "play / stop"), ("b  f", "rewind / forward"), (".", "stop ▸ start ▸ L"), ("0", "stop ▸ zero")],
@@ -1532,7 +1566,13 @@ fn frame(label: &str, inner: usize, row: usize, border: Style, fill: Style) -> V
     }
 }
 
-fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export: Option<f32>) {
+/// Rows the line at the bottom takes: a long message gets a second one.
+fn status_rows(status: &Line, width: u16) -> u16 {
+    if status.width() > width as usize { 2 } else { 1 }
+}
+
+/// `legend_fits`: the legend above shows the keys, so a prompt needn't.
+fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export: Option<f32>, legend_fits: bool) {
     use TransportState::*;
     let s = snap.transport;
     let off = Look::Outline(dim());
@@ -1559,8 +1599,11 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         ("●  REC", h_rec, rec),
         ("0  RTZ", h_rtz, off),
     ];
+    let status = status_line(app, export, legend_fits, area.width);
+    // A second row takes the blank one above the transport keys.
+    let rows = status_rows(&status, area.width);
     let [_, keys_area, status_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(4), Constraint::Length(1)]).areas(area);
+        Layout::vertical([Constraint::Length(2 - rows), Constraint::Length(4), Constraint::Length(rows)]).areas(area);
     let area = keys_area;
     // Keys as wide as the mixer strips together, one column apart, centered.
     let width = (MIXER_W - (keys.len() - 1)) / keys.len();
@@ -1583,8 +1626,14 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
     let [top, middle, bottom] = rows.map(Line::from);
     let hints = Line::from(hints);
 
+    f.render_widget(Paragraph::new(vec![top, middle, bottom, hints]), area);
+    f.render_widget(Paragraph::new(status).wrap(Wrap { trim: false }), status_area);
+}
+
+/// The line at the bottom: a prompt, a message, or where all keys are.
+fn status_line(app: &App, export: Option<f32>, legend_fits: bool, app_w: u16) -> Line<'static> {
     // Keys in prompts and messages are marked `like this` and drawn bold.
-    let status = if app.naming.is_some() {
+    if app.naming.is_some() {
         keyed_line(
             &format!(
                 "  NAME track {}: up to {NAME_MAX} characters · `enter` save (empty clears) · `esc` cancel",
@@ -1593,12 +1642,13 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
             Style::new().fg(accent()),
         )
     } else if let Some(p) = app.prefix {
-        let text = match p {
-            Prefix::Locate => "LOCATE: `1–4` go to a locate point · `l` go to L · `r` go to R",
-            Prefix::Store => "SET: press `1–4`, or `L`/`R` to set a locate point here",
-            Prefix::Export => {
-                "EXPORT L–R: `e` mix (WAV + MP3) · `w` WAV only · `m` MP3 only · `t` stems for a DAW · `s` share link · `esc` cancel"
-            }
+        let text = match (p, legend_fits) {
+            (Prefix::Locate, true) => "LOCATE · go where?",
+            (Prefix::Store, true) => "SET · which point?",
+            (Prefix::Export, true) => "EXPORT L–R · as what?",
+            (Prefix::Locate, _) => "LOCATE: `1–4` go to point · `l` go to L · `r` go to R",
+            (Prefix::Store, _) => "SET: `1–4` point here · `l` L here · `r` R here",
+            (Prefix::Export, _) => "EXPORT: `e` WAV + MP3 · `w` WAV · `m` MP3 · `t` stems · `s` share · `esc` cancel",
         };
         keyed_line(&format!("  {text}"), Style::new().fg(accent()))
     } else if let Some(left) = app.checking {
@@ -1612,95 +1662,157 @@ fn draw_transport(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot, export:
         match app.status_text() {
             Some(Notice::Info(t)) => keyed_line(&format!("  {t}"), Style::new()),
             Some(Notice::Warn(t)) => keyed_line(&format!("  ! {t}"), Style::new().fg(YELLOW)),
-            None => keyed_line(
-                if app.back_to_songs {
-                    "  `↑ ↓` sections · `← →` track · `?` all keys · `q` songs"
-                } else {
-                    "  `↑ ↓` sections · `← →` track · `?` all keys · `q` quit"
-                },
-                dim(),
-            ),
+            // In line with the legend's columns.
+            None => {
+                let quit = if app.back_to_songs { "songs" } else { "quit" };
+                let mut spans = vec![Span::raw(" ".repeat((app_w.saturating_sub(LEGEND_W) / 2) as usize))];
+                for (key, does) in [("↑ ↓", "sections"), ("?", "all keys"), ("q", quit)] {
+                    let mark = format!("`{key:<LEGEND_KEY_W$}`{does:<w$}", w = LEGEND_DESC_W + 2);
+                    spans.extend(keyed(&mark, dim()));
+                }
+                Line::from(spans)
+            }
         }
-    };
-
-    f.render_widget(Paragraph::new(vec![top, middle, bottom, hints]), area);
-    f.render_widget(Paragraph::new(status), status_area);
+    }
 }
 
+/// Every key, by what it is for.
+fn help_sections(app: &App) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    vec![
+        (
+            "MOVING AROUND",
+            vec![
+                ("↑ ↓", "other section: counter, mixer, transport"),
+                ("← →", "mixer: other track; counter: nudge the tape ½ second"),
+                ("⇧ ← →", "counter: previous / next marker (0, L, R, 1–4)"),
+            ],
+        ),
+        (
+            "PLAYING",
+            vec![
+                ("space", "play / stop"),
+                (".", "stop; stopped: back to where play started, then to the marker before"),
+                ("0", "stop; stopped: to zero (also `Home`)"),
+                ("b  f", "rewind / fast forward, until `space`"),
+            ],
+        ),
+        (
+            "RECORDING",
+            vec![
+                ("a  A", "arm or disarm the track / disarm all; arm several to record them together"),
+                ("[  ]", "input volume on the audio device: lower it if CLIP shows"),
+                ("g", "level check: play for 5 s, then the gain is set or suggested"),
+                ("o", "monitor on / off: hear armed tracks through Tejp"),
+                ("r  *", "record; while playing: punch in"),
+                ("p", "play; while recording: punch out"),
+                ("u  U", "undo / redo the last take, on every track it was recorded on"),
+            ],
+        ),
+        (
+            "MARKERS",
+            vec![
+                ("<  >", "set L / R (song start / end) here; again clears"),
+                ("L 1–4", "set a locate point here"),
+                ("L l  L r", "set L / R here"),
+                ("l 1–4", "go to a locate point"),
+                ("l l  l r", "go to L / R"),
+            ],
+        ),
+        (
+            "TRACKS",
+            vec![
+                ("1–8", "choose a track (past 8 is the master)"),
+                ("enter", "track info: where there is audio"),
+                ("n", "name the track, e.g. El.Bass"),
+                ("i  I", "next / previous input channel"),
+                ("k", "stereo with its neighbour (1–2, 3–4…), or mono again"),
+                ("m  s", "mute / solo"),
+            ],
+        ),
+        (
+            "LEVEL AND PAN",
+            vec![
+                ("⇧ ↑ ↓", "level ±1 dB; also `+ -`"),
+                ("⇧⌥ ↑ ↓", "level ±0.1 dB"),
+                ("⇧ ← →", "pan ±10; also `z x`"),
+                ("⇧⌥ ← →", "pan ±1; also `Z X`"),
+            ],
+        ),
+        (
+            "EXPORTING L–R",
+            vec![
+                ("e e", "the mix as WAV + MP3"),
+                ("e w  e m", "the mix as WAV / MP3 only"),
+                ("e t", "stems for a DAW"),
+                ("e s", "share link for the band"),
+            ],
+        ),
+        (
+            "SONG AND APP",
+            vec![
+                ("N", "rename the song; `album/song` puts it in an album"),
+                (",", "settings: colors, sounds, devices, tape, monitor"),
+                ("w", "phone remote"),
+                ("q", if app.back_to_songs { "back to the song list (all is saved)" } else { "quit (all is saved)" }),
+            ],
+        ),
+    ]
+}
+
+/// The sections as lines of at most `width`: long texts go on below.
+fn help_lines(section: &(&'static str, Vec<(&'static str, &'static str)>), width: usize) -> Vec<Line<'static>> {
+    const KEY_W: usize = 10;
+    let heading = Style::new().fg(accent()).add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::styled(format!(" {}", section.0), heading)];
+    for (key, does) in &section.1 {
+        // The marks take no room, so a line can only turn out shorter.
+        for (i, text) in wrap(does, width.saturating_sub(KEY_W + 2)).into_iter().enumerate() {
+            let key = if i == 0 { *key } else { "" };
+            let mut spans = vec![Span::styled(format!("  {key:<KEY_W$}"), Style::new().add_modifier(Modifier::BOLD))];
+            spans.extend(keyed(&text, Style::new()));
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
+}
+
+/// All keys (?): in two columns where there is room, and scrolled where the
+/// window is still too short.
 fn draw_help(f: &mut Frame, app: &App) {
-    let keys: &[(&str, &str)] = &[
-        ("MOVING AROUND", ""),
-        ("↑ ↓", "switch section: counter / mixer / transport"),
-        ("← →", "mixer: choose a track · counter: nudge the tape ½ second"),
-        ("⇧ + arrows", "change the value: mixer `⇧↑↓` level, `⇧←→` pan (with `⌥`: finely);"),
-        ("", "counter `⇧←→` previous / next marker (0, L, R, locate points)"),
-        ("", ""),
-        ("TRANSPORT", ""),
-        ("space", "play / stop"),
-        ("p", "play (also punches out of record)"),
-        (".", "stop; stopped: back to where play started, then the marker before (L, 1–4, R, 0)"),
-        ("r  *", "record (from stop: record+play; while playing: punch in)"),
-        ("b  f", "rewind / fast forward (latching, stop with `space`)"),
-        ("0", "stop; when stopped, return to zero (also `Home`)"),
-        ("", ""),
-        ("LOCATE", ""),
-        ("<  >", "set L / R (song start / end) here; again clears"),
-        ("l l  l r", "go to L / R"),
-        ("L 1–4", "set locate point"),
-        ("L l  L r", "set L / R here (like `<  >`)"),
-        ("l 1–4", "go to locate point"),
-        ("", ""),
-        ("TRACKS & MIXER", ""),
-        ("1–8", "select track (`← →` in the mixer; past 8 is master)"),
-        ("⇧↑ ⇧↓", "level ±1 dB   (`⇧⌥↑ ⇧⌥↓` ±0.1 dB; `+ -` the same)"),
-        ("⇧← ⇧→", "pan left / right 10   (`⇧⌥← ⇧⌥→` by 1; `z x Z X` the same)"),
-        ("m  s", "mute / solo"),
-        ("a", "arm / disarm; arm several tracks to record them together"),
-        ("A", "disarm all tracks"),
-        ("g", "level check: play for 5 s, then the gain is set or suggested"),
-        ("[  ]", "input volume on the audio device, before Tejp: lower it if CLIP shows (where macOS can)"),
-        ("n", "name the track, e.g. El.Bass (up to 7 characters)"),
-        ("N", "rename the song (when stopped); `album/song` moves it to an album"),
-        ("enter", "track info: where the tracks have audio, is the counter free"),
-        ("i  I", "next / previous input channel"),
-        ("k", "stereo: the track and its neighbour (1–2, 3–4…) as one, or mono again"),
-        ("o", "monitor on / off: hear armed tracks' inputs through Tejp (off: use your interface's)"),
-        ("", ""),
-        ("SONG", ""),
-        ("u", "undo last take, every track recorded in it (files are kept)"),
-        ("U", "redo: put back the take undone last (until a new take is recorded)"),
-        ("e e", "export L–R: the mix as WAV + MP3"),
-        ("e w  e m", "export the mix as WAV only / MP3 only"),
-        ("e t  e s", "export stems for a DAW / a share link (MP3)"),
-        (",", "settings: colors, wind & scrub sound, scrub speed, MIDI, tape, monitor"),
-        ("w", "phone remote: `s` turns it on (QR code to scan); `n` makes a Wi-Fi network if there is none"),
-        ("q", if app.back_to_songs { "back to the song list (saves everything)" } else { "quit (saves everything)" }),
-    ];
-    let lines: Vec<Line> = keys
-        .iter()
-        .map(|(k, d)| {
-            if d.is_empty() {
-                Line::from(Span::styled(format!(" {k}"), Style::new().fg(accent()).add_modifier(Modifier::BOLD)))
-            } else {
-                Line::from(
-                    vec![Span::styled(format!("  {k:<11}"), Style::new().add_modifier(Modifier::BOLD))]
-                        .into_iter()
-                        .chain(keyed(d, Style::new()))
-                        .collect::<Vec<_>>(),
-                )
-            }
-        })
-        .collect();
     let area = f.area();
-    let w = 72.min(area.width);
-    let h = (lines.len() as u16 + 2).min(area.height);
+    let sections = help_sections(app);
+    let two = area.width >= 96;
+    let w = if two { area.width.min(112) } else { area.width.min(78) };
+    let col_w = if two { (w as usize - 4) / 2 } else { w as usize - 3 };
+    let blocks: Vec<Vec<Line>> = sections.iter().map(|s| help_lines(s, col_w)).collect();
+    // Two columns: as even as whole sections allow.
+    let height = |b: &[Vec<Line>]| b.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1);
+    let split = match two {
+        true => {
+            (1..blocks.len()).min_by_key(|&i| height(&blocks[..i]).max(height(&blocks[i..]))).unwrap_or(blocks.len())
+        }
+        false => blocks.len(),
+    };
+    let join = |b: &[Vec<Line<'static>>]| -> Vec<Line<'static>> { b.join(&Line::default()) };
+    let (left, right) = (join(&blocks[..split]), join(&blocks[split..]));
+    let rows = left.len().max(right.len()) as u16;
+    let h = (rows + 2).min(area.height);
+    let more = rows.saturating_sub(h.saturating_sub(2));
+    let at = app.help_scroll.get().0.min(more);
+    app.help_scroll.set((at, more));
     let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
     f.render_widget(Clear, rect);
+    let title =
+        if more > 0 { " KEYS · `↑ ↓` scroll · any other key closes " } else { " KEYS · any key closes " };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(keyed_line(" keys · any key closes ", Style::new()));
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+        .title(keyed_line(title, Style::new()));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let [a, b] = Layout::horizontal([Constraint::Length(col_w as u16 + 1), Constraint::Fill(1)]).areas(inner);
+    f.render_widget(Paragraph::new(left).scroll((at, 0)), a);
+    f.render_widget(Paragraph::new(right).scroll((at, 0)), b);
 }
 
 #[cfg(test)]
@@ -2363,16 +2475,16 @@ mod tests {
         let mut cases: Vec<(App, &str, &str)> = Vec::new();
         let mut app = App::new();
         app.back_to_songs = false;
-        cases.push((app, "?", " all keys"));
+        cases.push((app, "?      ", " all keys"));
         let mut app = App::new();
         app.prefix = Some(Prefix::Export);
-        cases.push((app, "w", " WAV only"));
+        cases.push((app, "w      ", " WAV only"));
         let mut app = App::new();
         app.help = true;
-        cases.push((app, "z x Z X", " the same"));
+        cases.push((app, "Home", ")"));
         let mut app = App::new();
         app.settings = SettingsRow::ALL.iter().position(|r| *r == SettingsRow::Buffer);
-        cases.push((app, "esc", " closes"));
+        cases.push((app, "esc", " close"));
         let mut app = App::new();
         app.info("Arm a track first: select it with `1–8` and press `a`");
         cases.push((app, "1–8", " and press"));
@@ -2622,7 +2734,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("NAME THE SONG") && text.contains("esc keeps Untitled"));
+        assert!(text.contains("NAME THE SONG") && text.contains("esc   keep Untitled"));
 
         // Keys type the name: r and space don't record or play.
         for c in "Taken".chars() {
@@ -2653,7 +2765,7 @@ mod tests {
         assert_eq!(app.song_name.as_ref().map(|d| (d.input.as_str(), d.renaming)), Some(("Untitled", true)));
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("RENAME THE SONG") && text.contains("enter renames it"));
+        assert!(text.contains("RENAME THE SONG") && text.contains("enter rename"));
         press(&mut app, KeyCode::Enter);
         assert_eq!((app.song_name.clone(), app.song_renamed.clone()), (None, None));
         shift(&mut app, 'N');
@@ -2721,7 +2833,7 @@ mod tests {
         assert_eq!(app.share, None);
 
         // First the password: the last one used, ready to keep or change.
-        app.share_server = true;
+        app.share_server = Some("https://tape-share.example".into());
         app.share_password = "garage".into();
         press(&mut app, KeyCode::Char('e'));
         assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "nothing mixed before the password");
@@ -2741,11 +2853,13 @@ mod tests {
         // Dots, until tab shows it.
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let text = format!("{:?}", term.backend().buffer());
-        assert!(!text.contains("garling band") && text.contains("> ••••••••••••▏") && text.contains("tab show it"));
+        assert!(
+            !text.contains("garling band") && text.contains("> ••••••••••••▏") && text.contains("tab    show password")
+        );
         press(&mut app, KeyCode::Tab);
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let text = format!("{:?}", term.backend().buffer());
-        assert!(text.contains("> garling band▏") && text.contains("tab hide it"));
+        assert!(text.contains("> garling band▏") && text.contains("tab    hide password"));
         assert_eq!(press(&mut app, KeyCode::Enter), [Command::Export(ExportKind::Share)]);
         assert_eq!(app.share, Some(ShareView::Mixing));
         assert_eq!(app.share_password, "garling band");
@@ -2757,12 +2871,15 @@ mod tests {
             band: Some(band.into()),
             password: "k7fp-q2mx-9tha".into(),
             copied: Some(Copied::Band),
-            unchanged: true,
+            mix: Some("as shared".into()),
+            state: Shared::UpToDate,
             visible: false,
         });
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let text = format!("{:?}", term.backend().buffer());
-        assert!(!text.contains("k7fp") && text.contains("password  ••••••••••••••  tab shows it"));
+        assert!(
+            !text.contains("k7fp") && text.contains("password  •••••••••••••• ") && text.contains("tab show password")
+        );
         press(&mut app, KeyCode::Tab);
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
@@ -2778,12 +2895,45 @@ mod tests {
             "(band page copied)",
             "This song only:",
             link,
-            "c copies",
-            "d deletes it from the server",
+            "Nothing has changed since",
+            "tab hide password",
+            "p   change password",
+            "c copy song link",
+            "d delete share",
             "▀",
         ] {
             assert!(text.contains(want), "{want}");
         }
+
+        // A short window has no room for the QR code, but for the keys.
+        let mut short = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        short.draw(|f| draw_share(f, app.share.as_ref().unwrap(), None, None)).unwrap();
+        let text = format!("{:?}", short.backend().buffer());
+        assert!(!text.contains("▀") && text.contains("taller window") && text.contains("esc close"), "{text}");
+
+        // Up to date, s has nothing to do; once the song has changed it shares
+        // the new mix with the same password.
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+        app.share.as_mut().unwrap().compare("as shared");
+        assert!(matches!(app.share, Some(ShareView::Done { state: Shared::UpToDate, .. })));
+        let done = app.share.clone();
+        app.share.as_mut().unwrap().compare("louder");
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text = format!("{:?}", term.backend().buffer());
+        assert!(
+            text.contains("The song has changed since this mix")
+                && text.contains("s share new mix")
+                && text.contains("● shared")
+        );
+        assert_eq!(press(&mut app, KeyCode::Char('s')), [Command::Export(ExportKind::Share)]);
+        assert_eq!((&app.share, app.share_password.as_str()), (&Some(ShareView::Mixing), "k7fp-q2mx-9tha"));
+        // p asks for another password, filled in with this one.
+        app.share = done.clone();
+        press(&mut app, KeyCode::Char('p'));
+        assert!(
+            matches!(&app.share, Some(ShareView::Password { input, shared: true, .. }) if input == "k7fp-q2mx-9tha")
+        );
+        app.share = done;
 
         // d asks before deleting it from the share server; any other key keeps it.
         let done = app.share.clone();
@@ -2842,7 +2992,7 @@ mod tests {
         app.phone.url = Some(url.into());
         let text = screen(&app);
         println!("{text}");
-        assert!(text.contains("PHONE REMOTE") && text.contains(url) && text.contains("No Wi-Fi here? n makes one"));
+        assert!(text.contains("PHONE REMOTE") && text.contains(url) && text.contains("n make Wi-Fi network"));
         // The QR code: square, with a light quiet zone all round.
         let qr = qr_lines(url);
         let w = qr[0].width();
@@ -3213,5 +3363,141 @@ mod tests {
         }
         assert_eq!(fader_row(VOL_MAX_DB, 10), 0);
         assert_eq!(fader_row(VOL_MIN_DB, 10), 9);
+    }
+
+    /// What a window of this size shows, a line per row.
+    fn rows_of(w: u16, h: u16, draw: impl FnOnce(&mut Frame)) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(draw).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
+    }
+
+    #[test]
+    fn no_panel_crops_its_keys() {
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+        };
+        let password = |shared| ShareView::Password { input: "garage".into(), error: None, shared, visible: false };
+        let done = |state| ShareView::Done {
+            link: format!("https://tejp.vercel.app/s/{}", "A".repeat(22)),
+            band: Some(format!("https://tejp.vercel.app/b/{}", "B".repeat(22))),
+            password: "garage band".into(),
+            copied: None,
+            mix: None,
+            state,
+            visible: false,
+        };
+        type Case<'a> = (&'a str, Box<dyn Fn(&mut App)>, &'a [&'a str]);
+        let share = |view: ShareView| -> Box<dyn Fn(&mut App)> { Box::new(move |a| a.share = Some(view.clone())) };
+        let cases: Vec<Case> = vec![
+            (
+                "password",
+                share(password(true)),
+                &[
+                    "tab    show password",
+                    "ctrl-u clear password",
+                    "enter  mix and share",
+                    "ctrl-d delete share",
+                    "esc cancel",
+                ],
+            ),
+            (
+                "changed",
+                share(done(Shared::Changed)),
+                &[
+                    "tab show password",
+                    "p   change password",
+                    "c copy band page",
+                    "s share new mix",
+                    "d delete share",
+                    "esc close",
+                ],
+            ),
+            ("confirm", share(ShareView::ConfirmDelete), &["y delete share", "any other key keep it"]),
+            ("failed", share(ShareView::Failed("no net".into())), &["e s try again", "esc close"]),
+            ("settings", Box::new(|a| a.settings = Some(0)), &["↑ ↓ choose", "← → change", "esc close"]),
+            ("track info", Box::new(|a| a.track_info = true), &["↑ ↓ choose track", "esc close"]),
+            ("phone", Box::new(|a| a.phone_panel = true), &["s turn on", "n make Wi-Fi network", "w close"]),
+            (
+                "phone on",
+                Box::new(|a| {
+                    a.phone_panel = true;
+                    a.phone.on = true;
+                    a.phone.url = Some("http://192.168.1.20:7490/?t=abcdefghijklmnop".into());
+                }),
+                &["s turn off", "n make Wi-Fi network", "w close"],
+            ),
+        ];
+        for (w, h) in [(80, 24), (80, 40), (100, 50), (140, 60)] {
+            for (name, set, wants) in &cases {
+                let mut app = App::new();
+                set(&mut app);
+                let rows = rows_of(w, h, |f| draw(f, &app, &snap, &info, None));
+                let text = rows.join("\n");
+                if std::env::var_os("SHOW_HINTS").is_some() && (w, h) == (80, 40) {
+                    let from = rows.iter().rposition(|r| r.contains('╰')).unwrap_or(0);
+                    eprintln!("--- {name}\n{text}\n{from}");
+                }
+                for want in *wants {
+                    assert!(text.contains(want), "{name} at {w}x{h}: missing {want:?}\n{text}");
+                }
+            }
+            // The prompts: in the legend, or in short in the line below.
+            for (prefix, wants) in [
+                (Prefix::Export, ["WAV", "MP3", "stems", "share", "cancel"]),
+                (Prefix::Locate, ["LOCATE", "1–4", "go to point", "go to L", "go to R"]),
+                (Prefix::Store, ["SET", "1–4", "point", "L", "R"]),
+            ] {
+                let mut app = App::new();
+                app.prefix = Some(prefix);
+                let text = rows_of(w, h, |f| draw(f, &app, &snap, &info, None)).join("\n");
+                for want in wants {
+                    assert!(text.contains(want), "{prefix:?} at {w}x{h}: missing {want:?}\n{text}");
+                }
+            }
+            // A message too long for one line goes on in a second.
+            let mut app = App::new();
+            app.info(format!("{}the end", "word ".repeat(22)));
+            let text = rows_of(w, h, |f| draw(f, &app, &snap, &info, None)).join("\n");
+            assert!(text.contains("the end"), "{w}x{h}\n{text}");
+            // A long song name leaves room for the box and the keys.
+            let name = "a very long song name ".repeat(5);
+            let view = done(Shared::Changed);
+            let text = rows_of(w, h, |f| draw_share(f, &view, None, Some(&name))).join("\n");
+            assert!(text.contains("…") && text.contains("esc close"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_keys_page_shows_every_word() {
+        let app = App::new();
+        for (w, h) in [(80, 24), (80, 40), (100, 44), (100, 60), (160, 50)] {
+            // Scrolled through to the end, every line has been there.
+            let mut seen = String::new();
+            for at in 0..80 {
+                app.help_scroll.set((at, 0));
+                seen += &rows_of(w, h, |f| draw_help(f, &app)).join("\n");
+            }
+            let two = w >= 96;
+            let col_w = if two { (w.min(112) as usize - 4) / 2 } else { w.min(78) as usize - 3 };
+            for line in help_sections(&app).iter().flat_map(|s| help_lines(s, col_w)) {
+                assert!(line.width() <= col_w, "{line}");
+                assert!(seen.contains(line.to_string().trim_end()), "{w}x{h}: missing {line}");
+            }
+        }
+        assert_eq!(app.help_scroll.get().1, 0, "a tall, wide window needs no scrolling");
+        if std::env::var_os("SHOW_HINTS").is_some() {
+            app.help_scroll.set((0, 0));
+            eprintln!("{}", rows_of(100, 44, |f| draw_help(f, &app)).join("\n"));
+        }
     }
 }

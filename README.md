@@ -166,10 +166,10 @@ on any phone, nobody else can. Songs shared with the same password make up a
 band page that lists them all: Tejp shows it as a QR code and copies it, so
 the band needs one link and one password, and new songs show up there (`c`
 copies the song's own link instead). Sharing the song again updates the same
-link; if nothing in the mix changed, Tejp skips mixing and uploading and
-just shows the links. `d` on the links (or `ctrl-d` on the password)
-deletes the song from the server: its link stops working and it leaves the
-band page. The password shows as dots; tab shows it. Passwords are kept in
+link. For a song that is shared already, `e s` shows the QR code and links at
+once; if the song has changed since, `s` there shares the new mix. `p` there
+shares it with another password, and `d` deletes the song from the server: its
+link stops working and it leaves the band page. The password shows as dots; tab shows it. Passwords are kept in
 `~/Library/Application Support/Tejp`, readable by your user only, and never in
 the song folders, so a copied or zipped song doesn't give one away. Deleting a shared song from the song list asks about its link
 too. The server is a small Vercel app in

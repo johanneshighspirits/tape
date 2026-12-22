@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
-use ratatui::crossterm::event::KeyEvent;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tape_engine::ShareMix;
 
-use crate::app::{ShareKey, ShareView};
+use crate::app::{ShareKey, ShareView, Shared};
 use crate::config::Config;
 use crate::share::{Removal, ShareRecord, ShareServer, Upload, mix_counts};
 
@@ -28,7 +28,13 @@ pub struct SongShare {
 
 impl SongShare {
     pub fn new(dir: PathBuf, title: String, server: &ShareServer) -> Self {
-        let view = ShareView::ask(&dir, server.last_password.as_deref().unwrap_or_default());
+        let mut view = ShareView::open(&dir, &server.url, server.last_password.as_deref().unwrap_or_default());
+        // Has it changed since it was shared? (Nothing left to mix: no new one.)
+        if matches!(view, ShareView::Done { .. })
+            && let Ok(mix) = ShareMix::new(&dir)
+        {
+            view.compare(mix.fingerprint());
+        }
         SongShare { dir, title, view: Some(view), password: String::new(), mix: None, upload: None, removal: None }
     }
 
@@ -49,6 +55,12 @@ impl SongShare {
         if self.busy() {
             return;
         }
+        // s after a failure or a delete: from the start again.
+        let over = matches!(self.view, Some(ShareView::Failed(_) | ShareView::DeleteFailed(_) | ShareView::Deleted));
+        if over && key.code == KeyCode::Char('s') {
+            *self = SongShare::new(self.dir.clone(), self.title.clone(), server);
+            return;
+        }
         match ShareView::key(&mut self.view, key) {
             ShareKey::Share(password) => {
                 self.password = password;
@@ -57,7 +69,7 @@ impl SongShare {
                     Ok(mut mix) => {
                         // Shared before, and nothing changed: the links at once.
                         match ShareRecord::unchanged(&self.dir, &server.url, &self.password, mix.fingerprint()) {
-                            Some(r) => self.view = Some(ShareView::shared(r, true)),
+                            Some(r) => self.view = Some(ShareView::shared(r, Shared::UpToDate)),
                             None => {
                                 mix.start();
                                 self.mix = Some(mix);
@@ -99,7 +111,7 @@ impl SongShare {
                 cfg.remember_share_password(&r.password);
             }
             self.view = Some(match result {
-                Ok(r) => ShareView::shared(r, false),
+                Ok(r) => ShareView::shared(r, Shared::Sent),
                 Err(e) => ShareView::Failed(e),
             });
             return true;

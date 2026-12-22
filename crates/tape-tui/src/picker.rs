@@ -12,6 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
 
+use crate::hints::{Group, columns};
 use crate::screen::Screen;
 use crate::share::ShareRecord;
 use crate::song_share::{Counting, SongShare};
@@ -22,7 +23,7 @@ use tape_engine::import::{self, ImportTrack};
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
 use crate::config::{Config, default_songs_dir, expand_tilde, tilde};
-use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, keyed_line, keyed_width, lit};
+use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, keyed_line, lit};
 
 type Res<T> = Result<T, String>;
 
@@ -165,9 +166,13 @@ fn draw_setup(f: &mut Frame, input: &Input, error: Option<&str>) {
             ),
         },
         Line::raw(""),
-        keyed_line(" `enter` use this folder · type to change it · `ctrl-u` clear · `esc` quit", dim()),
     ];
-    f.render_widget(Paragraph::new(lines), crate::ui::app_area(f.area()));
+    let mut lines = lines;
+    let area = crate::ui::app_area(f.area());
+    let keys =
+        vec![vec![("type", "to change it"), ("ctrl-u", "clear")], vec![("enter", "use this folder"), ("esc", "quit")]];
+    lines.extend(columns(keys, 1, area.width as usize, dim()));
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 // ---------------------------------------------------------------------------
@@ -969,36 +974,82 @@ fn clock(seconds: u64) -> String {
 
 const SIZE_W: u16 = 9;
 
-fn draw_picker(f: &mut Frame, p: &mut Picker) {
-    let hint = match &p.mode {
-        Mode::Browse if p.songs.is_empty() => " `n` new song · `i` import · `q` quit",
-        // What the keys do on this line.
+/// What the keys do on the line the cursor is on, or in the open question.
+fn picker_keys(p: &Picker) -> Vec<Group<'static>> {
+    let app = vec![("r", "refresh"), ("q", "quit")];
+    let typing = vec![("tab", "complete album"), ("ctrl-u", "clear")];
+    match &p.mode {
+        Mode::Browse if p.songs.is_empty() => vec![vec![("n", "new song"), ("i", "import")], vec![("q", "quit")]],
         Mode::Browse => match p.item() {
-            Some(Item::Album(a)) if p.open.contains(a) => {
-                " `↑↓` choose · `←` close · `/` find · `n` new song in it · `N` rename · `i` import into it · `r` refresh · `q` quit"
-            }
-            Some(Item::Album(_)) => {
-                " `↑↓` choose · `→` open · `/` find · `n` new song in it · `N` rename · `i` import into it · `r` refresh · `q` quit"
-            }
-            Some(Item::Song(_, Some(_))) => {
-                " `↑↓` choose · `enter` open · `←` album · `/` find · `n` new song in the album · `N` rename · `s` share · `m` move · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
-            }
-            _ => {
-                " `↑↓` choose · `enter` open · `/` find · `n` new song · `N` rename · `s` share · `m` move to an album · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+            // The list, the album, what goes in it, the app.
+            Some(Item::Album(a)) => vec![
+                vec![("↑↓", "choose"), ("/", "find")],
+                vec![
+                    if p.open.contains(a) { ("←", "close album") } else { ("→", "open album") },
+                    ("N", "rename album"),
+                ],
+                vec![("n", "new song in it"), ("i", "import into it")],
+                app,
+            ],
+            // The list, the song (new, open, rename, delete), its files and
+            // where they are, the app.
+            item => {
+                let inside = matches!(item, Some(Item::Song(_, Some(_))));
+                let shared = p.selected().and_then(|s| p.shared.get(&s.dir));
+                vec![
+                    vec![("↑↓", "choose"), if inside { ("←", "to album") } else { ("", "") }, ("/", "find")],
+                    vec![
+                        ("n", if inside { "new song in album" } else { "new song" }),
+                        ("enter", "open"),
+                        ("N", "rename"),
+                        ("d", "delete"),
+                    ],
+                    vec![
+                        ("i", "import"),
+                        ("s", if shared.is_some_and(|r| r.mixes != Some(0)) { "shared link" } else { "share" }),
+                        ("m", if inside { "move" } else { "move to album" }),
+                        ("p", "purge unused takes"),
+                    ],
+                    app,
+                ]
             }
         },
-        Mode::Filter(_) => " type to find · `↑↓` choose · `enter` open · `esc` all songs",
-        Mode::Rename(_) => " `enter` rename · `tab` complete an album · `esc` cancel",
-        Mode::RenameAlbum(_) => " `enter` rename · `esc` cancel",
-        Mode::Move(..) => " type an album, new or not · `↑↓` choose · `enter` move · `esc` cancel",
-        Mode::Import(..) => " type the song's name, or album/song · `enter` import and open · `esc` cancel",
-        Mode::ConfirmPurge(_) => " `y` purge · any other key cancels",
-        Mode::ConfirmDelete(PurgeMethod::Trash) => " `y` move to the Trash · any other key cancels",
-        Mode::ConfirmDelete(PurgeMethod::Delete) => " `y` delete for good · any other key cancels",
-        Mode::ConfirmUnshare(..) => " `y` delete it from the share server · any other key keeps it online",
-    };
+        Mode::Filter(_) => {
+            vec![vec![("type", "words to find"), ("↑↓", "choose")], vec![("enter", "open"), ("esc", "all songs")]]
+        }
+        Mode::Rename(_) => vec![typing, vec![("enter", "rename"), ("esc", "cancel")]],
+        Mode::RenameAlbum(_) => vec![vec![("ctrl-u", "clear")], vec![("enter", "rename"), ("esc", "cancel")]],
+        Mode::Move(..) => vec![
+            vec![("type", "an album, new or not"), ("↑↓", "choose album")],
+            typing,
+            vec![("enter", "move"), ("esc", "cancel")],
+        ],
+        Mode::Import(..) => vec![
+            vec![("type", "the song's name, or album/song")],
+            typing,
+            vec![("enter", "import and open"), ("esc", "cancel")],
+        ],
+        Mode::ConfirmPurge(_) => vec![vec![("y", "purge")], vec![("any other key", "cancel")]],
+        Mode::ConfirmDelete(PurgeMethod::Trash) => {
+            vec![vec![("y", "move to the Trash")], vec![("any other key", "cancel")]]
+        }
+        Mode::ConfirmDelete(PurgeMethod::Delete) => {
+            vec![vec![("y", "delete for good")], vec![("any other key", "cancel")]]
+        }
+        Mode::ConfirmUnshare(..) => {
+            vec![vec![("y", "delete from the share server")], vec![("any other key", "keep it online")]]
+        }
+    }
+}
+
+fn draw_picker(f: &mut Frame, p: &mut Picker) {
     let area = crate::ui::app_area(f.area());
-    let hint = wrap_keys(hint, area.width as usize);
+    let mut keys = columns(picker_keys(p), 1, area.width as usize, dim());
+    // The same height on every line and in every question: the list stays put.
+    // (An import shows its files instead, and needs the room.)
+    if !matches!(p.mode, Mode::Import(..)) {
+        keys.resize(keys.len().max(4), Line::default());
+    }
     // Questions and text fields go in a box in the middle; the status line is
     // for messages while browsing.
     let status_line = match (&p.mode, &p.status) {
@@ -1022,14 +1073,14 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
         _ => Line::raw(""),
     };
     let status_rows = (status_line.width() as u16).div_ceil(area.width.max(1)).max(1);
-    let [title, _, list, _, totals, status, keys] = Layout::vertical([
+    let [title, _, list, _, totals, status, keys_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(status_rows),
-        Constraint::Length(hint.len() as u16),
+        Constraint::Length(keys.len() as u16),
     ])
     .areas(area);
 
@@ -1062,8 +1113,7 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
 
     f.render_widget(Paragraph::new(status_line).wrap(Wrap { trim: false }), status);
 
-    let lines: Vec<Line> = hint.into_iter().map(|l| keyed_line(&l, dim())).collect();
-    f.render_widget(Paragraph::new(lines), keys);
+    f.render_widget(Paragraph::new(keys), keys_area);
     // An error or progress, under the question in the box.
     let note = p.status.as_ref().map(|(text, color)| Line::styled(text.clone(), Style::new().fg(*color)));
     if p.choosing {
@@ -1201,23 +1251,6 @@ pub fn draw_box(f: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, center
     }
     f.render_widget(Clear, rect);
     f.render_widget(text, rect);
-}
-
-/// Key hints ("`enter` open · `n` new song · …", keys marked as for
-/// [`keyed_line`]) as lines of at most `width` characters on screen, broken
-/// between hints so a key stays with what it does.
-fn wrap_keys(hint: &str, width: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for part in hint.trim_start().split(" · ") {
-        match lines.last_mut() {
-            Some(line) if keyed_width(line) + 3 + keyed_width(part) <= width => {
-                line.push_str(" · ");
-                line.push_str(part);
-            }
-            _ => lines.push(format!(" {part}")),
-        }
-    }
-    lines
 }
 
 /// The files about to be imported: which track each goes on, and how.
@@ -1518,12 +1551,6 @@ mod tests {
     }
 
     #[test]
-    fn key_hints_wrap_between_hints() {
-        let lines = wrap_keys(" ↑↓ choose · enter open · n new song · i import", 26);
-        assert_eq!(lines, [" ↑↓ choose · enter open", " n new song · i import"]);
-    }
-
-    #[test]
     fn delete_explains_that_the_audio_goes_too() {
         let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
@@ -1565,7 +1592,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
         term.draw(|f| draw_picker(f, &mut p)).unwrap();
         let text: String = term.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        for want in ["SHARED SONG", "Delete demo from the share server too?", "https://s/s/i", "keeps it online"] {
+        for want in ["SHARED SONG", "Delete demo from the share server too?", "https://s/s/i", "keep it online"] {
             assert!(text.contains(want), "missing {want:?}");
         }
     }
@@ -1736,6 +1763,17 @@ mod tests {
         assert!(row(&text, "revolver/").contains("●"), "a closed album with a shared song: {text}");
         assert!(!row(&text, "demos/").contains("●"), "{text}");
 
+        assert!(text.contains("s shared link"), "the cursor is on havet: {text}");
+        // s goes straight to the links of a shared song.
+        let server = crate::share::ShareServer { url: "https://s".into(), key: "k".into(), last_password: None };
+        p.share = Some(SongShare::new(p.root.join("havet"), "havet".into(), &server));
+        let panel = screen(&mut p);
+        assert!(
+            panel.contains("https://s/s/a") && panel.contains("tab show password") && panel.contains("c copy link"),
+            "{panel}"
+        );
+        p.share = None;
+
         // The server's counts are shown, and kept with the link.
         p.counted(&HashMap::from([("a".into(), 4), ("b".into(), 0)]));
         p.set_open("revolver", true);
@@ -1759,15 +1797,59 @@ mod tests {
         share.key(key(KeyCode::Char('s')), &server);
         p.share = Some(share);
         let text = screen(&mut p);
-        for want in ["SHARE · havet · esc cancels", "> •••••••▏", "enter mixes and shares"] {
+        for want in ["SHARE · havet ", "> •••••••▏", "enter mix and share", "esc cancel"] {
             assert!(text.contains(want), "missing {want:?} in {text}");
         }
         // Nothing on tape: said at once, and what tries again is the list's key.
         p.share.as_mut().unwrap().key(key(KeyCode::Enter), &server);
         let text = screen(&mut p);
-        assert!(text.contains("Not shared: nothing recorded yet") && text.contains("  s tries again"), "{text}");
+        assert!(text.contains("Not shared: nothing recorded yet") && text.contains("s try again"), "{text}");
         p.share.as_mut().unwrap().key(key(KeyCode::Esc), &server);
         assert!(p.share.unwrap().view.is_none(), "closed");
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
+
+    #[test]
+    fn the_list_shows_every_key_in_full() {
+        let mut p = library("keys", &SONGS);
+        p.open.insert("revolver".into());
+        p.lay_out("");
+        let check = |p: &mut Picker, name: &str| {
+            let mut heights = Vec::new();
+            for (w, h) in [(80, 24), (100, 40), (140, 50)] {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                term.draw(|f| draw_picker(f, p)).unwrap();
+                let buf = term.backend().buffer();
+                let rows: Vec<String> =
+                    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect();
+                let text = rows.join("\n");
+                if w == 80 && std::env::var_os("SHOW_HINTS").is_some() {
+                    eprintln!("--- {name}\n{}", rows[h as usize - 5..].join("\n"));
+                }
+                for (key, does) in picker_keys(p).into_iter().flatten().filter(|h| !h.0.is_empty()) {
+                    let line = rows.iter().find(|r| r.contains(does) && r.contains(key));
+                    assert!(line.is_some(), "{name} at {w}x{h}: missing {key} {does}\n{text}");
+                }
+                heights.push(columns(picker_keys(p), 1, w as usize, dim()).len());
+            }
+            assert!(heights.iter().all(|h| *h <= 4), "{name}: the list stays put {heights:?}");
+        };
+        for line in 0..p.items.len() {
+            p.put_cursor(line);
+            check(&mut p, &format!("line {line}"));
+        }
+        p.put_cursor(0);
+        for (name, mode) in [
+            ("find", Mode::Filter(Input::default())),
+            ("rename", Mode::Rename(Input::default())),
+            ("rename album", Mode::RenameAlbum(Input::default())),
+            ("move", Mode::Move(Input::default(), 0)),
+            ("purge", Mode::ConfirmPurge(PurgeMethod::Trash)),
+            ("delete", Mode::ConfirmDelete(PurgeMethod::Trash)),
+        ] {
+            p.mode = mode;
+            check(&mut p, name);
+        }
         let _ = std::fs::remove_dir_all(&p.root);
     }
 }

@@ -35,8 +35,9 @@ pub enum ShareView {
         /// Which link is on the clipboard: the band page (or, from servers
         /// without one, the song's), or with c the other one.
         copied: Option<Copied>,
-        /// Nothing changed since the last share: no mix, no upload.
-        unchanged: bool,
+        /// The shared mix's fingerprint, and how the song is now next to it.
+        mix: Option<String>,
+        state: Shared,
         /// The password can be read (tab); dots otherwise.
         visible: bool,
     },
@@ -49,6 +50,17 @@ pub enum ShareView {
     Deleted,
     /// It couldn't be taken off: why.
     DeleteFailed(String),
+}
+
+/// A shared song next to the mix the server has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shared {
+    /// This mix was sent just now.
+    Sent,
+    /// The song is still as it was shared.
+    UpToDate,
+    /// The song would sound different now: a new mix can be shared.
+    Changed,
 }
 
 /// What a key did in the share panel.
@@ -66,6 +78,38 @@ pub enum ShareKey {
 }
 
 impl ShareView {
+    /// What e s opens: the links of a song that is on `server`, else the
+    /// question for a password. Tell it the song's mix with [`Self::compare`].
+    pub fn open(song_dir: &std::path::Path, server: &str, last: &str) -> Self {
+        match crate::share::ShareRecord::load(song_dir) {
+            Some(r) if r.server == server && r.mixes != Some(0) => ShareView::links(r, Shared::UpToDate),
+            _ => ShareView::ask(song_dir, last),
+        }
+    }
+
+    /// `mix` is the fingerprint of the song as it is now.
+    pub fn compare(&mut self, now: &str) {
+        if let ShareView::Done { mix, state, .. } = self {
+            *state = match *state {
+                _ if mix.as_deref() != Some(now) => Shared::Changed,
+                Shared::Changed => Shared::UpToDate,
+                same => same,
+            };
+        }
+    }
+
+    fn links(r: crate::share::ShareRecord, state: Shared) -> Self {
+        ShareView::Done {
+            link: r.link,
+            band: r.band,
+            password: r.password,
+            copied: None,
+            mix: r.mix,
+            state,
+            visible: false,
+        }
+    }
+
     /// Asking for the password: the song's own if it was shared before, else
     /// `last`, the last one used (one per band, typically).
     pub fn ask(song_dir: &std::path::Path, last: &str) -> Self {
@@ -75,20 +119,22 @@ impl ShareView {
         ShareView::Password { input, error: None, shared, visible: false }
     }
 
-    /// A shared song's links: the band page goes on the clipboard (the song's
-    /// link, from a server without band pages).
-    pub fn shared(r: crate::share::ShareRecord, unchanged: bool) -> Self {
-        let (first, which) = match &r.band {
-            Some(band) => (band, Copied::Band),
-            None => (&r.link, Copied::Link),
-        };
-        ShareView::Done {
-            copied: crate::share::copy_to_clipboard(first).then_some(which),
-            link: r.link,
-            band: r.band,
-            password: r.password,
-            unchanged,
-            visible: false,
+    /// The links after sharing: the band page goes on the clipboard (the
+    /// song's link, from a server without band pages).
+    pub fn shared(r: crate::share::ShareRecord, state: Shared) -> Self {
+        let mut view = ShareView::links(r, state);
+        view.copy();
+        view
+    }
+
+    /// Copy the band page, or the song's own link if that was copied last.
+    fn copy(&mut self) {
+        if let ShareView::Done { link, band, copied, .. } = self {
+            let (text, which) = match band {
+                Some(band) if *copied != Some(Copied::Band) => (band, Copied::Band),
+                _ => (link, Copied::Link),
+            };
+            *copied = crate::share::copy_to_clipboard(text).then_some(which);
         }
     }
 
@@ -132,11 +178,17 @@ impl ShareView {
             Some(ShareView::Done { .. }) if key.code == KeyCode::Char('d') => *view = Some(ShareView::ConfirmDelete),
             // Closed, an upload goes on and shows its link when done.
             Some(_) if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => *view = None,
-            // c copies the other link: the song's own, or back to the band page.
-            Some(ShareView::Done { band: Some(band), link, copied, .. }) if key.code == KeyCode::Char('c') => {
-                let (text, which) =
-                    if *copied == Some(Copied::Link) { (band, Copied::Band) } else { (link, Copied::Link) };
-                *copied = crate::share::copy_to_clipboard(text).then_some(which);
+            Some(done @ ShareView::Done { .. }) if key.code == KeyCode::Char('c') => done.copy(),
+            // s shares the new mix behind the same links, p asks for another
+            // password first (as s does if this Mac doesn't know it).
+            Some(ShareView::Done { password, state, .. }) if matches!(key.code, KeyCode::Char('s' | 'p')) => {
+                let password = password.clone();
+                if key.code == KeyCode::Char('p') || (*state == Shared::Changed && password.is_empty()) {
+                    *view = Some(ShareView::Password { input: password, error: None, shared: true, visible: false });
+                } else if *state == Shared::Changed {
+                    *view = Some(ShareView::Mixing);
+                    return ShareKey::Share(password);
+                }
             }
             Some(_) => return ShareKey::Ignored,
         }
@@ -427,6 +479,9 @@ pub struct App {
     pub focus: Focus,
     pub prefix: Option<Prefix>,
     pub help: bool,
+    /// How far the keys page is scrolled, and how far it can be (from the last
+    /// draw: 0 where it all fits).
+    pub help_scroll: std::cell::Cell<(u16, u16)>,
     /// The track info panel is open (enter): where the tracks have audio.
     pub track_info: bool,
     /// The settings page is open, on this row (see `SettingsRow`).
@@ -435,8 +490,8 @@ pub struct App {
     /// `prefs_changed` is set.
     pub prefs: Prefs,
     pub prefs_changed: bool,
-    /// A share server is set up (`tape --share-server`).
-    pub share_server: bool,
+    /// The share server's address, if one is set up (`tejp --share-server`).
+    pub share_server: Option<String>,
     /// The share panel (e s), while open.
     pub share: Option<ShareView>,
     /// The password to share with: the last one chosen (the main loop fills
@@ -525,11 +580,12 @@ impl App {
             focus: Focus::Transport,
             prefix: None,
             help: false,
+            help_scroll: Default::default(),
             track_info: false,
             settings: None,
             prefs: Prefs::default(),
             prefs_changed: false,
-            share_server: false,
+            share_server: None,
             share: None,
             share_password: String::new(),
             unshare_request: false,
@@ -770,7 +826,16 @@ impl App {
             return cmds;
         }
         if self.help {
-            self.help = false;
+            let (at, more) = self.help_scroll.get();
+            let to = match key.code {
+                KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => at + 1,
+                KeyCode::PageUp => at.saturating_sub(10),
+                KeyCode::PageDown | KeyCode::Char(' ') => at + 10,
+                _ => u16::MAX,
+            };
+            self.help = more > 0 && to != u16::MAX;
+            self.help_scroll.set((if self.help { to.min(more) } else { 0 }, more));
             return cmds;
         }
         // The settings page: ↑ ↓ choose a row, ← → change it, esc / , / q /
@@ -835,7 +900,12 @@ impl App {
                 self.info("Kept on the share server");
                 return cmds;
             }
-            ShareKey::Used | ShareKey::Share(_) => return cmds,
+            ShareKey::Share(password) => {
+                self.share_password = password;
+                cmds.push(Command::Export(ExportKind::Share));
+                return cmds;
+            }
+            ShareKey::Used => return cmds,
         }
         // The phone remote panel: s turns the remote on or off; n makes or
         // stops the Mac's own Wi-Fi network (and turns the remote on);
@@ -890,7 +960,7 @@ impl App {
                     KeyCode::Char('w') => ExportKind::Mix,
                     KeyCode::Char('m') => ExportKind::Mp3,
                     KeyCode::Char('t') => ExportKind::Tracks,
-                    KeyCode::Char('s') if !self.share_server => {
+                    KeyCode::Char('s') if self.share_server.is_none() => {
                         self.info("Set up sharing first: run tejp --share-server <your server's address>");
                         return cmds;
                     }
@@ -898,7 +968,11 @@ impl App {
                         self.track_info = false;
                         self.settings = None;
                         self.phone_panel = false;
-                        self.share = Some(ShareView::ask(&info.project_dir, &self.share_password));
+                        self.share = Some(ShareView::open(
+                            &info.project_dir,
+                            self.share_server.as_deref().unwrap_or_default(),
+                            &self.share_password,
+                        ));
                         return cmds;
                     }
                     _ => return cmds,

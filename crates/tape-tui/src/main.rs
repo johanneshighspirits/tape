@@ -6,6 +6,7 @@ mod app;
 mod compat;
 mod config;
 mod font;
+mod hints;
 mod passwords;
 mod picker;
 mod prefs;
@@ -567,7 +568,7 @@ fn ui_loop(
         app.song_root = Some(root);
     }
     let mut reloading = false;
-    app.share_server = cfg.share.is_some();
+    app.share_server = cfg.share.as_ref().map(|s| s.url.clone());
     app.share_password = cfg.share.as_ref().and_then(|s| s.last_password.clone()).unwrap_or_default();
     let mut upload: Option<share::Upload> = None;
     let mut removal: Option<share::Removal> = None;
@@ -652,9 +653,13 @@ fn ui_loop(
                 cfg.remember_share_password(&r.password);
             }
             app.share = Some(match result {
-                Ok(r) => app::ShareView::shared(r, false),
+                Ok(r) => app::ShareView::shared(r, app::Shared::Sent),
                 Err(e) => app::ShareView::Failed(e),
             });
+        }
+        // The links say if the song has changed since it was shared.
+        if let Some(view @ app::ShareView::Done { .. }) = &mut app.share {
+            view.compare(&engine.mix_fingerprint());
         }
         // Deleting the song from the share server (the share panel's d, y).
         if std::mem::take(&mut app.unshare_request) {
@@ -725,7 +730,7 @@ fn ui_loop(
                                 .as_ref()
                                 .and_then(|s| share::ShareRecord::unchanged(dir, &s.url, &app.share_password, &mix));
                             if let Some(r) = same {
-                                app.share = Some(app::ShareView::shared(r, true));
+                                app.share = Some(app::ShareView::shared(r, app::Shared::UpToDate));
                                 continue;
                             }
                             sharing_mix = Some(mix);
