@@ -545,3 +545,27 @@ test("a band's pass is checked before storage is read, and opens no song outside
   const swapped = { cookie: `tape_band_${bandId}=${songPass}` };
   assert.equal((await bands({ method: "GET", headers: swapped, id: bandId, action: "songs" }, ctx)).status, 401);
 });
+
+test("Tejp's song list asks how many mixes its songs have", async () => {
+  const { ctx } = setup();
+  const [upload, ready, mixes, remove] = [loose(api.upload), loose(api.ready), loose(api.mixes), loose(api.remove)];
+  const share = async (id?: string) => {
+    const up = await upload({ method: "POST", headers: tape, body: { title: "Song", size: 3, id } }, ctx);
+    const version = /mix-(\d+)\.mp3/.exec(up.json.putUrl)?.[1];
+    ctx.storage.objects.set(`songs/${up.json.id}/mix-${version}.mp3`, "mp3");
+    const done = await ready({ method: "POST", headers: tape, id: up.json.id }, ctx);
+    return { id: up.json.id as string, mixes: done.json.mixes };
+  };
+  const first = await share();
+  assert.equal(first.mixes, 1);
+  assert.equal((await share(first.id)).mixes, 2, "sharing says how many there are now");
+  const other = await share();
+  await remove({ method: "POST", headers: tape, id: other.id }, ctx);
+
+  const ask = (body: object, headers: Record<string, string> = tape) => mixes({ method: "POST", headers, body }, ctx);
+  const answer = await ask({ ids: [first.id, other.id, "../meta", 7] });
+  assert.deepEqual(answer.json, { mixes: { [first.id]: 2, [other.id]: 0 } });
+  assert.equal((await ask({ ids: [first.id] }, {})).status, 401, "only with the upload key");
+  assert.equal((await ask({})).status, 400);
+  assert.equal((await ask({ ids: Array(201).fill(first.id) })).status, 400);
+});

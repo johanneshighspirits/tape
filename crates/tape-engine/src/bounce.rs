@@ -18,9 +18,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
-use tape_core::{ExportKind, Mixer, NUM_TRACKS, Session, Snapshot, Tape, TapeMode};
+use tape_core::{Deck, ExportKind, Mixer, NUM_TRACKS, Session, Snapshot, Tape, TapeMode};
 
 use crate::disk::TrackReader;
+use crate::project::Project;
 
 const CHUNK: usize = 4096;
 /// Audio run through the tape before an export starts, so its filters have
@@ -84,6 +85,74 @@ impl BounceJob {
         match self.handle.take() {
             Some(h) => h.join().unwrap_or_else(|_| Err("export crashed".into())),
             None => Ok(String::new()),
+        }
+    }
+}
+
+/// A song's share mix made without opening the song: from its folder, with no
+/// audio device. The same mix, with the same fingerprint, as a share export of
+/// the open song. Dropping it stops the mixing.
+pub struct ShareMix {
+    spec: Option<ExportSpec>,
+    fingerprint: String,
+    mp3: PathBuf,
+    job: Option<BounceJob>,
+}
+
+impl ShareMix {
+    /// Read the song in `dir`. Err says why there is nothing to share.
+    pub fn new(dir: &Path) -> Result<ShareMix, String> {
+        let project = Project::read(dir).map_err(|e| format!("reading the song: {e}"))?;
+        let session = &project.session;
+        if session.end_frame() == 0 {
+            return Err("nothing recorded yet".into());
+        }
+        let range = session.song_range();
+        if range.is_empty() {
+            return Err("R must be after L in the song".into());
+        }
+        let snap = Deck::of_session(session).snapshot(false, [false; NUM_TRACKS]);
+        let title = project.name();
+        let fingerprint = mix_fingerprint(session, &snap, &range, &title);
+        let out = project.mixdown_dir().join("share");
+        std::fs::create_dir_all(project.mixdown_dir()).map_err(|e| e.to_string())?;
+        let mp3 = out.with_extension("mp3");
+        let audio_dir = project.audio_dir();
+        let session = Arc::new(project.session);
+        let spec = ExportSpec { kind: ExportKind::Share, session, snap, audio_dir, range, out, title };
+        Ok(ShareMix { spec: Some(spec), fingerprint, mp3, job: None })
+    }
+
+    /// As [`crate::Engine::mix_fingerprint`].
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// Start mixing, on a thread of its own.
+    pub fn start(&mut self) {
+        if let Some(spec) = self.spec.take() {
+            self.job = Some(start(spec, String::new()));
+        }
+    }
+
+    pub fn progress(&self) -> Option<f32> {
+        self.job.as_ref().map(|j| j.progress.load(Ordering::Relaxed) as f32 / 1000.0)
+    }
+
+    /// The MP3, once, when it is done.
+    pub fn poll(&mut self) -> Option<Result<PathBuf, String>> {
+        if !self.job.as_ref()?.is_done() {
+            return None;
+        }
+        Some(self.job.take()?.join().map(|_| self.mp3.clone()))
+    }
+}
+
+impl Drop for ShareMix {
+    fn drop(&mut self) {
+        if let Some(mut job) = self.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            let _ = job.join();
         }
     }
 }
@@ -437,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_mix_fingerprint_changes_with_the_sound_only() {
-        use tape_core::{Deck, Segment};
+        use tape_core::Segment;
         let mut session = Session::new(48_000);
         let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
         let fp = |session: &Session, snap: &Snapshot, title: &str| {
@@ -474,8 +543,46 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_song_makes_the_same_share_mix() {
+        use tape_core::Segment;
+        let dir = std::env::temp_dir().join(format!("tape-share-mix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let mut session = Session::new(48_000);
+        session.tracks[0].volume_db = -6.0;
+        let save = |s: &Session| std::fs::write(dir.join("session.json"), serde_json::to_vec(s).unwrap()).unwrap();
+        save(&session);
+        assert!(ShareMix::new(&dir).is_err(), "nothing recorded");
+        let mut w = hound::WavWriter::create(dir.join("audio/take-0001-t1.wav"), wav_spec(1, 48_000)).unwrap();
+        (0..48_000).for_each(|_| w.write_sample(to_24(0.5)).unwrap());
+        w.finalize().unwrap();
+        session.add_segment(
+            0,
+            Segment { take: 1, file: "take-0001-t1.wav".into(), start: 0, offset: 0, length: 48_000, pass: 0 },
+        );
+        save(&session);
+        let before = std::fs::read(dir.join("session.json")).unwrap();
+
+        let mut mix = ShareMix::new(&dir).unwrap();
+        let snap = Deck::of_session(&session).snapshot(false, [false; NUM_TRACKS]);
+        assert_eq!(snap.tracks[0].volume_db, -6.0);
+        let title = dir.file_name().unwrap().to_string_lossy();
+        assert_eq!(mix.fingerprint(), mix_fingerprint(&session, &snap, &session.song_range(), &title));
+        mix.start();
+        let mp3 = loop {
+            if let Some(done) = mix.poll() {
+                break done.unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(std::fs::metadata(&mp3).unwrap().len() > 30_000 && wave_path(&mp3).exists());
+        assert_eq!(std::fs::read(dir.join("session.json")).unwrap(), before, "the song isn't written to");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn exports_cover_l_to_r() {
-        use tape_core::{Deck, Segment};
+        use tape_core::Segment;
         let dir = std::env::temp_dir().join(format!("tape-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let audio = dir.join("audio");

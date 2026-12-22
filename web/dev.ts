@@ -20,6 +20,7 @@ import {
   info,
   lock,
   page,
+  mixes,
   ready,
   remove,
   type Req,
@@ -143,6 +144,7 @@ createServer(async (req, res) => {
         body: raw,
         version: url.searchParams.get("v") ?? undefined,
       };
+      if (url.pathname === "/api/mixes") return send(res, await mixes(request, ctx));
       if (url.pathname === "/api/upload") return send(res, await upload(request, ctx));
       const m = url.pathname.match(/^\/api\/songs\/([^/]+)\/([a-z]+)$/);
       const route = m ? routes[m[2]] : undefined;

@@ -46,7 +46,8 @@ Songs can be kept in albums. Name a song `revolver/taxman`, after its first take
 or with `N`, and it goes in the album "revolver", which is made if it isn't
 there; tab completes an album's name, and `revolver/` alone keeps the song's own
 name. An album is a folder in the songs folder and is gone with its last song.
-In the song picker:
+A shared song shows ● and how many mixes of it are on the share server ("gone"
+if it was deleted there). In the song picker:
 
 | Key | |
 |---|---|
@@ -55,6 +56,7 @@ In the song picker:
 | Enter | open the song, or open / close the album |
 | / | find: type words from the song's or album's name, ↑ ↓ choose, Enter opens, Esc shows every song |
 | m | move the song: type an album, new or not, or choose one with ↑ ↓ |
+| s | share: the same panel as `e s` in the song, without opening it |
 | N | rename: `album/song` moves it, just `song` takes it out of its album; on an album, the album itself |
 | n, i | new song or import, in the album the cursor is in |
 | j k, g G, ctrl-d ctrl-u | down and up, first and last, ten at a time |
@@ -167,7 +169,9 @@ copies the song's own link instead). Sharing the song again updates the same
 link; if nothing in the mix changed, Tejp skips mixing and uploading and
 just shows the links. `d` on the links (or `ctrl-d` on the password)
 deletes the song from the server: its link stops working and it leaves the
-band page. Deleting a shared song from the song list asks about its link
+band page. The password shows as dots; tab shows it. Passwords are kept in
+`~/Library/Application Support/Tejp`, readable by your user only, and never in
+the song folders, so a copied or zipped song doesn't give one away. Deleting a shared song from the song list asks about its link
 too. The server is a small Vercel app in
 [`web/`](web/README.md), with the songs in a private bucket you choose;
 set it up once, then connect Tejp:

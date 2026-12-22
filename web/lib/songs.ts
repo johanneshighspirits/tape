@@ -11,7 +11,8 @@
 //     every song with this password; seconds and peaks: the mix's length
 //     and lo-res waveform, 0–255 a bar, kept once the MP3 is ready)
 //     then PUTs the MP3 to putUrl, then
-//   POST /api/songs/:id/ready   -> { ok }
+//   POST /api/songs/:id/ready   -> { ok, mixes }: how many mixes the song has now
+//   POST /api/mixes             { ids } -> { mixes: { id: count } } (0: no such song here)
 //   POST /api/songs/:id/delete  -> { ok }: the song and every mix of it gone
 //                                  (404 if it wasn't there)
 // A listener:
@@ -400,7 +401,25 @@ export async function ready(req: Req, ctx: Ctx): Promise<Result> {
   meta.mixes = mixes;
   Object.assign(meta, { seconds, peaks, ready: true, size, updated, version });
   await ctx.storage.putJson(metaKey(id), meta);
-  return { status: 200, json: { ok: true } };
+  return { status: 200, json: { ok: true, mixes: mixes.length } };
+}
+
+/** The most songs `mixes` counts in one go. */
+const COUNT_MAX = 200;
+
+/** POST /api/mixes: how many mixes each of these songs has here, for Tejp's song list. */
+export async function mixes(req: Req, ctx: Ctx): Promise<Result> {
+  if (req.method !== "POST") return fail(405, "POST only");
+  if (!isTejp(req, ctx.env)) return fail(401, "wrong upload key");
+  const { ids } = body(req);
+  if (!Array.isArray(ids) || ids.length > COUNT_MAX) return fail(400, `ids: a list of at most ${COUNT_MAX}`);
+  const counts = await Promise.all(
+    [...new Set(ids)].filter(validId).map(async (id) => {
+      const meta = await ctx.storage.getJson<Meta>(metaKey(id));
+      return [id, meta ? mixesOf(id, meta).length : 0] as const;
+    }),
+  );
+  return { status: 200, json: { mixes: Object.fromEntries(counts) } };
 }
 
 /** POST /api/songs/:id/delete: Tejp takes a song off the server, every mix and its place in its band. */

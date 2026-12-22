@@ -44,20 +44,33 @@ impl Project {
     pub fn open_or_create(dir: &Path, new_rate: u32) -> io::Result<(Project, Vec<String>)> {
         fs::create_dir_all(dir.join("audio"))?;
         fs::create_dir_all(dir.join("mixdown"))?;
-        let path = dir.join("session.json");
-        let session = if path.exists() {
-            let text = fs::read_to_string(&path)?;
-            let mut s: Session = serde_json::from_str(&text)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
-            s.normalize();
-            s
+        let mut project = if dir.join("session.json").exists() {
+            Self::load(dir)?
         } else {
-            Session::new(new_rate)
+            Project { dir: dir.to_path_buf(), session: Session::new(new_rate) }
         };
-        let mut project = Project { dir: dir.to_path_buf(), session };
         let notes = project.recover()?;
         project.save()?;
         Ok((project, notes))
+    }
+
+    /// Read a song that isn't open. It is only written to if a crash left
+    /// takes to recover.
+    pub fn read(dir: &Path) -> io::Result<Project> {
+        let mut project = Self::load(dir)?;
+        if !project.recover()?.is_empty() {
+            project.save()?;
+        }
+        Ok(project)
+    }
+
+    fn load(dir: &Path) -> io::Result<Project> {
+        let path = dir.join("session.json");
+        let text = fs::read_to_string(&path)?;
+        let mut session: Session = serde_json::from_str(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
+        session.normalize();
+        Ok(Project { dir: dir.to_path_buf(), session })
     }
 
     /// Save atomically (write a temp file, then rename).

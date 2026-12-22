@@ -1,9 +1,9 @@
 //! Screens shown before a song is open: the first-run question about where songs
 //! live, and the song picker (open, create, import, purge unused takes).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -13,13 +13,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
 
 use crate::screen::Screen;
+use crate::share::ShareRecord;
+use crate::song_share::{Counting, SongShare};
 use tape_core::NUM_TRACKS;
 use tape_core::time::counter_parts;
 use tape_engine::album;
 use tape_engine::import::{self, ImportTrack};
 use tape_engine::library::{self, PurgeMethod, SongInfo, format_size};
 
-use crate::config::{default_songs_dir, expand_tilde, tilde};
+use crate::config::{Config, default_songs_dir, expand_tilde, tilde};
 use crate::ui::{GREEN, RED, YELLOW, accent, dim, highlight, keyed_line, keyed_width, lit};
 
 type Res<T> = Result<T, String>;
@@ -191,7 +193,7 @@ enum Mode {
     ConfirmDelete(PurgeMethod),
     /// A shared song was just deleted here: delete it from the share server
     /// too? Its name, and its link as it was.
-    ConfirmUnshare(String, crate::share::ShareRecord),
+    ConfirmUnshare(String, ShareRecord),
 }
 
 /// A line of the song list.
@@ -225,6 +227,12 @@ struct Picker {
     status: Option<(String, Color)>,
     /// The Mac's file window is open for an import.
     choosing: bool,
+    /// The shared songs' links, by song folder.
+    shared: HashMap<PathBuf, ShareRecord>,
+    /// Their mixes being counted on the share server.
+    counting: Option<Counting>,
+    /// The share panel, while open.
+    share: Option<SongShare>,
 }
 
 impl Picker {
@@ -244,6 +252,7 @@ impl Picker {
                 self.status = Some((format!("Can't read {}: {e}", tilde(&self.root)), RED));
             }
         }
+        self.read_shared();
         let at = self.table.selected().unwrap_or(0);
         if let Some(album) = select.and_then(|dir| album::album_of(&self.root, dir)) {
             self.open.insert(album);
@@ -256,6 +265,52 @@ impl Picker {
         };
         // A deleted song leaves the cursor where it was.
         self.put_cursor(found.unwrap_or(if select.is_some() { 0 } else { at }));
+    }
+
+    fn read_shared(&mut self) {
+        self.shared = self.songs.iter().filter_map(|s| Some((s.dir.clone(), ShareRecord::load(&s.dir)?))).collect();
+    }
+
+    /// Ask the share server how many mixes the shared songs have.
+    fn count_mixes(&mut self, cfg: &Config) {
+        self.counting = cfg.share.as_ref().and_then(|server| Counting::start(server, self.shared.values()));
+    }
+
+    /// Something is under way that a key press doesn't bring on.
+    fn waiting(&self) -> bool {
+        self.share.is_some() || self.counting.is_some()
+    }
+
+    /// See to what is under way: the share panel's mix and upload, the count.
+    fn poll(&mut self, cfg: &mut Config) {
+        if self.share.as_mut().is_some_and(|s| s.poll(cfg)) {
+            // The link, and the size: the mix is kept in the song's folder.
+            self.rescan(None);
+        }
+        match self.counting.as_ref().map(Counting::poll) {
+            Some(Ok(Some(counts))) => {
+                self.counting = None;
+                self.counted(&counts);
+            }
+            Some(Err(())) => self.counting = None,
+            Some(Ok(None)) | None => {}
+        }
+    }
+
+    /// The server's counts, by song id. They are kept with the songs' links,
+    /// to show at once next time.
+    fn counted(&mut self, counts: &HashMap<String, u32>) {
+        for (dir, record) in &mut self.shared {
+            // As it is now: it may have been shared again since the question.
+            let now = ShareRecord::load(dir).filter(|r| r.id == record.id);
+            if let (Some(mut now), Some(&n)) = (now, counts.get(&record.id))
+                && now.mixes != Some(n)
+            {
+                now.mixes = Some(n);
+                let _ = now.save(dir);
+                *record = now;
+            }
+        }
     }
 
     /// Work out the lines: albums and songs, last changed first, an album
@@ -459,6 +514,7 @@ fn whole_name(song: &SongInfo) -> String {
 /// just closed, selected again; `message` is shown in the status line (for
 /// example why a song failed to open). `rate` is the sample rate for new songs.
 /// `open_albums` are the albums shown open, kept from one time to the next.
+#[allow(clippy::too_many_arguments)]
 pub fn pick(
     terminal: &mut Screen,
     root: &Path,
@@ -467,10 +523,11 @@ pub fn pick(
     rate: u32,
     reload: ReloadCheck,
     open_albums: &mut HashSet<String>,
+    cfg: &mut Config,
 ) -> Res<Outcome<PathBuf>> {
     let mut p = Picker::new(root, std::mem::take(open_albums));
     p.status = message.map(|m| (m, RED));
-    let outcome = run(terminal, &mut p, last, rate, reload);
+    let outcome = run(terminal, &mut p, last, rate, reload, cfg);
     *open_albums = p.open;
     outcome
 }
@@ -481,16 +538,47 @@ fn run(
     last: Option<&Path>,
     rate: u32,
     reload: ReloadCheck,
+    cfg: &mut Config,
 ) -> Res<Outcome<PathBuf>> {
     let root = &p.root.clone();
     // The songs folder gets Tejp's icon too (on its own thread).
     tape_engine::folder_icon::mark(root);
     p.rescan(last);
+    p.count_mixes(cfg);
     loop {
         terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
-        let Some(key) = read_key(reload)? else { return Ok(Outcome::Reload) };
+        let mut pressed = None;
+        while p.waiting() && pressed.is_none() {
+            if event::poll(Duration::from_millis(100)).map_err(|e| e.to_string())?
+                && let Event::Key(key) = event::read().map_err(|e| e.to_string())?
+                && key.kind == KeyEventKind::Press
+            {
+                pressed = Some(key);
+            }
+            p.poll(cfg);
+            terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
+            // No restart for a dev rebuild in the middle of an upload.
+            if p.share.is_none() && reload() {
+                return Ok(Outcome::Reload);
+            }
+        }
+        let key = match pressed {
+            Some(key) => Some(key),
+            None => read_key(reload)?,
+        };
+        let Some(key) = key else { return Ok(Outcome::Reload) };
         if is_ctrl_c(&key) {
             return Ok(Outcome::Quit);
+        }
+        if let Some(share) = &mut p.share {
+            match &cfg.share {
+                Some(server) => share.key(key, server),
+                None => share.view = None,
+            }
+            if share.view.is_none() {
+                p.share = None;
+            }
+            continue;
         }
         let mode = std::mem::replace(&mut p.mode, Mode::Browse);
         match mode {
@@ -531,7 +619,9 @@ fn run(
                         }
                         None => {}
                     },
-                    KeyCode::Char('p' | 'd') | KeyCode::Delete | KeyCode::Backspace if p.selected_album().is_some() => {
+                    KeyCode::Char('p' | 'd' | 's') | KeyCode::Delete | KeyCode::Backspace
+                        if p.selected_album().is_some() =>
+                    {
                         p.status = Some((
                             "That's for one song at a time: open the album and choose a song".into(),
                             Color::Reset,
@@ -567,8 +657,22 @@ fn run(
                             p.mode = Mode::ConfirmDelete(library::purge_method(&song.dir));
                         }
                     }
+                    // The share panel, as e s in the song.
+                    KeyCode::Char('s') => match (p.selected(), &cfg.share) {
+                        (Some(song), Some(server)) => {
+                            p.share = Some(SongShare::new(song.dir.clone(), song.name.clone(), server));
+                        }
+                        (Some(_), None) => {
+                            p.status = Some((
+                                "Set up sharing first: run tejp --share-server <your server's address>".into(),
+                                Color::Reset,
+                            ));
+                        }
+                        (None, _) => {}
+                    },
                     KeyCode::Char('r') => {
                         p.rescan(None);
+                        p.count_mixes(cfg);
                         p.status = Some(("Sizes updated".into(), Color::Reset));
                     }
                     _ => {}
@@ -716,7 +820,7 @@ fn run(
                     && let Some(song) = p.selected().cloned()
                 {
                     // Read before the folder goes: the link is kept in it.
-                    let record = crate::share::ShareRecord::load(&song.dir);
+                    let record = ShareRecord::load(&song.dir);
                     let deleted = library::delete_song(&song, method);
                     if deleted.is_ok() {
                         // An album goes with its last song.
@@ -739,7 +843,7 @@ fn run(
                 if key.code == KeyCode::Char('y') {
                     p.status = Some((format!("Deleting {name} from the share server…"), Color::Reset));
                     terminal.draw(|f| draw_picker(f, p)).map_err(|e| e.to_string())?;
-                    let done = match crate::config::Config::load().share {
+                    let done = match Config::load().share {
                         Some(server) => crate::share::unshare(&server, &record),
                         None => Err("sharing isn't set up on this Mac any more".into()),
                     };
@@ -824,7 +928,7 @@ fn delete_question(song: &SongInfo, method: PurgeMethod) -> Vec<Line<'static>> {
         Line::raw(what),
         Line::styled(after, dim()),
     ];
-    if crate::share::ShareRecord::load(&song.dir).is_some() {
+    if ShareRecord::load(&song.dir).is_some() {
         lines.push(Line::styled("It's shared too: Tejp asks about that next.", dim()));
     }
     lines.push(Line::raw(""));
@@ -877,10 +981,10 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
                 " `↑↓` choose · `→` open · `/` find · `n` new song in it · `N` rename · `i` import into it · `r` refresh · `q` quit"
             }
             Some(Item::Song(_, Some(_))) => {
-                " `↑↓` choose · `enter` open · `←` album · `/` find · `n` new song in the album · `N` rename · `m` move · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+                " `↑↓` choose · `enter` open · `←` album · `/` find · `n` new song in the album · `N` rename · `s` share · `m` move · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
             }
             _ => {
-                " `↑↓` choose · `enter` open · `/` find · `n` new song · `N` rename · `m` move to an album · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
+                " `↑↓` choose · `enter` open · `/` find · `n` new song · `N` rename · `s` share · `m` move to an album · `i` import · `d` delete · `p` purge unused takes · `r` refresh · `q` quit"
             }
         },
         Mode::Filter(_) => " type to find · `↑↓` choose · `enter` open · `esc` all songs",
@@ -964,6 +1068,12 @@ fn draw_picker(f: &mut Frame, p: &mut Picker) {
     let note = p.status.as_ref().map(|(text, color)| Line::styled(text.clone(), Style::new().fg(*color)));
     if p.choosing {
         draw_choosing(f, area);
+        return;
+    }
+    if let Some(share) = &p.share {
+        if let Some(view) = &share.view {
+            crate::ui::draw_share(f, view, share.progress(), Some(share.title()));
+        }
         return;
     }
     match &p.mode {
@@ -1187,7 +1297,16 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
-    let header = Row::new(["SONG", "LENGTH", "CHANGED", "SIZE", "UNUSED"].map(|h| {
+    let area = Rect { width: area.width.min(100), ..area };
+    // Which songs are shared, if any is; fewer words where there is less room.
+    let wide = area.width >= 90;
+    let shared_w = match p.songs.iter().any(|s| p.shared.contains_key(&s.dir)) {
+        true if wide => 10,
+        true => 6,
+        false => 0,
+    };
+    let titles = ["SONG", "SHARED", "LENGTH", "CHANGED", "SIZE", "UNUSED"].into_iter();
+    let header = Row::new(titles.filter(|h| *h != "SHARED" || shared_w > 0).map(|h| {
         let cell = Cell::from(h);
         cell.style(dim().add_modifier(Modifier::BOLD))
     }));
@@ -1200,19 +1319,34 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
         // The selected row is white on blue as a whole, like a selected track.
         let on = selected == Some(i);
         let tint = |style: Style| if on { Style::default() } else { style };
-        let row = |name: Line<'static>, length: String, modified, total: u64, unused: u64| {
+        let row = |name: Line<'static>, shared: Option<Line<'static>>, length: String, modified, total: u64, unused| {
             let unused = if unused == 0 {
                 right("—".into(), tint(dim()))
             } else {
                 right(format_size(unused), tint(Style::new().fg(YELLOW)))
             };
-            Row::new(vec![
-                Cell::from(name),
+            let mut cells = vec![Cell::from(name)];
+            if shared_w > 0 {
+                cells.push(Cell::from(shared.unwrap_or_default()));
+            }
+            cells.extend([
                 right(length, tint(dim())),
                 Cell::from(age(modified)).style(tint(dim())),
                 right(format_size(total), Style::default()),
                 unused,
-            ])
+            ]);
+            Row::new(cells)
+        };
+        let dot = || Span::styled("●", tint(Style::new().fg(GREEN)));
+        // "● 3 mixes"; only the dot if the server hasn't said how many.
+        let shared = |s: &SongInfo| {
+            Some(match p.shared.get(&s.dir)?.mixes {
+                Some(0) => Line::styled("gone", tint(Style::new().fg(YELLOW))),
+                None => Line::from(dot()),
+                Some(n) if !wide => Line::from(vec![dot(), Span::styled(format!(" {n}"), tint(dim()))]),
+                Some(1) => Line::from(vec![dot(), Span::styled(" 1 mix", tint(dim()))]),
+                Some(n) => Line::from(vec![dot(), Span::styled(format!(" {n} mixes"), tint(dim()))]),
+            })
         };
         match item {
             Item::Song(s, branch) => {
@@ -1224,7 +1358,7 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
                     None => indent.to_string(),
                 };
                 let name = Line::from(vec![Span::styled(before, tint(dim())), Span::raw(s.name.clone())]);
-                row(name, length(s), s.modified, s.total_bytes, s.unused_bytes)
+                row(name, shared(s), length(s), s.modified, s.total_bytes, s.unused_bytes)
             }
             Item::Album(album) => {
                 let songs: Vec<&SongInfo> = p.songs_in(album).collect();
@@ -1235,8 +1369,12 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
                     Span::styled(format!("  {count}"), tint(dim())),
                 ]);
                 let seconds = songs.iter().map(|s| s.length_frames / u64::from(s.sample_rate.max(1))).sum();
+                // Closed, an album says if any song in it is shared.
+                let online = |s: &&SongInfo| p.shared.get(&s.dir).is_some_and(|r| r.mixes != Some(0));
+                let any = !p.open.contains(album) && songs.iter().any(online);
                 row(
                     name,
+                    any.then(|| Line::from(dot())),
                     clock(seconds),
                     songs.iter().filter_map(|s| s.modified).max(),
                     songs.iter().map(|s| s.total_bytes).sum(),
@@ -1245,20 +1383,15 @@ fn draw_list(f: &mut Frame, area: Rect, p: &mut Picker) {
             }
         }
     });
-    let widths = [
-        Constraint::Fill(1),
-        Constraint::Length(8),
-        Constraint::Length(14),
-        Constraint::Length(SIZE_W),
-        Constraint::Length(SIZE_W),
-    ];
+    let mut widths = vec![Constraint::Fill(1)];
+    widths.extend((shared_w > 0).then_some(Constraint::Length(shared_w)));
+    widths.extend([8, 14, SIZE_W, SIZE_W].map(Constraint::Length));
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(2)
         .highlight_symbol(" › ")
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
         .row_highlight_style(lit(highlight()));
-    let area = Rect { width: area.width.min(100), ..area };
     f.render_stateful_widget(table, area, &mut p.table);
 }
 
@@ -1414,13 +1547,14 @@ mod tests {
 
     #[test]
     fn a_deleted_shared_song_asks_about_its_link() {
-        let record = crate::share::ShareRecord {
+        let record = ShareRecord {
             server: "https://s".into(),
             id: "i".into(),
             link: "https://s/s/i".into(),
             password: "p".into(),
             band: None,
             mix: None,
+            mixes: None,
         };
         let mut p = shown(Picker {
             root: PathBuf::from("/songs"),
@@ -1573,5 +1707,67 @@ mod tests {
             erase_word(&mut text);
             assert_eq!(text, want);
         }
+    }
+
+    #[test]
+    fn shared_songs_say_how_many_mixes_are_online() {
+        let mut p = library("shared", &SONGS);
+        assert!(!screen(&mut p).contains("SHARED"), "no column when nothing is shared");
+        let share = |song: &str, id: &str, mixes| {
+            let record = ShareRecord {
+                server: "https://s".into(),
+                id: id.into(),
+                link: format!("https://s/s/{id}"),
+                password: "garage".into(),
+                band: None,
+                mix: None,
+                mixes,
+            };
+            record.save(&p.root.join(song)).unwrap();
+        };
+        share("havet", "a", Some(3));
+        share("slask", "b", None);
+        share("revolver/taxman", "c", Some(1));
+        p.rescan(None);
+        let row = |text: &str, name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
+        let text = screen(&mut p);
+        assert!(text.contains("SHARED") && row(&text, "havet").contains("● 3 mixes"), "{text}");
+        assert!(row(&text, "slask").contains("●") && !row(&text, "slask").contains("mix"), "not known yet: {text}");
+        assert!(row(&text, "revolver/").contains("●"), "a closed album with a shared song: {text}");
+        assert!(!row(&text, "demos/").contains("●"), "{text}");
+
+        // The server's counts are shown, and kept with the link.
+        p.counted(&HashMap::from([("a".into(), 4), ("b".into(), 0)]));
+        p.set_open("revolver", true);
+        let text = screen(&mut p);
+        assert!(row(&text, "havet").contains("● 4 mixes") && row(&text, "slask").contains("gone"), "{text}");
+        assert!(row(&text, "taxman").contains("● 1 mix ") && !row(&text, "revolver/").contains("●"), "{text}");
+        assert_eq!(ShareRecord::load(&p.root.join("havet")).unwrap().mixes, Some(4));
+        let _ = std::fs::remove_dir_all(&p.root);
+    }
+
+    #[test]
+    fn the_list_has_the_share_panel() {
+        let mut p = library("panel", &SONGS);
+        let server = crate::share::ShareServer {
+            url: "https://s".into(),
+            key: "k".into(),
+            last_password: Some("garage".into()),
+        };
+        let mut share = SongShare::new(p.root.join("havet"), "havet".into(), &server);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        share.key(key(KeyCode::Char('s')), &server);
+        p.share = Some(share);
+        let text = screen(&mut p);
+        for want in ["SHARE · havet · esc cancels", "> •••••••▏", "enter mixes and shares"] {
+            assert!(text.contains(want), "missing {want:?} in {text}");
+        }
+        // Nothing on tape: said at once, and what tries again is the list's key.
+        p.share.as_mut().unwrap().key(key(KeyCode::Enter), &server);
+        let text = screen(&mut p);
+        assert!(text.contains("Not shared: nothing recorded yet") && text.contains("  s tries again"), "{text}");
+        p.share.as_mut().unwrap().key(key(KeyCode::Esc), &server);
+        assert!(p.share.unwrap().view.is_none(), "closed");
+        let _ = std::fs::remove_dir_all(&p.root);
     }
 }

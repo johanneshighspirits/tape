@@ -7,7 +7,7 @@
 
 pub mod album;
 mod bounce;
-pub use bounce::{WAVE_BARS, wave_path};
+pub use bounce::{ShareMix, WAVE_BARS, wave_path};
 pub mod ca;
 mod disk;
 pub mod folder_icon;
@@ -317,11 +317,7 @@ impl Engine {
         let (take_tx, take_rx) = mpsc::channel();
 
         // The deck starts with the song's saved settings.
-        let mut deck = Deck::new(rate);
-        for cmd in project.session.restore_commands() {
-            deck.handle(&cmd);
-        }
-        deck.locates = project.session.locates;
+        let mut deck = Deck::of_session(&project.session);
         for t in deck.tracks.iter_mut() {
             if in_channels > 0 && t.input as u32 >= in_channels {
                 t.input %= in_channels as u16;

@@ -20,6 +20,8 @@ pub enum ShareView {
         error: Option<String>,
         /// The song is shared already: ctrl-d can take it off the server.
         shared: bool,
+        /// The password can be read (tab); dots otherwise.
+        visible: bool,
     },
     /// Mixing L–R to an MP3.
     Mixing,
@@ -35,6 +37,8 @@ pub enum ShareView {
         copied: Option<Copied>,
         /// Nothing changed since the last share: no mix, no upload.
         unchanged: bool,
+        /// The password can be read (tab); dots otherwise.
+        visible: bool,
     },
     Failed(String),
     /// Asking before taking the song off the share server.
@@ -45,6 +49,99 @@ pub enum ShareView {
     Deleted,
     /// It couldn't be taken off: why.
     DeleteFailed(String),
+}
+
+/// What a key did in the share panel.
+#[derive(Debug, PartialEq)]
+pub enum ShareKey {
+    /// Nothing: it isn't the panel's.
+    Ignored,
+    Used,
+    /// Mix the song and share it with this password.
+    Share(String),
+    /// Take the song off the share server.
+    Unshare,
+    /// Asked, but it stays there.
+    Kept,
+}
+
+impl ShareView {
+    /// Asking for the password: the song's own if it was shared before, else
+    /// `last`, the last one used (one per band, typically).
+    pub fn ask(song_dir: &std::path::Path, last: &str) -> Self {
+        let record = crate::share::ShareRecord::load(song_dir);
+        let shared = record.is_some();
+        let input = record.map(|r| r.password).filter(|p| !p.is_empty()).unwrap_or_else(|| last.to_string());
+        ShareView::Password { input, error: None, shared, visible: false }
+    }
+
+    /// A shared song's links: the band page goes on the clipboard (the song's
+    /// link, from a server without band pages).
+    pub fn shared(r: crate::share::ShareRecord, unchanged: bool) -> Self {
+        let (first, which) = match &r.band {
+            Some(band) => (band, Copied::Band),
+            None => (&r.link, Copied::Link),
+        };
+        ShareView::Done {
+            copied: crate::share::copy_to_clipboard(first).then_some(which),
+            link: r.link,
+            band: r.band,
+            password: r.password,
+            unchanged,
+            visible: false,
+        }
+    }
+
+    /// A key while the panel shows `view` (None: closed).
+    pub fn key(view: &mut Option<Self>, key: KeyEvent) -> ShareKey {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match view {
+            None => return ShareKey::Ignored,
+            Some(ShareView::Password { visible, .. } | ShareView::Done { visible, .. }) if key.code == KeyCode::Tab => {
+                *visible = !*visible;
+            }
+            Some(ShareView::Password { input, error, shared, .. }) => match key.code {
+                KeyCode::Char('d') if ctrl && *shared => *view = Some(ShareView::ConfirmDelete),
+                KeyCode::Enter => match crate::share::password_problem(input) {
+                    Some(why) => *error = Some(why),
+                    None => {
+                        let password = input.trim().to_string();
+                        *view = Some(ShareView::Mixing);
+                        return ShareKey::Share(password);
+                    }
+                },
+                KeyCode::Esc => *view = None,
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char('u') if ctrl => input.clear(),
+                KeyCode::Char(c) if !ctrl && !c.is_control() && input.chars().count() < crate::share::PASSWORD_MAX => {
+                    input.push(c)
+                }
+                _ => {}
+            },
+            // y takes it off the share server, any other key keeps it.
+            Some(ShareView::ConfirmDelete) => {
+                if key.code == KeyCode::Char('y') {
+                    *view = Some(ShareView::Deleting);
+                    return ShareKey::Unshare;
+                }
+                *view = None;
+                return ShareKey::Kept;
+            }
+            Some(ShareView::Done { .. }) if key.code == KeyCode::Char('d') => *view = Some(ShareView::ConfirmDelete),
+            // Closed, an upload goes on and shows its link when done.
+            Some(_) if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) => *view = None,
+            // c copies the other link: the song's own, or back to the band page.
+            Some(ShareView::Done { band: Some(band), link, copied, .. }) if key.code == KeyCode::Char('c') => {
+                let (text, which) =
+                    if *copied == Some(Copied::Link) { (band, Copied::Band) } else { (link, Copied::Link) };
+                *copied = crate::share::copy_to_clipboard(text).then_some(which);
+            }
+            Some(_) => return ShareKey::Ignored,
+        }
+        ShareKey::Used
+    }
 }
 
 /// What the share panel put on the clipboard.
@@ -665,26 +762,10 @@ impl App {
             }
             return cmds;
         }
-        if let Some(ShareView::Password { input, error, shared }) = &mut self.share {
-            match key.code {
-                KeyCode::Char('d') if ctrl && *shared => self.share = Some(ShareView::ConfirmDelete),
-                KeyCode::Enter => match crate::share::password_problem(input) {
-                    Some(why) => *error = Some(why),
-                    None => {
-                        self.share_password = input.trim().to_string();
-                        self.share = Some(ShareView::Mixing);
-                        cmds.push(Command::Export(ExportKind::Share));
-                    }
-                },
-                KeyCode::Esc => self.share = None,
-                KeyCode::Backspace => {
-                    input.pop();
-                }
-                KeyCode::Char('u') if ctrl => input.clear(),
-                KeyCode::Char(c) if !ctrl && !c.is_control() && input.chars().count() < crate::share::PASSWORD_MAX => {
-                    input.push(c)
-                }
-                _ => {}
+        if matches!(self.share, Some(ShareView::Password { .. })) {
+            if let ShareKey::Share(password) = ShareView::key(&mut self.share, key) {
+                self.share_password = password;
+                cmds.push(Command::Export(ExportKind::Share));
             }
             return cmds;
         }
@@ -743,35 +824,18 @@ impl App {
                 _ => {}
             }
         }
-        // Taking the song off the share server: y does, any other key keeps it.
-        if self.share == Some(ShareView::ConfirmDelete) {
-            if key.code == KeyCode::Char('y') {
+        // The share panel; keys it has no use for work as usual.
+        match ShareView::key(&mut self.share, key) {
+            ShareKey::Ignored => {}
+            ShareKey::Unshare => {
                 self.unshare_request = true;
-                self.share = Some(ShareView::Deleting);
-            } else {
-                self.share = None;
-                self.info("Kept on the share server");
+                return cmds;
             }
-            return cmds;
-        }
-        // d on a shared song's links: delete it from the share server (asks first).
-        if matches!(self.share, Some(ShareView::Done { .. })) && key.code == KeyCode::Char('d') {
-            self.share = Some(ShareView::ConfirmDelete);
-            return cmds;
-        }
-        // The share panel: esc / enter / q close it (an upload goes on and
-        // shows its link when done). Other keys work as usual.
-        if self.share.is_some() && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-            self.share = None;
-            return cmds;
-        }
-        // c copies the other link: the song's own, or back to the band page.
-        if let Some(ShareView::Done { band: Some(band), link, copied, .. }) = &mut self.share
-            && key.code == KeyCode::Char('c')
-        {
-            let (text, which) = if *copied == Some(Copied::Link) { (band, Copied::Band) } else { (link, Copied::Link) };
-            *copied = crate::share::copy_to_clipboard(text).then_some(which);
-            return cmds;
+            ShareKey::Kept => {
+                self.info("Kept on the share server");
+                return cmds;
+            }
+            ShareKey::Used | ShareKey::Share(_) => return cmds,
         }
         // The phone remote panel: s turns the remote on or off; n makes or
         // stops the Mac's own Wi-Fi network (and turns the remote on);
@@ -831,15 +895,10 @@ impl App {
                         return cmds;
                     }
                     KeyCode::Char('s') => {
-                        // The song's own password if it was shared before,
-                        // else the last one used: one per band, typically.
-                        let record = crate::share::ShareRecord::load(&info.project_dir);
-                        let shared = record.is_some();
-                        let input = record.map(|r| r.password).unwrap_or_else(|| self.share_password.clone());
                         self.track_info = false;
                         self.settings = None;
                         self.phone_panel = false;
-                        self.share = Some(ShareView::Password { input, error: None, shared });
+                        self.share = Some(ShareView::ask(&info.project_dir, &self.share_password));
                         return cmds;
                     }
                     _ => return cmds,

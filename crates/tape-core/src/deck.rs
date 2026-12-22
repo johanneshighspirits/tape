@@ -4,6 +4,7 @@
 //! every audio block. It never allocates, so it is safe on a real-time thread.
 
 use crate::protocol::*;
+use crate::session::Session;
 use crate::time::max_position;
 
 /// Wind speed ramps from `WIND_START`× to `WIND_MAX`× over about two seconds.
@@ -63,6 +64,16 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// A deck with the song's saved settings.
+    pub fn of_session(session: &Session) -> Self {
+        let mut deck = Self::new(session.sample_rate);
+        for cmd in session.restore_commands() {
+            deck.handle(&cmd);
+        }
+        deck.locates = session.locates;
+        deck
+    }
+
     pub fn new(sample_rate: u32) -> Self {
         let mut tracks = [TrackState::default(); NUM_TRACKS];
         for (i, t) in tracks.iter_mut().enumerate() {

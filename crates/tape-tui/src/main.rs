@@ -6,11 +6,13 @@ mod app;
 mod compat;
 mod config;
 mod font;
+mod passwords;
 mod picker;
 mod prefs;
 mod remotes;
 mod screen;
 mod share;
+mod song_share;
 mod ui;
 mod upgrade;
 
@@ -340,6 +342,7 @@ fn session(
                     rate,
                     &mut check,
                     &mut open_albums,
+                    cfg,
                 )? {
                     Outcome::Done(dir) => dir,
                     Outcome::Quit => return Ok(false),
@@ -645,14 +648,11 @@ fn ui_loop(
         }
         if let Some(result) = upload.as_ref().and_then(|u| u.poll()) {
             upload = None;
-            if let (Ok(r), Some(server)) = (&result, cfg.share.as_mut())
-                && server.last_password.as_ref() != Some(&r.password)
-            {
-                server.last_password = Some(r.password.clone());
-                cfg.save();
+            if let Ok(r) = &result {
+                cfg.remember_share_password(&r.password);
             }
             app.share = Some(match result {
-                Ok(r) => shared(r, false),
+                Ok(r) => app::ShareView::shared(r, false),
                 Err(e) => app::ShareView::Failed(e),
             });
         }
@@ -725,7 +725,7 @@ fn ui_loop(
                                 .as_ref()
                                 .and_then(|s| share::ShareRecord::unchanged(dir, &s.url, &app.share_password, &mix));
                             if let Some(r) = same {
-                                app.share = Some(shared(r, true));
+                                app.share = Some(app::ShareView::shared(r, true));
                                 continue;
                             }
                             sharing_mix = Some(mix);
@@ -789,22 +789,6 @@ fn ui_loop(
     } else {
         Outcome::Quit
     })
-}
-
-/// The share panel for a shared song: the band page goes on the clipboard
-/// (the song's link, from a server without band pages).
-fn shared(r: share::ShareRecord, unchanged: bool) -> app::ShareView {
-    let (first, which) = match &r.band {
-        Some(band) => (band, app::Copied::Band),
-        None => (&r.link, app::Copied::Link),
-    };
-    app::ShareView::Done {
-        copied: share::copy_to_clipboard(first).then_some(which),
-        link: r.link,
-        band: r.band,
-        password: r.password,
-        unchanged,
-    }
 }
 
 fn main() {

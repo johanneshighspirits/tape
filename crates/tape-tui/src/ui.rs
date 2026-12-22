@@ -148,7 +148,7 @@ pub fn draw(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, export
         draw_phone(f, app);
     }
     if let Some(share) = &app.share {
-        draw_share(f, share, export);
+        draw_share(f, share, export, None);
     }
     if app.help {
         draw_help(f, app);
@@ -392,19 +392,32 @@ fn draw_phone(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// A password as shown: dots unless it is to be read.
+fn secret(password: &str, visible: bool) -> String {
+    if visible { password.to_string() } else { "•".repeat(password.chars().count()) }
+}
+
+/// What tab does to a password.
+fn show(visible: bool) -> &'static str {
+    if visible { "hide" } else { "show" }
+}
+
 /// Sharing a song (e s): progress, then the link with its QR code and the
-/// password to send to the band.
-fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
+/// password to send to the band. `song` is its name when it is shared from
+/// the song list.
+pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song: Option<&str>) {
+    // The keys that share.
+    let again = if song.is_some() { "s" } else { "e s" };
     let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
     let mut lines = vec![Line::default()];
     let mut qr = Vec::new();
     match share {
-        ShareView::Password { input, error, shared } => {
+        ShareView::Password { input, error, shared, visible } => {
             lines.push(say("Password for the band:".into()));
             lines.push(Line::from(vec![
                 Span::raw("  > "),
-                Span::styled(input.clone(), Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled(secret(input, *visible), Style::new().add_modifier(Modifier::BOLD)),
                 Span::styled("▏", Style::new().fg(accent())),
             ]));
             if let Some(e) = error {
@@ -413,7 +426,7 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             lines.push(Line::default());
             lines.push(note("Keep one password for all of a band's songs, so they".into()));
             lines.push(note("only remember one. Case, spaces and dashes don't matter.".into()));
-            lines.push(note("`enter` mixes and shares · `esc` cancels".into()));
+            lines.push(note(format!("`enter` mixes and shares · `tab` {} it · `esc` cancels", show(*visible))));
             if *shared {
                 lines.push(note("`ctrl-d` deletes this song from the share server".into()));
             }
@@ -437,14 +450,14 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             ]));
             lines.push(say("The song is off the share server: its link no longer works.".into()));
             lines.push(Line::default());
-            lines.push(note("Sharing it again (`e s`) gives it a new link.".into()));
+            lines.push(note(format!("Sharing it again (`{again}`) gives it a new link.")));
         }
         ShareView::Mixing => {
             let pct = progress.map(|p| format!(" {:.0}%", p * 100.0)).unwrap_or_default();
             lines.push(say(format!("Mixing L–R to MP3…{pct}")));
         }
         ShareView::Uploading => lines.push(say("Uploading the mix…".into())),
-        ShareView::Done { link, band, password, copied, unchanged } => {
+        ShareView::Done { link, band, password, copied, unchanged, visible } => {
             // The QR code is for the band page: one link for all the band's songs.
             qr = qr_lines(band.as_deref().unwrap_or(link));
             let status = if *unchanged { "● up to date" } else { "● shared" };
@@ -467,10 +480,12 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             } else {
                 lines.push(say(link.clone()));
             }
-            lines.push(Line::from(vec![
+            let mut line = Line::from(vec![
                 Span::raw("  password  "),
-                Span::styled(password.clone(), Style::new().add_modifier(Modifier::BOLD)),
-            ]));
+                Span::styled(secret(password, *visible), Style::new().add_modifier(Modifier::BOLD)),
+            ]);
+            line.spans.extend(keyed(&format!("  `tab` {}s it", show(*visible)), dim()));
+            lines.push(line);
             if band.is_some() {
                 lines.push(Line::default());
                 lines.push(note("This song only:".into()));
@@ -482,10 +497,10 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
             }
             if band.is_some() {
                 lines.push(note("Send the band page and password once: new songs show".into()));
-                lines.push(note("up there. Sharing again (`e s`) updates this song.".into()));
+                lines.push(note(format!("up there. Sharing again (`{again}`) updates this song.")));
                 lines.push(note("`c` copies the other link · `d` deletes it from the server".into()));
             } else {
-                lines.push(note("Send both to the band. Sharing again (`e s`) puts the".into()));
+                lines.push(note(format!("Send both to the band. Sharing again (`{again}`) puts the")));
                 lines.push(note("new mix behind the same link. `d` deletes it from the server.".into()));
             }
         }
@@ -494,14 +509,14 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
                 lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
             }
             lines.push(Line::default());
-            lines.push(note("`e s` then `ctrl-d` tries again".into()));
+            lines.push(note(format!("`{again}` then `ctrl-d` tries again")));
         }
         ShareView::Failed(e) => {
             for chunk in wrap(&format!("Not shared: {e}"), 60) {
                 lines.push(Line::from(Span::styled(format!("  {chunk}"), Style::new().fg(YELLOW))));
             }
             lines.push(Line::default());
-            lines.push(note("`e s` tries again".into()));
+            lines.push(note(format!("`{again}` tries again")));
         }
     }
     lines.push(Line::default());
@@ -521,10 +536,17 @@ fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>) {
     let h = (all.len() as u16 + 2).min(area.height);
     let rect = Rect::new(area.x + (area.width - w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
     f.render_widget(Clear, rect);
+    let title = match (song, share) {
+        (None, _) => " SHARE · listening link · `esc` closes ".to_string(),
+        // From the song list the panel stays until the server has answered.
+        (Some(song), ShareView::Uploading | ShareView::Deleting) => format!(" SHARE · {song} "),
+        (Some(song), ShareView::Password { .. } | ShareView::Mixing) => format!(" SHARE · {song} · `esc` cancels "),
+        (Some(song), _) => format!(" SHARE · {song} · `esc` closes "),
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent()))
-        .title(keyed_line(" SHARE · listening link · `esc` closes ", Style::new()));
+        .title(keyed_line(&title, Style::new()));
     f.render_widget(Paragraph::new(all).block(block), rect);
 }
 
@@ -2703,7 +2725,10 @@ mod tests {
         app.share_password = "garage".into();
         press(&mut app, KeyCode::Char('e'));
         assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "nothing mixed before the password");
-        assert_eq!(app.share, Some(ShareView::Password { input: "garage".into(), error: None, shared: false }));
+        assert_eq!(
+            app.share,
+            Some(ShareView::Password { input: "garage".into(), error: None, shared: false, visible: false })
+        );
         for _ in 0..3 {
             press(&mut app, KeyCode::Backspace);
         }
@@ -2713,8 +2738,14 @@ mod tests {
             press(&mut app, KeyCode::Char(c)); // typing, not commands: s, l, n...
         }
         let mut term = Terminal::new(TestBackend::new(100, 50)).unwrap();
+        // Dots, until tab shows it.
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
-        assert!(format!("{:?}", term.backend().buffer()).contains("garling band"));
+        let text = format!("{:?}", term.backend().buffer());
+        assert!(!text.contains("garling band") && text.contains("> ••••••••••••▏") && text.contains("tab show it"));
+        press(&mut app, KeyCode::Tab);
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text = format!("{:?}", term.backend().buffer());
+        assert!(text.contains("> garling band▏") && text.contains("tab hide it"));
         assert_eq!(press(&mut app, KeyCode::Enter), [Command::Export(ExportKind::Share)]);
         assert_eq!(app.share, Some(ShareView::Mixing));
         assert_eq!(app.share_password, "garling band");
@@ -2727,7 +2758,12 @@ mod tests {
             password: "k7fp-q2mx-9tha".into(),
             copied: Some(Copied::Band),
             unchanged: true,
+            visible: false,
         });
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let text = format!("{:?}", term.backend().buffer());
+        assert!(!text.contains("k7fp") && text.contains("password  ••••••••••••••  tab shows it"));
+        press(&mut app, KeyCode::Tab);
         term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
         let buf = term.backend().buffer().clone();
         let text: String = (0..50)

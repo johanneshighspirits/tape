@@ -12,11 +12,14 @@
 //! one password for all its songs. Uploads run on a thread of their own,
 //! never near the audio thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::passwords;
 
 /// Where songs are shared to: from the config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +53,9 @@ pub struct ShareRecord {
     pub server: String,
     pub id: String,
     pub link: String,
+    /// Empty in the file: it is kept apart from the song (see `passwords`).
+    /// Empty here too for a song shared from another Mac.
+    #[serde(default)]
     pub password: String,
     /// The band page: every song shared with this password (servers since
     /// Tape 0.5 have one).
@@ -58,19 +64,32 @@ pub struct ShareRecord {
     /// The shared mix's fingerprint (`Engine::mix_fingerprint`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mix: Option<String>,
+    /// How many mixes of the song the server has, when last heard: 0 if the
+    /// song is gone from it, None if it never said (older servers don't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixes: Option<u32>,
 }
 
 const RECORD_FILE: &str = "share.json";
 
 impl ShareRecord {
     pub fn load(song_dir: &Path) -> Option<Self> {
-        serde_json::from_str(&std::fs::read_to_string(song_dir.join(RECORD_FILE)).ok()?).ok()
+        let mut record: Self = serde_json::from_str(&std::fs::read_to_string(song_dir.join(RECORD_FILE)).ok()?).ok()?;
+        if record.password.is_empty() {
+            record.password = passwords::get(&record.id).unwrap_or_default();
+        } else {
+            // From before 0.24, with its password in the song's folder: move it.
+            let _ = record.save(song_dir);
+        }
+        Some(record)
     }
 
     /// The song's record if sharing now would change nothing: shared to
-    /// `server` with `password`, and the mix is still `mix`.
+    /// `server` with `password`, still there, and the mix is still `mix`.
     pub fn unchanged(song_dir: &Path, server: &str, password: &str, mix: &str) -> Option<Self> {
-        Self::load(song_dir).filter(|r| r.server == server && r.password == password && r.mix.as_deref() == Some(mix))
+        Self::load(song_dir).filter(|r| {
+            r.server == server && r.password == password && r.mix.as_deref() == Some(mix) && r.mixes != Some(0)
+        })
     }
 
     /// Forget the song's link (once the song is off the server).
@@ -78,8 +97,13 @@ impl ShareRecord {
         let _ = std::fs::remove_file(song_dir.join(RECORD_FILE));
     }
 
-    fn save(&self, song_dir: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+    pub fn save(&self, song_dir: &Path) -> Result<(), String> {
+        // The password stays with the song only if it can't be put away.
+        let mut file = self.clone();
+        if self.password.is_empty() || passwords::set(&self.id, &self.password) {
+            file.password.clear();
+        }
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
         std::fs::write(song_dir.join(RECORD_FILE), text).map_err(|e| format!("saving the link: {e}"))
     }
 }
@@ -237,10 +261,11 @@ fn upload(
         .header("Authorization", &auth)
         .send_empty()
         .map_err(|e| why(&server.url, e))?;
+    let text = res.body_mut().read_to_string().unwrap_or_default();
     if !res.status().is_success() {
-        let text = res.body_mut().read_to_string().unwrap_or_default();
         return Err(refused(res.status().as_u16(), &text, "finishing the upload"));
     }
+    let mixes = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("mixes")?.as_u64());
 
     let record = ShareRecord {
         server: server.url.clone(),
@@ -249,9 +274,35 @@ fn upload(
         password: password.to_string(),
         band: started.band,
         mix,
+        mixes: mixes.map(|n| n as u32),
     };
     record.save(song_dir)?;
     Ok(record)
+}
+
+/// How many mixes `server` has of each of these songs: 0 for one it doesn't
+/// have. None if it can't be asked, or is too old to say.
+pub fn mix_counts(server: &ShareServer, ids: &[String]) -> Option<HashMap<String, u32>> {
+    #[derive(Deserialize)]
+    struct Counts {
+        mixes: HashMap<String, u32>,
+    }
+    let agent = agent();
+    let mut all = HashMap::new();
+    // The server counts at most this many at a time.
+    for ids in ids.chunks(200) {
+        let mut res = agent
+            .post(format!("{}/api/mixes", server.url))
+            .header("Authorization", format!("Bearer {}", server.key))
+            .header("Content-Type", "application/json")
+            .send(serde_json::json!({ "ids": ids }).to_string())
+            .ok()?;
+        if !res.status().is_success() {
+            return None;
+        }
+        all.extend(serde_json::from_str::<Counts>(&res.body_mut().read_to_string().ok()?).ok()?.mixes);
+    }
+    Some(all)
 }
 
 /// Take a shared song off `server`: its link stops working, every mix of it
@@ -267,7 +318,10 @@ pub fn unshare(server: &ShareServer, record: &ShareRecord) -> Result<(), String>
         .send_empty()
         .map_err(|e| why(&server.url, e))?;
     match res.status().as_u16() {
-        200 | 404 => Ok(()),
+        200 | 404 => {
+            passwords::forget(&record.id);
+            Ok(())
+        }
         status => {
             let text = res.body_mut().read_to_string().unwrap_or_default();
             Err(refused(status, &text, "deleting the song"))
@@ -335,6 +389,26 @@ mod tests {
     }
 
     #[test]
+    fn passwords_are_kept_out_of_the_song_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tape-share-password-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(RECORD_FILE);
+        // As Tejp saved it before: the password moves out when it is read.
+        std::fs::write(&file, r#"{"server":"https://s","id":"old-song","link":"l","password":"garage band"}"#).unwrap();
+        assert_eq!(ShareRecord::load(&dir).unwrap().password, "garage band");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("garage") && text.contains(r#""password": """#), "older Tejps still read it: {text}");
+        assert_eq!(ShareRecord::load(&dir).unwrap().password, "garage band", "and it is still known");
+        let kept = crate::config::app_dir().unwrap().join("passwords.json");
+        assert_eq!(std::fs::metadata(kept).unwrap().permissions().mode() & 0o777, 0o600, "for this user only");
+        // On another Mac: the link, without its password.
+        passwords::forget("old-song");
+        assert_eq!(ShareRecord::load(&dir).unwrap().password, "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_song_remembers_its_link() {
         let dir = std::env::temp_dir().join(format!("tape-share-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -346,7 +420,10 @@ mod tests {
             password: "p".into(),
             band: Some("https://s/b/b".into()),
             mix: Some("0123456789abcdef".into()),
+            mixes: None,
         };
+        ShareRecord { mixes: Some(0), ..r.clone() }.save(&dir).unwrap();
+        assert_eq!(ShareRecord::unchanged(&dir, "https://s", "p", "0123456789abcdef"), None, "gone from the server");
         r.save(&dir).unwrap();
         assert_eq!(ShareRecord::load(&dir), Some(r.clone()));
         assert_eq!(ShareRecord::unchanged(&dir, "https://s", "p", "0123456789abcdef"), Some(r));

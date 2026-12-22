@@ -55,6 +55,10 @@ fn path() -> Option<PathBuf> {
 
 /// Tejp's own folder for settings and such.
 pub fn app_dir() -> Option<PathBuf> {
+    // Tests stay out of the user's own settings.
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("tejp-test-settings-{}", std::process::id())));
+    }
     Some(home()?.join(APP_DIR))
 }
 
@@ -86,6 +90,16 @@ pub fn migrate_from_tape() -> Vec<String> {
 }
 
 impl Config {
+    /// Offer `password` for the next song shared.
+    pub fn remember_share_password(&mut self, password: &str) {
+        if let Some(server) = self.share.as_mut()
+            && server.last_password.as_deref() != Some(password)
+        {
+            server.last_password = Some(password.to_string());
+            self.save();
+        }
+    }
+
     pub fn load() -> Self {
         path()
             .and_then(|p| std::fs::read_to_string(p).ok())
