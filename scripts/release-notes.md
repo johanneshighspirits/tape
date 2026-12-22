@@ -1,3 +1,11 @@
+## What's new in 0.24.0
+
+- **See what's shared.** The song list shows ● and how many mixes of a song are on your share server, or "gone" if it was deleted there. The counts need the latest share site: deploy `web/` again if you run your own.
+- **Share from the song list.** `s` on a song opens the same share panel as `e s` in the song, without opening it: no audio interface needed.
+- **The share password is hidden.** It shows as dots; `tab` shows it.
+- **Passwords stay out of the song folders.** They are kept in one file in Tejp's own folder that only your user can read, so a copied or zipped song doesn't give one away. Songs shared before are moved over by themselves.
+- Sharing a song again after it was deleted on the server gives it a new link, instead of saying nothing changed.
+
 ## What's new in 0.23.0
 
 - **Albums.** Name a song `revolver/taxman`, after its first take or with `N`, and it goes in the album "revolver", made if it isn't there. An album is a folder in your songs folder, and is gone with its last song. `m` in the song list moves a song to an album, or out of one.
