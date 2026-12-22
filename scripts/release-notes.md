@@ -1,3 +1,11 @@
+## What's new in 0.25.0
+
+- **A shared song shows its QR code and links at once.** `s` in the song list, or `e s` in the song. If the song has changed since you shared it, `s` there shares the new mix behind the same links; `p` changes the password.
+- **Key hints in columns.** Related keys sit together on every screen, in the same order, and nothing is cut off in smaller windows.
+- **A clearer keys page.** `?` shows the keys by topic in two columns, and scrolls with `↑ ↓` in a short window.
+- After `e`, `l` or `L`, the choices show under the mixer. Long messages go on in a second line.
+- `s` tries again after a failed share from the song list.
+
 ## What's new in 0.24.0
 
 - **See what's shared.** The song list shows ● and how many mixes of a song are on your share server, or "gone" if it was deleted there. The counts need the latest share site: deploy `web/` again if you run your own.
