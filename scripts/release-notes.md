@@ -1,3 +1,11 @@
+## What's new in 0.23.0
+
+- **Albums.** Name a song `revolver/taxman`, after its first take or with `N`, and it goes in the album "revolver", made if it isn't there. An album is a folder in your songs folder, and is gone with its last song. `m` in the song list moves a song to an album, or out of one.
+- **A song list to move around in.** Albums open with `→` and close with `←`, `/` finds songs by words from the song's or album's name, and `j k`, `g G`, `ctrl-d ctrl-u` work as in vim. Tab completes album names, and the keys shown are those for the line you're on.
+- **New songs go straight to the tape.** `n` opens an untitled song with track 1 armed: `r` records, and Tejp asks for the name after the first take, as the first time you opened it.
+- **One imported file names the song.** Import a single file and the song is called what the file is; several files still take their folder's name.
+- `tejp album/song` on the command line now means a song in an album. For a path, write `./folder/song`.
+
 ## What's new in 0.22.1
 
 - **Songs open when the audio interface is off.** If the input or output chosen in settings isn't connected, the song now opens with the Mac's default device instead of failing, and the status line says so. The choice is kept: once the interface is back, the next song you open uses it again.
