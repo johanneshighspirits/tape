@@ -13,6 +13,8 @@ mod prefs;
 mod remotes;
 mod screen;
 mod share;
+#[cfg(test)]
+mod shots;
 mod song_share;
 mod ui;
 mod upgrade;

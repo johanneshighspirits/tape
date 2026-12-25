@@ -1498,6 +1498,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "makes the README's pictures: scripts/screenshots.py"]
+    fn readme_song_list() {
+        let songs = [
+            ("first-takes", None, 214, 31, 222, 1),
+            ("night-train", Some("winter-ep"), 388, 0, 254, 26),
+            ("snowed-in", Some("winter-ep"), 301, 44, 197, 50),
+            ("long-way-home", Some("winter-ep"), 276, 0, 305, 75),
+            ("slow-waltz", None, 96, 0, 168, 96),
+            ("riff-in-e", None, 18, 6, 41, 170),
+            ("rehearsal", Some("live"), 512, 0, 1_830, 340),
+        ];
+        let songs = songs
+            .into_iter()
+            .map(|(name, album, mb, unused, secs, hours): (&str, Option<&str>, u64, u64, u64, u64)| SongInfo {
+                album: album.map(Into::into),
+                length_frames: 48_000 * secs,
+                modified: Some(SystemTime::now() - Duration::from_secs(3600 * hours + 60)),
+                ..song(name, mb * 1_000_000, unused * 1_000_000)
+            })
+            .collect();
+        let mut p = shown(Picker { root: "~/Music/Tejp".into(), songs, mode: Mode::Browse, ..Default::default() });
+        press(&mut p, KeyCode::Down);
+        press(&mut p, KeyCode::Right);
+        press(&mut p, KeyCode::Down);
+        crate::shots::save("songs", 100, 24, |f| draw_picker(f, &mut p));
+    }
+
+    #[test]
     fn one_imported_file_names_the_song_and_stems_take_their_folders_name() {
         let name = |files: &[&str]| import_name(&files.iter().map(PathBuf::from).collect::<Vec<_>>());
         assert_eq!(name(&["/Music/Demos/Sun rise.v2.mp3"]), "Sun rise.v2");

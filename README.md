@@ -6,6 +6,19 @@ names.
 
 An 8-track tape recorder for the terminal. See [SPEC.md](SPEC.md) for the design.
 
+![Recording a vocal: the counter, eight tracks with faders and meters, and the transport keys](docs/recording.png)
+
+Tejp takes its colors from your terminal's theme. Above, Ghostty's default;
+here it is in some others:
+
+| Mixing · iTerm2 Default | Songs and albums · Catppuccin Mocha |
+|---|---|
+| ![The mixer with a track selected, playing](docs/mixing.png) | ![The song list with an album open](docs/songs.png) |
+| **Track info · Tokyo Night** | **Settings · Gruvbox Dark** |
+| ![Where each track has audio, and the takes of one](docs/track.png) | ![The settings page](docs/settings.png) |
+| **Sharing a song · Dracula** | |
+| ![A shared song's QR code, band page and link](docs/share.png) | |
+
 ## Install
 
 For Apple Silicon and Intel Macs (2008 or later) on OS X 10.10 Yosemite or
@@ -229,6 +242,10 @@ MIT, see [LICENSE](LICENSE).
 ```bash
 cargo test
 ```
+
+The pictures above are Tejp's own screens with a made-up song. After changing
+how it looks, make them again with `scripts/screenshots.py` (needs Google
+Chrome and Ghostty).
 
 Engine smoke test on real audio hardware (records two seconds from the default
 input with the output muted):
