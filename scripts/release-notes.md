@@ -1,3 +1,9 @@
+## What's new in 0.26.0
+
+- **Record what the computer plays.** Turn on **Computer sound** in settings (`,`, macOS 14.2 or later) and everything other apps play comes in as two more inputs: make a stereo track (`k`), press `i` until it says `computer`, and record along with a song or a video. Tejp's own playback is left out, and the computer's inputs are never monitored, so you don't hear it twice. macOS has to allow your terminal under System Settings › Privacy & Security › Screen & System Audio Recording.
+- **L and R set themselves after the first take.** When a new song's first take is done, L goes just before the song starts and R where it ends. Clicks, a count-in and the silence after are left out: only sound that goes on counts.
+- **`L a` sets L and R around the sound** at any time, replacing the ones set.
+
 ## What's new in 0.25.0
 
 - **A shared song shows its QR code and links at once.** `s` in the song list, or `e s` in the song. If the song has changed since you shared it, `s` there shares the new mix behind the same links; `p` changes the password.
