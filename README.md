@@ -82,6 +82,20 @@ and exports in `mixdown/` and `stems/`. Copy, rename or delete songs in Finder.
 The first time, macOS asks whether your terminal may use the microphone. Allow it.
 Until you answer, Tejp waits at startup.
 
+### Record what the computer plays
+
+To practise along with a song from a music app or a video: turn on **Computer
+sound** in settings (`,`, macOS 14.2 or later). The audio restarts with two
+more inputs carrying everything other apps play (Tejp's own playback is left
+out). Make a stereo track (`k`), press `i` until it says `computer`, arm it
+and record while the song plays in the other app. Then play it back and record
+your instrument on top. The computer's inputs are never monitored, even with
+`o` on: you hear the app already. macOS has to let your terminal record the
+computer's audio, or the take is silent (Tejp warns when it can't). Terminals
+that can ask do so the first time; others, such as iTerm2, never ask: add the
+terminal by hand with `+` under System Settings › Privacy & Security › Screen &
+System Audio Recording › System Audio Recording Only, then reopen the song.
+
 Useful flags:
 
 ```bash
@@ -121,13 +135,13 @@ Every key works whatever section has focus, so you can set L while recording.
 | N | rename the song (when stopped): its folder gets the new name too; `album/song` puts it in an album |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
 | + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
-| i | input channel for the track |
+| i | input channel for the track (with computer sound on in settings, the last two are what the computer plays: `computer` on a stereo track) |
 | k | stereo: the track and its neighbour (1–2, 3–4, 5–6, 7–8) become one stereo track with one fader, pan, mute, solo and arm, recording two inputs side by side; k again makes them two mono tracks |
 | o | monitor on / off: hear armed tracks' inputs through Tejp. Off by default (use your interface's direct monitoring, without the delay). A track that is recording never plays what was on it |
-| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote, screen rate (60, 30, 20 or 12 fps while anything moves; a still screen is never redrawn), performance mode (off, while recording or while playing: about one update a second, the counter in whole seconds (milliseconds held at 000), mixer meters only light up on clipping, input meters a steady green average; keys still answer at once), audio buffer (16–1024 samples: smaller is less delay; changes while stopped), input and output device (macOS default or any device; changes while stopped, and if the song won't open with it, it keeps the old one) (all songs); tape saturation and monitoring (this song) |
+| , | settings: highlight and counter colors, wind and scrub sound volume, scrub speed, MIDI remote, screen rate (60, 30, 20 or 12 fps while anything moves; a still screen is never redrawn), performance mode (off, while recording or while playing: about one update a second, the counter in whole seconds (milliseconds held at 000), mixer meters only light up on clipping, input meters a steady green average; keys still answer at once), audio buffer (16–1024 samples: smaller is less delay; changes while stopped), input and output device (macOS default or any device; changes while stopped, and if the song won't open with it, it keeps the old one), computer sound (all songs); tape saturation and monitoring (this song) |
 | w | phone remote: `s` in it turns it on and shows a QR code to scan; `n` makes a Wi-Fi network if there is none |
 | l 1–4 / L 1–4 | go to / set locate point |
-| < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `l l` / `l r` go there |
+| < / > | set L / R, where the song starts and ends (again clears), as do `L l` / `L r`; `L a` sets both around the sound recorded; `l l` / `l r` go there |
 | u | undo the last take (every track recorded in it); as many times as you like, even after closing the song |
 | U | redo: put back the take undone last, where it was (until you record a new take or purge) |
 | e e / e w / e m / e t / e s | export L–R: mix as WAV + 320 kbps MP3 / WAV only / MP3 only / stems for a DAW (one WAV per track) / share link (MP3 to your server) |

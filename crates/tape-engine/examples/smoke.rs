@@ -27,6 +27,7 @@ fn main() {
         buffer_frames: 128,
         new_sample_rate: 48_000,
         latency_adjust_ms: 0.0,
+        computer_audio: std::env::args().any(|a| a == "--computer"),
     })
     .unwrap_or_else(|err| panic!("open failed: {err}"));
     let i = e.info().clone();

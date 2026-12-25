@@ -75,6 +75,14 @@ Status: draft. Open decisions are listed at the end.
   the others play back. Takes recorded in one go form a **pass**; undo removes
   the whole pass. `A` disarms every track.
 - **Input routing:** choose which interface input feeds each track.
+- **Computer sound** (settings, per Mac, off by default; macOS 14.2+): a Core
+  Audio process tap of everything the computer plays except Tejp, added to
+  Tejp's private aggregate device as two more inputs (always the last two), so
+  a stereo track can record a song from a music app or a video to practise
+  along with. These inputs are never monitored, whatever the monitor switch
+  says: the sound is heard already, and playing it again would double it (and,
+  were Tejp not left out of the tap, feed back). The level check advises
+  turning the playing app up or down.
 - **Level check** (`g`): play for 5 seconds as hard as in a real take. Tejp keeps
   the loudest peak of each armed input and aims for peaks around −10 dBFS (good
   between −16 and −6). When macOS exposes the input's gain (the built-in mic,
@@ -141,6 +149,16 @@ Status: draft. Open decisions are listed at the end.
   the same position clears it. Without markers L is the start of the tape and R
   is where the last audio ends. L must be before R. `l l` and `l r` go to them.
   Both are saved in the song and shown in the counter box (dimmed when automatic).
+  When a new song's first take is done (as it asks for the song's name), L is
+  set 0.1 s before the first sound and R where the last sound ends, so the
+  count-in and the silence after are left out. Sound is anything peaking above
+  −40 dBFS in 10 ms windows, on any track; quieter is the recording's noise.
+  The song is sound that goes on: L's first sound is followed by sound in at
+  least half of the next 0.25 s and of the next 1 s, and R's last sound is
+  preceded by the same. Clicks, a cable going in or sticks counting in are
+  short bursts with silence between, so they are left out.
+  Markers already set are kept, and a take with no such sound sets none.
+  `L a` does the same at any time, replacing L and R already set.
 - Wind (rewind / fast forward) accelerates like a tape transport: it starts slow
   and speeds up to about 30× while held latched.
 - **Wind sound.** While winding you hear the tape go by, as with the heads

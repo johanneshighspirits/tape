@@ -328,7 +328,7 @@ fn session(
     // The albums left open in the song list.
     let mut open_albums = std::collections::HashSet::new();
     // The audio setup before a change in settings, while the song reopens.
-    let mut undo: Option<(Option<String>, Option<String>, u32)> = None;
+    let mut undo: Option<(Option<String>, Option<String>, u32, bool)> = None;
     // Shown in the song picker: what moved when Tape became Tejp.
     let mut message = notice;
     loop {
@@ -364,12 +364,13 @@ fn session(
             buffer_frames: cfg.buffer,
             new_sample_rate: rate,
             latency_adjust_ms: cfg.latency_adjust_ms,
+            computer_audio: cfg.computer_audio,
         });
         let engine = match opened {
             Ok(engine) => engine,
             Err(e) if undo.is_some() => {
-                let Some((input, output, buffer)) = undo.take() else { unreachable!() };
-                (cfg.input, cfg.output, cfg.buffer) = (input, output, buffer);
+                let Some((input, output, buffer, computer)) = undo.take() else { unreachable!() };
+                (cfg.input, cfg.output, cfg.buffer, cfg.computer_audio) = (input, output, buffer, computer);
                 cfg.save();
                 start.notice = Some(format!("Kept the audio as it was: {e}"));
                 next = Some(dir);
@@ -412,7 +413,7 @@ fn session(
             Outcome::Done(Leave::Reopen(change, mut resume)) => {
                 // Should the song not open with the change, it opens again
                 // as it was.
-                undo = Some((cfg.input.clone(), cfg.output.clone(), cfg.buffer));
+                undo = Some((cfg.input.clone(), cfg.output.clone(), cfg.buffer, cfg.computer_audio));
                 resume.settings = Some(match change {
                     app::AudioChange::Buffer(frames) => {
                         cfg.buffer = frames;
@@ -425,6 +426,10 @@ fn session(
                     app::AudioChange::Output(device) => {
                         cfg.output = device;
                         app::SettingsRow::Output
+                    }
+                    app::AudioChange::Computer(on) => {
+                        cfg.computer_audio = on;
+                        app::SettingsRow::Computer
                     }
                 });
                 cfg.save();
@@ -601,6 +606,7 @@ fn ui_loop(
     app.inputs = devices.iter().filter(|d| d.inputs > 0).map(device).collect();
     app.outputs = devices.iter().filter(|d| d.outputs > 0).map(device).collect();
     app.input_choice = cfg.input.clone();
+    app.computer_input = engine.info().computer_input;
     app.output_choice = cfg.output.clone();
     // An untitled song asks for a name once its first take is done.
     let untitled = is_untitled(&engine.info().project_name);
@@ -694,6 +700,7 @@ fn ui_loop(
             recorded |= snap.tracks.iter().any(|t| t.recording);
             if recorded && snap.transport == tape_core::TransportState::Stopped && engine.song_length() > 0 {
                 asked_name = true;
+                engine.mark_sound();
                 app.ask_song_name(engine.info());
             }
         }

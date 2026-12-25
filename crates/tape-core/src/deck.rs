@@ -193,6 +193,7 @@ impl Deck {
             | Command::Export(_)
             | Command::SetSongStart(_)
             | Command::SetSongEnd(_)
+            | Command::MarkSound
             | Command::Refresh(_) => return false,
         }
         true

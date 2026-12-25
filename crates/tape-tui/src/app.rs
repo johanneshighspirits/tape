@@ -288,6 +288,8 @@ pub enum SettingsRow {
     /// The audio devices, for this Mac (in the config).
     Input,
     Output,
+    /// Record the computer's own sound, for this Mac (in the config).
+    Computer,
     Tape,
     Monitor,
 }
@@ -306,6 +308,7 @@ pub enum AudioChange {
     Buffer(u32),
     Input(Option<String>),
     Output(Option<String>),
+    Computer(bool),
 }
 
 /// The choice after `now` (None: macOS's default, first) among `devices`,
@@ -340,7 +343,7 @@ pub fn step_buffer(now: u32, up: bool) -> u32 {
 }
 
 impl SettingsRow {
-    pub const ALL: [SettingsRow; 14] = [
+    pub const ALL: [SettingsRow; 15] = [
         SettingsRow::Pref(Pref::Highlight),
         SettingsRow::Pref(Pref::Accent),
         SettingsRow::Pref(Pref::Wind),
@@ -353,6 +356,7 @@ impl SettingsRow {
         SettingsRow::Buffer,
         SettingsRow::Input,
         SettingsRow::Output,
+        SettingsRow::Computer,
         SettingsRow::Tape,
         SettingsRow::Monitor,
     ];
@@ -564,6 +568,8 @@ pub struct App {
     pub inputs: Vec<Device>,
     pub outputs: Vec<Device>,
     pub input_choice: Option<String>,
+    /// The first of the computer's two inputs, when its sound is tapped.
+    pub computer_input: Option<u16>,
     pub output_choice: Option<String>,
     pub song: SongView,
     /// Seconds left in a running level check.
@@ -624,6 +630,7 @@ impl App {
             inputs: Vec::new(),
             outputs: Vec::new(),
             input_choice: None,
+            computer_input: None,
             output_choice: None,
             song: SongView::default(),
             checking: None,
@@ -877,6 +884,16 @@ impl App {
                                 self.change_audio(AudioChange::Output(next), snap);
                             }
                         }
+                        SettingsRow::Computer => {
+                            let on = info.computer_input.is_some();
+                            if up != on {
+                                if up && !tape_engine::ca::SystemTap::available() {
+                                    self.info("Recording the computer's sound needs macOS 14.2 or later");
+                                } else {
+                                    self.change_audio(AudioChange::Computer(up), snap);
+                                }
+                            }
+                        }
                         SettingsRow::Tape => {
                             cmds.push(Command::SetTape(if up { snap.tape.next() } else { snap.tape.prev() }))
                         }
@@ -989,9 +1006,11 @@ impl App {
                 }
             }
             // L l / L r: set L or R here, like < and > (again clears).
+            // L a: set both around the sound recorded.
             if prefix == Prefix::Store {
                 let here = snap.position;
                 match key.code {
+                    KeyCode::Char('a' | 'A') => cmds.push(Command::MarkSound),
                     KeyCode::Char('l' | 'L') => {
                         cmds.push(Command::SetSongStart(if self.song.start == Some(here) { None } else { Some(here) }))
                     }
@@ -1155,10 +1174,15 @@ impl App {
                             // Arming is per track: arm as many as you want to record at once.
                             'a' => cmds.push(Command::SetArm { track, armed: !ts.armed }),
                             _ => {
-                                // A stereo pair takes two inputs side by side.
+                                // A stereo pair takes two inputs side by side,
+                                // not one of the device's and one of the computer's.
                                 let pair = u16::from(snap.is_stereo(track as usize));
                                 let n = (info.input_channels as u16).saturating_sub(pair).max(1);
-                                let channel = if c == 'i' { (ts.input + 1) % n } else { (ts.input + n - 1) % n };
+                                let step = |ch: u16| if c == 'i' { (ch + 1) % n } else { (ch + n - 1) % n };
+                                let mut channel = step(ts.input);
+                                if pair == 1 && info.computer_input.is_some_and(|comp| channel + 1 == comp) {
+                                    channel = step(channel);
+                                }
                                 cmds.push(Command::SetInput { track, channel });
                             }
                         }
@@ -1195,6 +1219,10 @@ impl App {
             // (what clips can only be turned down there).
             KeyCode::Char(c @ ('[' | ']')) => {
                 let input = self.volume_input(snap);
+                if info.is_computer(input) {
+                    self.info("The computer's sound is set in the app playing it");
+                    return cmds;
+                }
                 match self.input_volumes.get(&input).copied() {
                     Some(Some(v)) => {
                         let step = if c == ']' { v.step() } else { -v.step() };

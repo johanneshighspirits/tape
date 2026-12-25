@@ -63,6 +63,9 @@ pub struct EngineOptions {
     pub new_sample_rate: u32,
     /// Added to the measured round-trip latency (can be negative).
     pub latency_adjust_ms: f32,
+    /// Also record what the computer plays (music apps, the browser): a
+    /// stereo input after the device's own (see [`EngineInfo::computer_input`]).
+    pub computer_audio: bool,
 }
 
 /// An input's volume on the audio device, in dB (see `Engine::input_volume`).
@@ -93,6 +96,17 @@ pub struct EngineInfo {
     pub input_channels: u32,
     /// Round-trip latency used to line up overdubs, in frames.
     pub latency_frames: u64,
+    /// The first of the two inputs (left, right) carrying what the computer
+    /// plays, when tapped: always the last two. Never monitored, as it is
+    /// heard already.
+    pub computer_input: Option<u16>,
+}
+
+impl EngineInfo {
+    /// Whether input `ch` (0-based) is the computer's sound.
+    pub fn is_computer(&self, ch: u16) -> bool {
+        self.computer_input.is_some_and(|c| ch >= c)
+    }
 }
 
 impl EngineInfo {
@@ -118,6 +132,8 @@ pub struct Engine {
     hal: Option<HalUnit>,
     rt: *mut Rt,
     aggregate: Option<AudioObjectID>,
+    /// The tap of the computer's sound, inside the aggregate. Dropped after it.
+    tap: Option<ca::SystemTap>,
     threads: Vec<JoinHandle<()>>,
     bounce: Option<BounceJob>,
     /// Where the running share export writes its MP3.
@@ -270,21 +286,46 @@ impl Engine {
             )));
         }
 
-        // One clock for input and output: use the device directly, or combine two.
-        let (device_id, aggregate, out_offset) = if input.id == output.id {
+        // The computer's own sound, as two more inputs.
+        let tap = if opts.computer_audio {
+            match ca::SystemTap::create() {
+                Ok(tap) => {
+                    if ca::audio_capture_allowed() == Some(false) {
+                        notices.push_back(Notice::Warn(
+                            "macOS doesn't let your terminal record the computer's sound, so it records silence: \
+                             add the terminal app under System Settings › Privacy & Security › Screen & System \
+                             Audio Recording › System Audio Recording Only, then reopen the song"
+                                .into(),
+                        ));
+                    }
+                    Some(tap)
+                }
+                Err(e) => {
+                    notices.push_back(Notice::Warn(format!("Can't record the computer's sound: {e}")));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // One clock for input and output: use the device directly, or combine
+        // two (and the tap).
+        let (device_id, aggregate, out_offset) = if input.id == output.id && tap.is_none() {
             (input.id, None, 0)
         } else {
-            let agg = ca::create_aggregate(&input, &output, master).map_err(|e| e.to_string())?;
+            let agg = ca::create_aggregate(&input, &output, master, tap.as_ref()).map_err(|e| e.to_string())?;
             let _ = ca::set_sample_rate(agg, rate as f64);
             if ca::sample_rate(agg).map_or(true, |r| (r - rate as f64).abs() > 0.5) {
                 ca::destroy_aggregate(agg);
                 let failed = input_ok.err().or(output_ok.err());
                 return Err(failed.unwrap_or_else(|| format!("the audio devices won't run at {rate} Hz together")));
             }
-            (agg, Some(agg), input.outputs)
+            (agg, Some(agg), if input.id == output.id { 0 } else { input.outputs })
         };
         let device = ca::device_info(device_id).map_err(|e| e.to_string())?;
         let in_channels = device.inputs;
+        let computer_input = tap.as_ref().filter(|_| in_channels >= 2).map(|_| (in_channels - 2) as u16);
         let buffer_frames = ca::set_buffer_size(device_id, opts.buffer_frames);
         let latency_in = ca::direction_latency(device_id, ca::kAudioObjectPropertyScopeInput) + buffer_frames;
         let latency_out = ca::direction_latency(device_id, ca::kAudioObjectPropertyScopeOutput) + buffer_frames;
@@ -300,6 +341,7 @@ impl Engine {
             output_name: output.name.clone(),
             input_channels: in_channels,
             latency_frames,
+            computer_input,
         };
 
         // Queues between threads.
@@ -355,6 +397,7 @@ impl Engine {
         let rt = Box::new(Rt::new(
             deck,
             in_channels as usize,
+            computer_input.map_or(in_channels as usize, usize::from),
             play_consumers,
             grain_rx,
             cmd_rx,
@@ -374,6 +417,7 @@ impl Engine {
             hal: None,
             rt: Box::into_raw(rt),
             aggregate,
+            tap,
             threads,
             bounce: None,
             share_out: None,
@@ -459,6 +503,7 @@ impl Engine {
             Command::Export(kind) => self.start_export(kind),
             Command::SetSongStart(at) => self.set_song_start(at),
             Command::SetSongEnd(at) => self.set_song_end(at),
+            Command::MarkSound => self.set_marks_from_sound(true),
             other => {
                 if self.commands.push(other).is_err() {
                     self.notices.push_back(Notice::Warn("Engine busy, command dropped".into()));
@@ -678,7 +723,10 @@ impl Engine {
         let mut inputs: BTreeMap<u16, f32> = BTreeMap::new();
         let peaks: Vec<f32> = self.shared.check_peak.iter().map(Shared::take_peak).collect();
         for t in snap.armed_tracks() {
-            let peak = inputs.entry(snap.tracks[t].input).or_default();
+            // The computer's two sides are one sound.
+            let ch = snap.tracks[t].input;
+            let ch = if self.info.is_computer(ch) { self.info.computer_input.unwrap_or(ch) } else { ch };
+            let peak = inputs.entry(ch).or_default();
             *peak = peak.max(peaks[t]);
         }
         if inputs.is_empty() {
@@ -691,10 +739,15 @@ impl Engine {
             .map(|(ch, peak)| (ch, self.apply_advice(ch, level::advise(peak), &mut adjusted)))
             .collect();
         let warn = results.iter().any(|(_, r)| r.needs_you());
+        let computer = |ch: u16| self.info.is_computer(ch);
         let msg = match results.as_slice() {
+            [(ch, r)] if computer(*ch) => r.computer_sentence(),
             [(ch, r)] => r.sentence(*ch + 1),
             _ => {
-                let items: Vec<String> = results.iter().map(|(ch, r)| r.item(*ch + 1)).collect();
+                let items: Vec<String> = results
+                    .iter()
+                    .map(|(ch, r)| if computer(*ch) { r.item("computer") } else { r.item(&format!("in {}", ch + 1)) })
+                    .collect();
                 format!("Levels: {}", items.join(" · "))
             }
         };
@@ -734,6 +787,56 @@ impl Engine {
             Ok(()) => self.notices.push_back(Notice::Info(note)),
             Err(e) => self.notices.push_back(Notice::Warn(format!("Could not save the song: {e}"))),
         }
+    }
+
+    /// After a new song's first take: put L where the sound starts and R
+    /// where it ends, so the count-in and the silence after are left out.
+    /// Leaves markers already set alone; sets none when it hears nothing.
+    pub fn mark_sound(&mut self) {
+        let session = &self.project.session;
+        if session.song_start.is_some() || session.song_end.is_some() {
+            return;
+        }
+        self.set_marks_from_sound(false);
+    }
+
+    /// L and R around the sound recorded. `asked` (`L a`): replaces markers
+    /// already set, and says so when there is no sound to set them around.
+    fn set_marks_from_sound(&mut self, asked: bool) {
+        let session = &self.project.session;
+        let mut reader = disk::TrackReader::new(&self.project.audio_dir());
+        let tracks: Vec<usize> = (0..NUM_TRACKS).filter(|&t| !session.tracks[t].segments.is_empty()).collect();
+        let mut buf = Vec::new();
+        let span = sound_span(session.end_frame(), session.sample_rate, |pos, out| {
+            buf.resize(out.len(), 0.0);
+            out.fill(0.0);
+            for &t in &tracks {
+                reader.read(session, t, pos, &mut buf);
+                for (o, s) in out.iter_mut().zip(&buf) {
+                    *o = o.max(s.abs());
+                }
+            }
+        });
+        let Some((start, end)) = span else {
+            if asked {
+                let quiet = if session.end_frame() == 0 {
+                    "nothing is recorded yet"
+                } else {
+                    "no sound that goes on, only noise and short bursts"
+                };
+                self.notices.push_back(Notice::Warn(format!("L and R not set: {quiet}")));
+            }
+            return;
+        };
+        let session = &mut self.project.session;
+        let (was_start, was_end) = (session.song_start, session.song_end);
+        session.song_start = (start > 0).then_some(start);
+        session.song_end = (end < session.end_frame()).then_some(end);
+        if (session.song_start, session.song_end) == (was_start, was_end) && !asked {
+            return;
+        }
+        let note = format!("L and R set around the sound: {} to {}", self.counter(start), self.counter(end));
+        self.save_marks(note);
     }
 
     fn set_song_start(&mut self, at: Option<u64>) {
@@ -855,6 +958,7 @@ impl Engine {
         if let Some(agg) = self.aggregate.take() {
             ca::destroy_aggregate(agg);
         }
+        self.tap = None;
     }
 }
 
@@ -934,22 +1038,45 @@ impl GainResult {
         }
     }
 
-    /// A short form for a list of several inputs.
-    fn item(self, n: u16) -> String {
+    /// The advice for the computer's sound: it has no gain but the volume
+    /// of the app playing (Tejp hears it before the Mac's own volume).
+    fn computer_sentence(self) -> String {
+        let amount = level::db_amount;
+        match self {
+            GainResult::NoSignal => "No sound from the computer: play something in another app. Still none? \
+                 Allow your terminal in System Settings › Privacy & Security › Screen & System Audio Recording"
+                .into(),
+            GainResult::Good(p) => format!("The computer's sound is at a good level (peaks {p:.1} dBFS)"),
+            GainResult::Change { peak: None, left, .. } => {
+                format!("The computer's sound clipped: turn it down at least {} in the app playing it", amount(left))
+            }
+            GainResult::Change { peak: Some(p), left, .. } => {
+                let (dir, why) =
+                    if left < 0.0 { ("down", "to avoid clipping") } else { ("up", "for a stronger signal") };
+                format!(
+                    "Turn the computer's sound {dir} {} in the app playing it {why} (peaks {p:.1} dBFS)",
+                    amount(left)
+                )
+            }
+        }
+    }
+
+    /// A short form for a list of several inputs; `name` is "in 3".
+    fn item(self, name: &str) -> String {
         let amount = level::db_amount;
         let signed = |db: f32| format!("{}{}", if db < 0.0 { "−" } else { "+" }, amount(db));
         let turn = |db: f32| format!("turn {} {}", if db < 0.0 { "down" } else { "up" }, amount(db));
         match self {
-            GainResult::NoSignal => format!("in {n} no signal"),
-            GainResult::Good(_) => format!("in {n} good"),
+            GainResult::NoSignal => format!("{name} no signal"),
+            GainResult::Good(_) => format!("{name} good"),
             GainResult::Change { peak, applied, left } => {
                 let clip = if peak.is_none() { " clipped," } else { "" };
                 match (applied != 0.0, left.abs() >= 0.5) {
-                    (true, false) => format!("in {n}{clip} set {}", signed(applied)),
+                    (true, false) => format!("{name}{clip} set {}", signed(applied)),
                     (true, true) => {
-                        format!("in {n}{clip} set {}, {} more", signed(applied), turn(left))
+                        format!("{name}{clip} set {}, {} more", signed(applied), turn(left))
                     }
-                    _ => format!("in {n}{clip} {}", turn(left)),
+                    _ => format!("{name}{clip} {}", turn(left)),
                 }
             }
         }
@@ -986,6 +1113,125 @@ fn saved_notice(takes: &[TakeDone], rate: u32) -> String {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// Louder than this (peak, dBFS) is sound; below it, a recording's hiss and hum.
+const SOUND_THRESHOLD_DB: f32 = -40.0;
+/// Sound is looked for in windows this long.
+const SOUND_WINDOW_MS: u64 = 10;
+/// The song is where sound keeps going: at least half of this long after
+/// its first sound (and before its last) is sound. Clicks, a cable going in
+/// or sticks counting in are short bursts with silence between, so they
+/// don't count.
+const SOUND_STEADY_MS: u64 = 1000;
+/// ...and half of this long right at its start (and end): so the last stick
+/// of a count-in running straight into the song isn't taken for its start.
+const SOUND_ONSET_MS: u64 = 250;
+/// L goes this much before the first sound, so its attack (or a breath) stays.
+const SOUND_PRE_ROLL_MS: u64 = 100;
+
+/// Where the song in `len` frames starts and ends: from (a little before)
+/// the first sound that goes on, to the end of the last sound that went on
+/// for a while. Sound is a window louder than the threshold; it goes on when
+/// at least half of the windows in the next (or, for the end, the last)
+/// `SOUND_STEADY_MS`, and in the next `SOUND_ONSET_MS`, are sound too.
+/// `read(pos, out)` fills `out` with the loudest track's level at each frame.
+/// None when no sound goes on for long enough.
+fn sound_span(len: u64, sample_rate: u32, mut read: impl FnMut(u64, &mut [f32])) -> Option<(u64, u64)> {
+    let threshold = disk::db_to_gain(SOUND_THRESHOLD_DB);
+    let window = (sample_rate as u64 * SOUND_WINDOW_MS / 1000).max(1);
+    let chunk = window * 400;
+    let mut buf = vec![0.0f32; chunk as usize];
+    // Which windows are sound, and how many are up to each one.
+    let mut loud = Vec::with_capacity(len.div_ceil(window) as usize);
+    let mut pos = 0;
+    while pos < len {
+        let n = chunk.min(len - pos) as usize;
+        read(pos, &mut buf[..n]);
+        loud.extend(buf[..n].chunks(window as usize).map(|w| w.iter().any(|s| *s > threshold)));
+        pos += n as u64;
+    }
+    let mut before = vec![0usize; loud.len() + 1];
+    for (i, l) in loud.iter().enumerate() {
+        before[i + 1] = before[i] + *l as usize;
+    }
+    let n = loud.len();
+    // At least half of `span` windows from `i` on (or up to `i`, when `back`) are sound.
+    let goes_on = |i: usize, span_ms: u64, back: bool| {
+        let span = (span_ms / SOUND_WINDOW_MS) as usize;
+        let count = if back {
+            before[i + 1] - before[(i + 1).saturating_sub(span)]
+        } else {
+            before[(i + span).min(n)] - before[i]
+        };
+        count >= span.div_ceil(2)
+    };
+    let song = |i: usize, back: bool| loud[i] && goes_on(i, SOUND_ONSET_MS, back) && goes_on(i, SOUND_STEADY_MS, back);
+    let first = (0..n).find(|&i| song(i, false))?;
+    let last = (0..n).rev().find(|&i| song(i, true))?;
+    let pre_roll = sample_rate as u64 * SOUND_PRE_ROLL_MS / 1000;
+    Some(((first as u64 * window).saturating_sub(pre_roll), ((last as u64 + 1) * window).min(len)))
+}
+
+#[cfg(test)]
+mod sound_span_tests {
+    use super::sound_span;
+
+    // At 1000 Hz: 10-frame windows, steady over 1000 frames, 100 of pre-roll.
+    fn span(audio: &[f32]) -> Option<(u64, u64)> {
+        sound_span(audio.len() as u64, 1000, |pos, out| {
+            out.copy_from_slice(&audio[pos as usize..pos as usize + out.len()])
+        })
+    }
+
+    fn noise(len: usize) -> Vec<f32> {
+        vec![0.001; len]
+    }
+
+    #[test]
+    fn finds_the_song_between_noise() {
+        let mut audio = noise(20_000);
+        audio[5_000..12_345].fill(0.3);
+        assert_eq!(span(&audio), Some((4_900, 12_350)));
+    }
+
+    #[test]
+    fn clicks_and_a_count_in_before_the_song_are_left_out() {
+        let mut audio = noise(30_000);
+        audio[300] = 0.9; // a click
+        audio[2_000..2_060].fill(0.5); // a cable going in
+        for beat in 0..4 {
+            // Sticks counting in, half a second apart.
+            audio[6_000 + beat * 500..6_000 + beat * 500 + 80].fill(0.6);
+        }
+        audio[8_000..20_000].fill(0.3);
+        audio[25_000..25_040].fill(0.8); // the recording stopped with a thump
+        assert_eq!(span(&audio), Some((7_900, 20_000)));
+    }
+
+    #[test]
+    fn a_song_with_short_gaps_counts_as_one() {
+        let mut audio = noise(20_000);
+        for note in 0..20 {
+            // Notes of 0.3 s with 0.2 s between.
+            audio[4_000 + note * 500..4_000 + note * 500 + 300].fill(0.4);
+        }
+        assert_eq!(span(&audio), Some((3_900, 13_800)));
+    }
+
+    #[test]
+    fn noise_and_clicks_alone_are_no_song() {
+        assert_eq!(span(&noise(3_000)), None);
+        let mut audio = noise(10_000);
+        audio[1_000] = 0.9;
+        audio[5_000..5_100].fill(0.9);
+        assert_eq!(span(&audio), None);
+    }
+
+    #[test]
+    fn sound_from_the_very_start_keeps_l_at_zero() {
+        assert_eq!(span(&[0.5; 5_000]), Some((0, 5_000)));
     }
 }
 
@@ -1028,6 +1274,17 @@ mod tests {
     }
 
     #[test]
+    fn computer_advice_points_at_the_app_playing() {
+        let loud = GainResult::Change { peak: Some(-2.0), applied: 0.0, left: -8.0 };
+        assert_eq!(
+            loud.computer_sentence(),
+            "Turn the computer's sound down 8 dB in the app playing it to avoid clipping (peaks -2.0 dBFS)"
+        );
+        assert!(GainResult::NoSignal.computer_sentence().contains("Screen & System Audio Recording"));
+        assert_eq!(GainResult::Good(-9.0).item("computer"), "computer good");
+    }
+
+    #[test]
     fn level_advice_reads_well() {
         let suggest = GainResult::Change { peak: Some(-5.5), applied: 0.0, left: -4.5 };
         assert_eq!(suggest.sentence(1), "Decrease input 1 gain by 4.5 dB to avoid clipping (peaks -5.5 dBFS)");
@@ -1039,8 +1296,8 @@ mod tests {
         );
         let clipped = GainResult::Change { peak: None, applied: 0.0, left: -6.0 };
         assert_eq!(clipped.sentence(3), "Input 3 clipped: decrease its gain by at least 6 dB, then check again (g)");
-        assert_eq!(GainResult::Good(-9.0).item(4), "in 4 good");
-        assert_eq!(partial.item(1), "in 1 set −3 dB, turn down 5 dB more");
+        assert_eq!(GainResult::Good(-9.0).item("in 4"), "in 4 good");
+        assert_eq!(partial.item("in 1"), "in 1 set −3 dB, turn down 5 dB more");
         assert!(suggest.needs_you() && !set.needs_you());
     }
 

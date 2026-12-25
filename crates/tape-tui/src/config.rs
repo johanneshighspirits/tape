@@ -18,6 +18,8 @@ pub struct Config {
     pub output: Option<String>,
     pub buffer: u32,
     pub latency_adjust_ms: f32,
+    /// Record what the computer plays, as two more inputs (settings).
+    pub computer_audio: bool,
     pub prefs: crate::prefs::Prefs,
     /// The phone remote's secret, made the first time it starts.
     pub remote_token: Option<String>,
@@ -35,6 +37,7 @@ impl Default for Config {
             output: None,
             buffer: 128,
             latency_adjust_ms: 0.0,
+            computer_audio: false,
             prefs: Default::default(),
             remote_token: None,
             share: None,

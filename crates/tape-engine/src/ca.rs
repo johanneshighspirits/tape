@@ -52,6 +52,8 @@ pub const kAudioDeviceTransportTypeBluetoothLE: u32 = fourcc(b"blea");
 pub const kAudioDeviceTransportTypeBuiltIn: u32 = fourcc(b"bltn");
 pub const kAudioDeviceTransportTypeVirtual: u32 = fourcc(b"virt");
 pub const kAudioDeviceTransportTypeAggregate: u32 = fourcc(b"grup");
+pub const kAudioHardwarePropertyTranslatePIDToProcessObject: u32 = fourcc(b"id2p");
+pub const kAudioTapPropertyUID: u32 = fourcc(b"tuid");
 
 // Audio units.
 pub const kAudioUnitType_Output: u32 = fourcc(b"auou");
@@ -199,6 +201,13 @@ unsafe extern "C" {
         in_frames: u32,
         io_data: *mut AudioBufferList,
     ) -> OSStatus;
+}
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const libc::c_char) -> *mut c_void;
+    fn sel_registerName(name: *const libc::c_char) -> *const c_void;
+    fn objc_msgSend();
 }
 
 #[derive(Debug)]
@@ -425,43 +434,57 @@ pub fn direction_latency(id: AudioObjectID, scope: u32) -> u32 {
     device + safety + stream
 }
 
-/// Create a private aggregate device combining an input and an output device, with
-/// drift correction on the input so both share the output's clock.
+/// Create a private aggregate device combining an input and an output device
+/// (or one device, when they are the same), with drift correction on the
+/// side that doesn't keep the time, and optionally a tap of the computer's
+/// sound (see [`SystemTap`]).
 ///
 /// Sub-device order is input first, then output, so the aggregate's input channels
-/// start with the input device's. `master` keeps the time (the output, or
+/// start with the input device's; the tap's two channels come after every
+/// device's inputs. `master` keeps the time (the output, or
 /// the input when the output can't run at the song's rate); the other is
 /// drift-corrected, and converted by macOS if its rate differs.
-pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo, master: Master) -> Result<AudioObjectID, CaError> {
+pub fn create_aggregate(
+    input: &DeviceInfo,
+    output: &DeviceInfo,
+    master: Master,
+    tap: Option<&SystemTap>,
+) -> Result<AudioObjectID, CaError> {
     let key = |s: &str| CFString::new(s).as_CFType();
-    let sub = |d: &DeviceInfo, drift: bool| -> CFDictionary<CFType, CFType> {
-        let mut pairs = vec![(key("uid"), CFString::new(&d.uid).as_CFType())];
+    let sub = |uid: &str, drift: bool| -> CFDictionary<CFType, CFType> {
+        let mut pairs = vec![(key("uid"), CFString::new(uid).as_CFType())];
         if drift {
             pairs.push((key("drift"), CFNumber::from(1).as_CFType()));
         }
         CFDictionary::from_CFType_pairs(&pairs)
     };
-    let sub_in = sub(input, master == Master::Output);
-    let sub_out = sub(output, master == Master::Input);
+    let mut devices = vec![sub(&input.uid, input.id != output.id && master == Master::Output)];
+    if input.id != output.id {
+        devices.push(sub(&output.uid, master == Master::Input));
+    }
     let master_uid = if master == Master::Output { &output.uid } else { &input.uid };
-    let subs = CFArray::from_CFTypes(&[sub_in, sub_out]);
     let uid = format!("tape.aggregate.{}", std::process::id());
-    let desc: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&[
+    let mut pairs = vec![
         (key("uid"), CFString::new(&uid).as_CFType()),
         (key("name"), CFString::new("Tejp").as_CFType()),
         (key("private"), CFNumber::from(1).as_CFType()),
         (key("stacked"), CFNumber::from(0).as_CFType()),
         (key("master"), CFString::new(master_uid).as_CFType()),
-        (key("subdevices"), subs.as_CFType()),
-    ]);
+        (key("subdevices"), CFArray::from_CFTypes(&devices).as_CFType()),
+    ];
+    if let Some(tap) = tap {
+        pairs.push((key("taps"), CFArray::from_CFTypes(&[sub(&tap.uid, true)]).as_CFType()));
+    }
+    let desc: CFDictionary<CFType, CFType> = CFDictionary::from_CFType_pairs(&pairs);
     let mut id: AudioObjectID = 0;
     check(
         unsafe { AudioHardwareCreateAggregateDevice(desc.as_concrete_TypeRef() as *const c_void, &mut id) },
         "creating aggregate device",
     )?;
     // The aggregate needs a moment before its streams are published.
+    let want_inputs = input.inputs + if input.id != output.id { output.inputs } else { 0 } + tap.map_or(0, |_| 2);
     for _ in 0..100 {
-        if channel_count(id, kAudioObjectPropertyScopeInput) > 0
+        if channel_count(id, kAudioObjectPropertyScopeInput) >= want_inputs.max(1)
             && channel_count(id, kAudioObjectPropertyScopeOutput) > 0
         {
             break;
@@ -469,6 +492,140 @@ pub fn create_aggregate(input: &DeviceInfo, output: &DeviceInfo, master: Master)
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(id)
+}
+
+/// A tap of everything the computer plays (music apps, the browser), except
+/// Tejp itself, as a stereo input: a Core Audio process tap, macOS 14.2 and
+/// later. macOS asks once for permission to record the computer's sound.
+pub struct SystemTap {
+    pub id: AudioObjectID,
+    pub uid: String,
+}
+
+type CreateTap = unsafe extern "C" fn(*mut c_void, *mut AudioObjectID) -> OSStatus;
+type DestroyTap = unsafe extern "C" fn(AudioObjectID) -> OSStatus;
+
+/// Looked up at run time: the build runs on systems from before taps.
+fn tap_fn(name: &std::ffi::CStr) -> *mut c_void {
+    unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }
+}
+
+impl SystemTap {
+    /// Whether this Mac can tap the computer's sound (macOS 14.2 and later).
+    pub fn available() -> bool {
+        !tap_fn(c"AudioHardwareCreateProcessTap").is_null()
+            && !unsafe { objc_getClass(c"CATapDescription".as_ptr()) }.is_null()
+    }
+
+    pub fn create() -> Result<SystemTap, CaError> {
+        let unavailable =
+            || CaError { what: "tapping the computer's sound needs macOS 14.2 or later".into(), status: 0 };
+        let create = tap_fn(c"AudioHardwareCreateProcessTap");
+        let class = unsafe { objc_getClass(c"CATapDescription".as_ptr()) };
+        if create.is_null() || class.is_null() {
+            return Err(unavailable());
+        }
+        // Leave Tejp's own playback out, so a take of the computer's sound
+        // doesn't also hold the tracks playing along.
+        let own = own_process_object();
+        let exclude: Vec<CFNumber> = own.into_iter().map(|id| CFNumber::from(id as i64)).collect();
+        let exclude = CFArray::from_CFTypes(&exclude);
+        unsafe {
+            let sel = |name: &std::ffi::CStr| sel_registerName(name.as_ptr());
+            let send0: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_ptr: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_bool: unsafe extern "C" fn(*mut c_void, *const c_void, bool) =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let desc = send0(class, sel(c"alloc"));
+            let desc = send_ptr(
+                desc,
+                sel(c"initStereoGlobalTapButExcludeProcesses:"),
+                exclude.as_concrete_TypeRef() as *const c_void,
+            );
+            if desc.is_null() {
+                return Err(unavailable());
+            }
+            // Private: only Tejp sees it, and it goes when Tejp does.
+            send_bool(desc, sel(c"setPrivate:"), true);
+            send_ptr(desc, sel(c"setName:"), CFString::new("Tejp").as_concrete_TypeRef() as *const c_void);
+            let create: CreateTap = std::mem::transmute(create);
+            let mut id: AudioObjectID = 0;
+            let status = create(desc, &mut id);
+            send0(desc, sel(c"release"));
+            check(status, "tapping the computer's sound")?;
+            let uid = match get_string(id, kAudioTapPropertyUID) {
+                Ok(uid) => uid,
+                Err(e) => {
+                    SystemTap { id, uid: String::new() }.destroy();
+                    return Err(e);
+                }
+            };
+            Ok(SystemTap { id, uid })
+        }
+    }
+
+    fn destroy(&self) {
+        let destroy = tap_fn(c"AudioHardwareDestroyProcessTap");
+        if !destroy.is_null() {
+            unsafe { (std::mem::transmute::<*mut c_void, DestroyTap>(destroy))(self.id) };
+        }
+    }
+}
+
+impl Drop for SystemTap {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+/// Whether macOS lets this process (in fact the terminal it runs in) record
+/// the computer's sound: Some(false) when it was denied, and a tap only hears
+/// silence. A terminal without an audio-capture usage text in its Info.plist
+/// (iTerm2) is never asked; it has to be added in System Settings by hand.
+/// None when macOS won't say (TCC's preflight is private API, and it answers
+/// "not asked yet" even for a terminal that is allowed).
+pub fn audio_capture_allowed() -> Option<bool> {
+    type Preflight = unsafe extern "C" fn(CFStringRef, *const c_void) -> i32;
+    unsafe {
+        let lib = libc::dlopen(c"/System/Library/PrivateFrameworks/TCC.framework/TCC".as_ptr(), libc::RTLD_LAZY);
+        if lib.is_null() {
+            return None;
+        }
+        let f = libc::dlsym(lib, c"TCCAccessPreflight".as_ptr());
+        if f.is_null() {
+            return None;
+        }
+        let service = CFString::new("kTCCServiceAudioCapture");
+        // 0 granted, 1 denied, 2 not asked yet. "Not asked yet" says nothing:
+        // a terminal allowed under System Audio Recording Only still gets 2,
+        // and its tap records fine.
+        match std::mem::transmute::<*mut c_void, Preflight>(f)(service.as_concrete_TypeRef(), ptr::null()) {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// This process as Core Audio knows it, if it does yet.
+pub fn own_process_object() -> Option<AudioObjectID> {
+    let a = addr(kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal);
+    let pid: libc::pid_t = std::process::id() as libc::pid_t;
+    let mut id: AudioObjectID = 0;
+    let mut size = 4u32;
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            kAudioObjectSystemObject,
+            &a,
+            std::mem::size_of::<libc::pid_t>() as u32,
+            &pid as *const libc::pid_t as *const c_void,
+            &mut size,
+            &mut id as *mut AudioObjectID as *mut c_void,
+        )
+    };
+    (status == 0 && id != 0).then_some(id)
 }
 
 /// Which side of an aggregate device keeps the time.

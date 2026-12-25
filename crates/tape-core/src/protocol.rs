@@ -199,6 +199,9 @@ pub enum Command {
     SetSongStart(Option<u64>),
     /// Set or clear (None) the R marker: where the song ends.
     SetSongEnd(Option<u64>),
+    /// Set L and R around the sound recorded: from just before the first
+    /// sound louder than the noise to where the last one ends.
+    MarkSound,
 
     /// Engine-internal: a track's recorded material changed, re-read it.
     #[doc(hidden)]

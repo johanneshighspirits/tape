@@ -24,6 +24,9 @@ pub struct Rt {
     tapes: [Tape; NUM_TRACKS],
     pub unit: AudioUnit,
     in_channels: usize,
+    /// Inputs below this may be monitored; the rest (the computer's own
+    /// sound) never are: it is heard already, and would play twice.
+    monitored_channels: usize,
     in_bufs: Vec<Vec<f32>>,
     /// Backing store for a variable-length AudioBufferList (u64 for alignment).
     in_list: Vec<u64>,
@@ -52,6 +55,7 @@ impl Rt {
     pub fn new(
         deck: Deck,
         in_channels: usize,
+        monitored_channels: usize,
         play_queues: Vec<rtrb::Consumer<Block>>,
         grains: rtrb::Consumer<Grain>,
         commands: rtrb::Consumer<Command>,
@@ -67,6 +71,7 @@ impl Rt {
             tapes: std::array::from_fn(|_| Tape::new(rate)),
             unit: ptr::null_mut(),
             in_channels,
+            monitored_channels,
             in_bufs: (0..in_channels).map(|_| vec![0.0; MAX_FRAMES]).collect(),
             in_list: vec![0u64; list_bytes.div_ceil(8)],
             play_bufs: (0..NUM_TRACKS).map(|_| vec![0.0; MAX_FRAMES]).collect(),
@@ -339,7 +344,7 @@ impl Rt {
                     Source::Tape => &self.play_bufs[t][..n],
                     Source::Input if self.in_channels > 0 => {
                         let ch = (self.deck.tracks[t].input as usize).min(self.in_channels - 1);
-                        &self.in_bufs[ch][..n]
+                        if ch < self.monitored_channels { &self.in_bufs[ch][..n] } else { &self.silence[..n] }
                     }
                     Source::Input | Source::Silence => &self.silence[..n],
                 };

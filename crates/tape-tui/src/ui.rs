@@ -248,6 +248,15 @@ fn draw_settings(f: &mut Frame, app: &App, snap: &Snapshot, info: &EngineInfo, r
                 };
                 (if input { "Input" } else { "Output" }, value, None, about)
             }
+            SettingsRow::Computer => (
+                "Computer sound",
+                if info.computer_input.is_some() { "on" } else { "off" }.to_string(),
+                None,
+                match info.computer_input {
+                    Some(c) => format!("Inputs {} and {}: what other apps play. Never monitored.", c + 1, c + 2),
+                    None => "Record what other apps play (music, videos) as two more inputs.".into(),
+                },
+            ),
             SettingsRow::Tape => (
                 "Tape saturation",
                 snap.tape.label().to_string(),
@@ -368,7 +377,10 @@ fn draw_phone(f: &mut Frame, app: &App) {
     let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
     if p.connected {
-        text.push(Line::from(Span::styled("  ● remote connected", Style::new().fg(GREEN).add_modifier(Modifier::BOLD))));
+        text.push(Line::from(Span::styled(
+            "  ● remote connected",
+            Style::new().fg(GREEN).add_modifier(Modifier::BOLD),
+        )));
     } else if p.url.is_some() {
         text.push(say("Scan with the phone's camera:".into()));
     }
@@ -887,6 +899,16 @@ fn draw_counter(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// What a strip records from: "in 3", "in 3+4", or the computer's sound.
+fn input_label(computer: Option<u16>, ch: u16, stereo: bool) -> String {
+    match computer {
+        Some(c) if ch >= c && stereo => "computer".into(),
+        Some(c) if ch >= c => format!("comp {}", if ch == c { "L" } else { "R" }),
+        _ if stereo => format!("in {}+{}", ch + 1, ch + 2),
+        _ => format!("in {}", ch + 1),
+    }
+}
+
 fn cell(text: impl Into<String>, style: Style) -> Span<'static> {
     let text = text.into();
     Span::styled(format!("{text:^COL_W$}"), style)
@@ -1109,9 +1131,11 @@ fn legend_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
         _ if app.prefix == Some(Prefix::Locate) => {
             [&[("1–4", "go to point")], &[("l", "go to L"), ("r", "go to R")], &[("esc", "cancel")]]
         }
-        _ if app.prefix == Some(Prefix::Store) => {
-            [&[("1–4", "set point here")], &[("l", "set L here"), ("r", "set R here")], &[("esc", "cancel")]]
-        }
+        _ if app.prefix == Some(Prefix::Store) => [
+            &[("1–4", "set point here")],
+            &[("l", "set L here"), ("r", "set R here"), ("a", "L/R around sound")],
+            &[("esc", "cancel")],
+        ],
         Focus::Transport => [
             // Playing and winding.
             &[("space", "play / stop"), ("b  f", "rewind / forward"), (".", "stop ▸ start ▸ L"), ("0", "stop ▸ zero")],
@@ -1224,8 +1248,7 @@ fn draw_mixer(f: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     // Input channel: a pair records two side by side.
     let mut row = vec![label("IN")];
     for &(first, stereo) in &strips {
-        let input = snap.tracks[first].input + 1;
-        let text = if stereo { format!("in {input}+{}", input + 1) } else { format!("in {input}") };
+        let text = input_label(app.computer_input, snap.tracks[first].input, stereo);
         row.push(cell(text, dim()));
         row.push(extra(stereo));
     }
@@ -1442,7 +1465,10 @@ fn input_meter_lines(app: &App, snap: &Snapshot) -> Vec<Line<'static>> {
             // Performance mode: the average over about a second.
             let level = if app.perf { app.input_avg[t] } else { app.input_levels[t] };
             let mut spans = vec![if i == 0 { label("IN") } else { label("") }];
-            spans.push(Span::styled(format!("in {} → {}  ", snap.tracks[t].input + 1, t + 1), dim()));
+            spans.push(Span::styled(
+                format!("{} → {}  ", input_label(app.computer_input, snap.tracks[t].input, false), t + 1),
+                dim(),
+            ));
             spans.extend(input_bar(level, 30, app.perf));
             let db = gain_to_db(level).max(-60.0);
             let text = if level <= 0.0 { "  -inf dB".to_string() } else { format!(" {db:>5.1} dB") };
@@ -1647,7 +1673,7 @@ fn status_line(app: &App, export: Option<f32>, legend_fits: bool, app_w: u16) ->
             (Prefix::Store, true) => "SET · which point?",
             (Prefix::Export, true) => "EXPORT L–R · as what?",
             (Prefix::Locate, _) => "LOCATE: `1–4` go to point · `l` go to L · `r` go to R",
-            (Prefix::Store, _) => "SET: `1–4` point here · `l` L here · `r` R here",
+            (Prefix::Store, _) => "SET: `1–4` point here · `l` L here · `r` R here · `a` L/R around sound",
             (Prefix::Export, _) => "EXPORT: `e` WAV + MP3 · `w` WAV · `m` MP3 · `t` stems · `s` share · `esc` cancel",
         };
         keyed_line(&format!("  {text}"), Style::new().fg(accent()))
@@ -1714,6 +1740,7 @@ fn help_sections(app: &App) -> Vec<(&'static str, Vec<(&'static str, &'static st
                 ("<  >", "set L / R (song start / end) here; again clears"),
                 ("L 1–4", "set a locate point here"),
                 ("L l  L r", "set L / R here"),
+                ("L a", "set L / R around the sound recorded"),
                 ("l 1–4", "go to a locate point"),
                 ("l l  l r", "go to L / R"),
             ],
@@ -1839,6 +1866,7 @@ mod tests {
             output_name: "MOTU 8pre".into(),
             input_channels: 8,
             latency_frames: 380,
+            computer_input: None,
         };
         let mut app = App::new();
         app.names[0] = "Drums".into();
@@ -1905,6 +1933,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.names[1] = "Bass".into();
@@ -1952,6 +1981,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.song = crate::app::SongView { length: 9000, start: None, end: None };
@@ -1970,6 +2000,8 @@ mod tests {
         assert_eq!(press(&mut app, 'r'), vec![Command::SetSongEnd(Some(1000))], "L r: set R");
         press(&mut app, 'L');
         assert_eq!(press(&mut app, 'l'), vec![Command::SetSongStart(None)], "L l at L clears it, like <");
+        press(&mut app, 'L');
+        assert_eq!(press(&mut app, 'a'), vec![Command::MarkSound], "L a: L and R around the sound");
         press(&mut app, 'e');
         assert_eq!(press(&mut app, 'e'), vec![Command::Export(ExportKind::MixAndMp3)], "e e: WAV + MP3");
         press(&mut app, 'e');
@@ -1998,6 +2030,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 8,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.track_levels = [0.9; NUM_TRACKS];
@@ -2060,6 +2093,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 8,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -2111,6 +2145,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
@@ -2186,6 +2221,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.song = crate::app::SongView { length: 900_000, start: Some(2_000), end: None };
@@ -2234,6 +2270,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 6,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         let mut app = App::new();
@@ -2266,6 +2303,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_takes_the_computers_sound_whole_or_not_at_all() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use tape_core::Command;
+        // Two device inputs, then the computer's left and right.
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 4,
+            latency_frames: 0,
+            computer_input: Some(2),
+        };
+        let mut deck = Deck::new(48_000);
+        deck.handle(&Command::SetLink { track: 0, on: true });
+        let mut app = App::new();
+        app.computer_input = info.computer_input;
+        let mut press = |code: KeyCode| {
+            let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+            for c in app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &snap, &info) {
+                deck.handle(&c);
+            }
+            deck.tracks[0].input
+        };
+        press(KeyCode::Char('1'));
+        assert_eq!(press(KeyCode::Char('i')), 2, "in 1+2 → the computer, not in 2 + comp L");
+        assert_eq!(press(KeyCode::Char('i')), 0, "and round");
+        assert_eq!(press(KeyCode::Char('I')), 2, "back the other way");
+        assert_eq!(input_label(Some(2), 2, true), "computer");
+        assert_eq!(input_label(Some(2), 3, false), "comp R");
+        assert_eq!(input_label(Some(2), 1, false), "in 2");
+        assert_eq!(input_label(None, 0, true), "in 1+2");
+    }
+
+    #[test]
     fn the_monitor_mode_sits_under_the_inputs_and_o_says_what_comes_next() {
         use tape_core::{Command, MonitorMode};
         let info = EngineInfo {
@@ -2277,6 +2351,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         // o is in the transport's keys, with recording.
@@ -2319,6 +2394,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 1,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         deck.handle(&Command::SetArm { track: 0, armed: true });
@@ -2384,6 +2460,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 640,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         let mut app = App::new();
@@ -2433,6 +2510,7 @@ mod tests {
             output_name: "Bose QC Headphones".into(),
             input_channels: 1,
             latency_frames: 640,
+            computer_input: None,
         };
         let mut app = App::new();
         app.inputs = inputs.clone();
@@ -2469,6 +2547,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 640,
+            computer_input: None,
         };
         let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
         // (what is open, a key to find bold, the text after it)
@@ -2529,6 +2608,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.names[0] = "Keys".into();
@@ -2583,6 +2663,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.focus = Focus::Mixer;
@@ -2612,6 +2693,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let app = App::new();
         for height in [40, 24] {
@@ -2664,6 +2746,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         deck.locates[0] = Some(0);
@@ -2724,6 +2807,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
@@ -2820,6 +2904,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
@@ -2965,6 +3050,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
@@ -3037,6 +3123,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let deck = Deck::new(48_000);
         let snap = deck.snapshot(false, [false; NUM_TRACKS]);
@@ -3111,6 +3198,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         deck.tracks[2].volume_db = -3.0;
@@ -3180,6 +3268,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut deck = Deck::new(48_000);
         deck.locates[0] = Some(48_000 * 40);
@@ -3287,6 +3376,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let mut app = App::new();
         app.track_levels = [1.0; NUM_TRACKS];
@@ -3385,6 +3475,7 @@ mod tests {
             output_name: "x".into(),
             input_channels: 2,
             latency_frames: 0,
+            computer_input: None,
         };
         let password = |shared| ShareView::Password { input: "garage".into(), error: None, shared, visible: false };
         let done = |state| ShareView::Done {
@@ -3455,7 +3546,7 @@ mod tests {
             for (prefix, wants) in [
                 (Prefix::Export, ["WAV", "MP3", "stems", "share", "cancel"]),
                 (Prefix::Locate, ["LOCATE", "1–4", "go to point", "go to L", "go to R"]),
-                (Prefix::Store, ["SET", "1–4", "point", "L", "R"]),
+                (Prefix::Store, ["SET", "1–4", "point", "L", "around sound"]),
             ] {
                 let mut app = App::new();
                 app.prefix = Some(prefix);
