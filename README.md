@@ -16,8 +16,8 @@ here it is in some others:
 | ![The mixer with a track selected, playing](docs/mixing.png) | ![The song list with an album open](docs/songs.png) |
 | **Track info · Tokyo Night** | **Settings · Gruvbox Dark** |
 | ![Where each track has audio, and the takes of one](docs/track.png) | ![The settings page](docs/settings.png) |
-| **Sharing a song · Dracula** | |
-| ![A shared song's QR code, band page and link](docs/share.png) | |
+| **Sharing a song · Dracula** | **The [phone remote](#phone-remote)** |
+| ![A shared song's QR code, band page and link](docs/share.png) | <img src="docs/phone.png" width="270" alt="The phone remote while playing: counter, song map, locate points, tracks, a strip to drag and the transport keys"> |
 
 ## Install
 

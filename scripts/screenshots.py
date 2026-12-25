@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Make the README's pictures in docs/: Tejp's own screens with a made-up song
 (crates/tape-tui/src/shots.rs), each in a dark theme people use in Ghostty,
-iTerm2 and other terminals.
+iTerm2 and other terminals. And the phone remote, its real page with
+remote-preview.py's made-up deck.
 
     scripts/screenshots.py
 
 Needs Google Chrome (draws the pictures) and Ghostty (its theme files).
 """
-import html, json, os, pathlib, re, subprocess, tempfile
+import html, importlib.util, json, os, pathlib, re, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -108,9 +109,40 @@ def svg(rows, colors, title):
     return w, h, "\n".join(out + ['<g shape-rendering="crispEdges">'] + fills + ["</g>"] + marks + ["</svg>"])
 
 
+def shoot(tmp, name, w, h, body, *options):
+    """Draw a page of w x h points and save it as docs/<name>.png."""
+    page = pathlib.Path(tmp, name + ".html")
+    page.write_text(f'<!doctype html><meta charset="utf-8"><style>body{{margin:0}}svg{{display:block}}</style>{body}')
+    subprocess.run([CHROME, "--headless", f"--user-data-dir={tmp}/chrome-{name}", "--hide-scrollbars",
+                    "--default-background-color=00000000", "--force-device-scale-factor=2", *options,
+                    f"--window-size={w},{h}", f"--screenshot={ROOT / 'docs' / name}.png", page.as_uri()],
+                   check=True, stderr=subprocess.DEVNULL, timeout=60)
+
+
+def phone(tmp):
+    """The phone remote, playing with the vocal armed, in a phone's outline."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("preview", ROOT / "scripts/remote-preview.py")
+    preview = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(preview)
+    preview.deck.update(pos=63.6 * preview.RATE, state="playing", start=31 * preview.RATE)
+    preview.deck["armed"][4] = True
+    preview.advance = lambda: None
+    preview.signal = lambda t: [3, 0, 2, 0, 2, 0, 1, 0][t]
+    server = preview.ThreadingHTTPServer(("127.0.0.1", 0), preview.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # A frame, since Chrome's own window can't be as narrow as a phone; its
+    # color-scheme makes the page dark.
+    shoot(tmp, "phone", 520, 868,
+          f'<iframe src="http://127.0.0.1:{server.server_port}/?k=dev" style="display:block;margin:0 auto;width:390px;'
+          'height:844px;border:12px solid #2b2e2d;border-radius:52px;color-scheme:dark"></iframe>',
+          "--virtual-time-budget=2000")
+    server.shutdown()
+    return "docs/phone.png  the phone remote"
+
+
 def main():
-    docs = ROOT / "docs"
-    docs.mkdir(exist_ok=True)
+    (ROOT / "docs").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["cargo", "test", "-q", "-p", "tape-tui", "--bin", "tejp", "readme_", "--", "--ignored"],
                        cwd=ROOT, env={**os.environ, "TEJP_SHOTS": tmp}, check=True, stdout=subprocess.DEVNULL)
@@ -119,17 +151,14 @@ def main():
             name, theme_name = shot
             rows = json.loads(pathlib.Path(tmp, name + ".json").read_text())
             w, h, picture = svg(rows, theme(theme_name), "tejp")
-            page = pathlib.Path(tmp, name + ".html")
-            page.write_text(f'<!doctype html><meta charset="utf-8"><style>body{{margin:0}}svg{{display:block}}</style>{picture}')
-            subprocess.run([CHROME, "--headless", f"--user-data-dir={tmp}/chrome-{name}", "--hide-scrollbars",
-                            "--default-background-color=00000000", "--force-device-scale-factor=2",
-                            f"--window-size={w},{h}", f"--screenshot={docs / name}.png", page.as_uri()],
-                           check=True, stderr=subprocess.DEVNULL, timeout=60)
+            shoot(tmp, name, w, h, picture)
             return f"docs/{name}.png  {theme_name}"
 
         with ThreadPoolExecutor(3) as pool:
+            remote = pool.submit(phone, tmp)
             for line in pool.map(draw, SHOTS.items()):
                 print(line)
+            print(remote.result())
 
 
 if __name__ == "__main__":
