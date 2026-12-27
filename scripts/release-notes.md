@@ -1,3 +1,9 @@
+## What's new in 0.27.0
+
+- **Tejp tells you when the audio device stops.** If the interface stops responding or disconnects, a red message at the bottom of the screen says so until the sound is back.
+- **The take is saved up to there.** The tape stops at once. Before, a take could go on after the gap, with everything after it out of time.
+- **It reconnects by itself.** Plug the interface back in and the song opens again as it was, with the same tracks armed and the tape where it stopped. Or choose another device in settings (`,`).
+
 ## What's new in 0.26.0
 
 - **Record what the computer plays.** Turn on **Computer sound** in settings (`,`, macOS 14.2 or later) and everything other apps play comes in as two more inputs: make a stereo track (`k`), press `i` until it says `computer`, and record along with a song or a video. Tejp's own playback is left out, and the computer's inputs are never monitored, so you don't hear it twice. macOS has to allow your terminal under System Settings › Privacy & Security › Screen & System Audio Recording.
