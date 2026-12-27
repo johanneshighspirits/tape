@@ -146,6 +146,14 @@ whatever section has focus, so you can set L while recording.
 
 For the open song: tape saturation and monitoring.
 
+## If the audio device stops
+
+When the interface stops responding or disconnects, Tejp stops the tape, saves
+the take up to there and says so at the bottom of the screen until the sound is
+back. It opens the device again by itself once it is reconnected; the tape stays
+stopped. If it keeps happening, plug the interface straight into the Mac, not
+through a display or hub, and try another cable.
+
 ## Record what the computer plays
 
 To practise along with a song from a music app or a video: turn on **Computer

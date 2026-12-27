@@ -392,6 +392,13 @@ pub fn writer_thread(
                 if shared.quit.load(Ordering::Relaxed) {
                     break;
                 }
+                // The device stopped mid-take: no Stop will come, so keep
+                // what was recorded now.
+                if shared.close_takes.swap(false, Ordering::Relaxed) {
+                    for t in open.iter_mut().filter_map(Option::take) {
+                        finish(t, &done);
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
         }

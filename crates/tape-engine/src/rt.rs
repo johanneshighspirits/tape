@@ -246,6 +246,8 @@ impl Rt {
     }
 
     unsafe fn process(&mut self, flags: *mut u32, ts: *const c_void, frames: u32, io: *mut AudioBufferList) {
+        let count = self.shared.callbacks.load(Ordering::Relaxed);
+        self.shared.callbacks.store(count.wrapping_add(1).max(1), Ordering::Relaxed);
         let n = frames as usize;
         let (out_l, out_r) = unsafe {
             let count = (*io).mNumberBuffers as usize;

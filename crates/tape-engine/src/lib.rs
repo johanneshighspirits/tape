@@ -11,6 +11,7 @@ pub use bounce::{ShareMix, WAVE_BARS, wave_path};
 pub mod ca;
 mod disk;
 pub mod folder_icon;
+mod health;
 pub mod import;
 pub mod library;
 pub mod midi;
@@ -35,6 +36,7 @@ use tape_core::{Command, Deck, Meters, NUM_TRACKS, Snapshot, TransportState};
 use crate::bounce::BounceJob;
 use crate::ca::{AudioObjectID, DeviceInfo, HalUnit};
 use crate::disk::{Block, RecMsg, SessionSlot, TakeDone};
+use crate::health::{DeviceWatch, Event, Health, Trouble};
 use crate::project::Project;
 use crate::rt::Rt;
 use crate::shared::Shared;
@@ -144,6 +146,11 @@ pub struct Engine {
     /// input channel count: input channels below it belong to this device.
     input_device: AudioObjectID,
     input_device_channels: u32,
+    /// Whether the audio still runs, and its devices are there.
+    health: Health,
+    devices: Arc<DeviceWatch>,
+    /// The audio stopped by itself while recording.
+    cut_take: bool,
     /// When the running level check started.
     level_check: Option<Instant>,
     /// Finished takes not yet announced, so one pass gives one notice.
@@ -394,6 +401,7 @@ impl Engine {
             );
         }
 
+        let watch = DeviceWatch::start(&input, &output, shared.clone()).map_err(|e| e.to_string())?;
         let rt = Box::new(Rt::new(
             deck,
             in_channels as usize,
@@ -424,6 +432,9 @@ impl Engine {
             shared_mp3: None,
             input_device: input.id,
             input_device_channels: input.inputs,
+            health: Health::new(Instant::now()),
+            devices: watch,
+            cut_take: false,
             level_check: None,
             saved: Vec::new(),
             saved_at: Instant::now(),
@@ -446,7 +457,71 @@ impl Engine {
         hal.set_render_callback(rt::render, self.rt as *mut c_void).map_err(|e| e.to_string())?;
         hal.start().map_err(|e| e.to_string())?;
         self.hal = Some(hal);
+        self.health = Health::new(Instant::now());
         Ok(())
+    }
+
+    /// The audio stopped by itself, or runs again.
+    fn check_health(&mut self) {
+        let gone = self.devices.input_gone() || self.devices.output_gone();
+        let before = *self.snapshots.read();
+        match self.health.update(Instant::now(), self.shared.callbacks.load(Ordering::Relaxed), gone) {
+            Some(Event::Stopped) => {
+                // Should the device recover, the tape must not roll on: a take
+                // would go on out of time after the gap. The audio thread sees
+                // this before it records anything more.
+                if before.transport != TransportState::Stopped {
+                    let _ = self.commands.push(Command::Stop);
+                }
+                self.cut_take = before.tracks.iter().any(|t| t.recording);
+                self.shared.close_takes.store(true, Ordering::Relaxed);
+                self.level_check = None;
+            }
+            Some(Event::Resumed) => {
+                let msg = format!("{} is running again. The tape is stopped: `space` plays", self.device_names());
+                self.notices.push_back(Notice::Info(msg));
+            }
+            None => {}
+        }
+    }
+
+    /// The device in trouble, or both when it could be either.
+    fn device_names(&self) -> String {
+        let (input, output) = (&self.info.input_name, &self.info.output_name);
+        match (self.devices.input_gone(), self.devices.output_gone()) {
+            _ if input == output => format!("\"{input}\""),
+            (true, false) => format!("\"{input}\""),
+            (false, true) => format!("\"{output}\""),
+            _ => format!("The audio (\"{input}\" / \"{output}\")"),
+        }
+    }
+
+    /// While the audio doesn't run: what happened, for the user. The tape is
+    /// stopped, and stays so when the audio is back.
+    pub fn audio_trouble(&self) -> Option<String> {
+        let trouble = self.health.trouble()?;
+        let name = self.device_names();
+        let take = if self.cut_take { "; the take is saved up to there" } else { "" };
+        Some(match trouble {
+            Trouble::Stalled => format!("{name} stopped responding{take}. Waiting for it to come back…"),
+            Trouble::Gone => {
+                format!("{name} disconnected{take}. The song goes on when it's back, or choose another in settings `,`")
+            }
+        })
+    }
+
+    /// The audio stopped, and opening the song again may get it back (the
+    /// device was reconnected, or doesn't recover by itself).
+    pub fn wants_reopen(&self) -> bool {
+        self.bounce.is_none() && self.health.wants_reopen(Instant::now(), self.devices.returned())
+    }
+
+    /// For tests: stop or start the device behind the engine's back.
+    #[doc(hidden)]
+    pub fn simulate_stall(&mut self, stalled: bool) {
+        if let Some(hal) = &self.hal {
+            hal.pause(stalled);
+        }
     }
 
     pub fn info(&self) -> &EngineInfo {
@@ -497,6 +572,18 @@ impl Engine {
     /// rest go to the audio thread.
     pub fn send(&mut self, cmd: Command) {
         match cmd {
+            // Not kept for later: the tape would start by itself.
+            Command::Play
+            | Command::Record
+            | Command::Rewind
+            | Command::FastForward
+            | Command::ReturnToZero
+            | Command::Locate(_)
+            | Command::RecallLocate(_)
+            | Command::Nudge(_)
+            | Command::Wind(_)
+            | Command::CheckLevels
+                if self.health.trouble().is_some() => {}
             Command::UndoLastTake => self.undo_last_take(),
             Command::RedoTake => self.redo_take(),
             Command::CheckLevels => self.toggle_level_check(),
@@ -514,7 +601,17 @@ impl Engine {
 
     /// The latest machine state.
     pub fn snapshot(&mut self) -> Snapshot {
-        *self.snapshots.read()
+        let mut snap = *self.snapshots.read();
+        // The audio thread can't say so itself when it isn't running.
+        if self.health.trouble().is_some() {
+            snap.transport = TransportState::Stopped;
+            snap.rolling = false;
+            snap.locate_to = None;
+            for t in &mut snap.tracks {
+                t.recording = false;
+            }
+        }
+        snap
     }
 
     /// Peak levels since the last call.
@@ -533,6 +630,7 @@ impl Engine {
 
     /// Housekeeping; call a few times per second. Returns notices for the user.
     pub fn poll(&mut self) -> Vec<Notice> {
+        self.check_health();
         while let Ok(result) = self.takes.try_recv() {
             match result {
                 Ok(done) => self.take_finished(done),

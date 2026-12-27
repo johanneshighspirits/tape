@@ -331,6 +331,8 @@ fn session(
     let mut open_albums = std::collections::HashSet::new();
     // The audio setup before a change in settings, while the song reopens.
     let mut undo: Option<(Option<String>, Option<String>, u32, bool)> = None;
+    // Tries left to open the song again after the audio device came back.
+    let mut reconnect = 0;
     // Shown in the song picker: what moved when Tape became Tejp.
     let mut message = notice;
     loop {
@@ -378,6 +380,13 @@ fn session(
                 next = Some(dir);
                 continue;
             }
+            // Just plugged in, it may need a moment.
+            Err(_) if reconnect > 0 => {
+                reconnect -= 1;
+                std::thread::sleep(Duration::from_secs(1));
+                next = Some(dir);
+                continue;
+            }
             Err(e) if use_picker => {
                 message = Some(format!("Couldn't open {}: {e}{}", config::tilde(&dir), device_hint(&e)));
                 last = Some(dir);
@@ -387,6 +396,7 @@ fn session(
             Err(e) => return Err(format!("{e}{}", device_hint(&e))),
         };
         undo = None;
+        reconnect = 0;
         // Tejp's icon on the song's folder in Finder (on its own thread).
         tape_engine::folder_icon::mark(&dir);
         if cfg.last_song.as_ref() != Some(&dir) {
@@ -410,6 +420,12 @@ fn session(
                     }
                 }
                 start = resume;
+                continue;
+            }
+            Outcome::Done(Leave::Reconnect(resume)) => {
+                reconnect = 5;
+                start = resume;
+                next = Some(dir.clone());
                 continue;
             }
             Outcome::Done(Leave::Reopen(change, mut resume)) => {
@@ -509,6 +525,8 @@ struct Start {
     notice: Option<String>,
     /// Open with the settings page on this row (after changing it there).
     settings: Option<app::SettingsRow>,
+    /// An untitled song has a new take: ask its name.
+    recorded: bool,
 }
 
 /// How the user left a song (besides quitting).
@@ -520,6 +538,8 @@ enum Leave {
     /// Chose a new audio buffer size or device: open the song again with
     /// it, like this.
     Reopen(app::AudioChange, Start),
+    /// The audio device stopped, and may work again now: open the song again.
+    Reconnect(Start),
 }
 
 /// A folder for a new untitled song: "Untitled", or "Untitled 2"… if taken.
@@ -613,7 +633,8 @@ fn ui_loop(
     // An untitled song asks for a name once its first take is done.
     let untitled = is_untitled(&engine.info().project_name);
     let mut asked_name = false;
-    let mut recorded = false;
+    let mut recorded = start.recorded;
+    let mut reconnect = false;
     let mut rename: Option<PathBuf> = None;
     let mut rebuffer: Option<app::AudioChange> = None;
     // Performance mode draws only when something shown changes: a key, the
@@ -628,6 +649,18 @@ fn ui_loop(
         }
         for notice in engine.poll() {
             app.notify(notice);
+        }
+        let trouble = engine.audio_trouble();
+        if trouble != app.audio_trouble {
+            app.audio_trouble = trouble;
+            keyed = true; // draw it at once, in performance mode too
+        }
+        // Not while something is being typed or sent.
+        let busy = upload.is_some() || removal.is_some() || app.share.is_some();
+        let typing = app.naming.is_some() || app.song_name.is_some();
+        if engine.wants_reopen() && !busy && !typing {
+            reconnect = true;
+            break;
         }
         let snap = engine.snapshot();
         for (from, remote) in remotes.update(&mut app, cfg, &snap, engine.info()) {
@@ -693,14 +726,19 @@ fn ui_loop(
             engine.set_input_volume(ch, db);
             volume_read = None;
         }
-        if volume_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+        // (Not while the device is in trouble: it may take seconds to answer.)
+        if app.audio_trouble.is_none() && volume_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
             let inputs: std::collections::BTreeSet<u16> = snap.armed_tracks().map(|t| snap.tracks[t].input).collect();
             app.input_volumes = inputs.into_iter().map(|ch| (ch, engine.input_volume(ch))).collect();
             volume_read = Some(Instant::now());
         }
         if untitled && !asked_name {
             recorded |= snap.tracks.iter().any(|t| t.recording);
-            if recorded && snap.transport == tape_core::TransportState::Stopped && engine.song_length() > 0 {
+            if app.audio_trouble.is_none()
+                && recorded
+                && snap.transport == tape_core::TransportState::Stopped
+                && engine.song_length() > 0
+            {
                 asked_name = true;
                 engine.mark_sound();
                 app.ask_song_name(engine.info());
@@ -777,21 +815,22 @@ fn ui_loop(
             break;
         }
     }
-    if rename.is_some() || rebuffer.is_some() {
+    if rename.is_some() || rebuffer.is_some() || reconnect {
         // Open the song again as it is now (armed tracks, counter, selection).
         let snap = engine.snapshot();
         let resume = Start {
             arm: snap.armed_tracks().collect(),
             locate: Some(snap.position),
             selected: Some(app.selected),
-            notice: None,
+            notice: reconnect.then(|| "Opened the audio again after it stopped. `space` plays".into()),
             settings: None,
+            recorded: recorded && !asked_name,
         };
         drop(engine);
         return Ok(Outcome::Done(match (rename, rebuffer) {
             (Some(name), _) => Leave::Rename(name, resume),
             (None, Some(change)) => Leave::Reopen(change, resume),
-            (None, None) => unreachable!("checked above"),
+            (None, None) => Leave::Reconnect(resume),
         }));
     }
     // Dropping the engine stops audio, finishes any take and saves the song.

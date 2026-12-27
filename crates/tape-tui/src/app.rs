@@ -524,6 +524,8 @@ pub struct App {
     /// the main loop while the track info panel is open.
     pub audio: [(Vec<(u64, u64)>, usize); NUM_TRACKS],
     pub status: Option<(Notice, Instant)>,
+    /// The audio isn't running: why, shown until it is (from the main loop).
+    pub audio_trouble: Option<String>,
     /// Displayed meter levels (linear), with fall-back. Inputs are per track
     /// and only move for armed tracks.
     pub input_levels: [f32; NUM_TRACKS],
@@ -605,6 +607,7 @@ impl App {
             midi_error: None,
             audio: Default::default(),
             status: None,
+            audio_trouble: None,
             input_levels: [0.0; NUM_TRACKS],
             track_levels: [0.0; NUM_TRACKS],
             master_levels: [0.0; 2],

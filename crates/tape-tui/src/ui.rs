@@ -1677,6 +1677,8 @@ fn status_line(app: &App, export: Option<f32>, legend_fits: bool, app_w: u16) ->
             (Prefix::Export, _) => "EXPORT: `e` WAV + MP3 · `w` WAV · `m` MP3 · `t` stems · `s` share · `esc` cancel",
         };
         keyed_line(&format!("  {text}"), Style::new().fg(accent()))
+    } else if let Some(trouble) = &app.audio_trouble {
+        keyed_line(&format!("  ! {trouble}"), Style::new().fg(RED).add_modifier(Modifier::BOLD))
     } else if let Some(left) = app.checking {
         keyed_line(
             &format!("  LEVEL CHECK {:.0} s · play as hard as in a real take · `g` cancels", left.ceil()),
@@ -2436,6 +2438,36 @@ mod tests {
         press(&mut app, '[');
         assert_eq!(app.input_volume_request, None);
         assert!(matches!(app.status_text(), Some(Notice::Info(t)) if t.contains("gain knob")));
+    }
+
+    #[test]
+    fn audio_trouble_stays_on_screen_in_full() {
+        let info = EngineInfo {
+            project_name: "x".into(),
+            project_dir: "x".into(),
+            sample_rate: 48_000,
+            buffer_frames: 256,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 1,
+            latency_frames: 0,
+            computer_input: None,
+        };
+        let snap = Deck::new(48_000).snapshot(false, [false; NUM_TRACKS]);
+        let mut app = App::new();
+        app.audio_trouble = Some(
+            "\"MOTU UltraLite mk3 Hybrid\" disconnected; the take is saved up to there. \
+             The song goes on when it's back, or choose another in settings `,`"
+                .into(),
+        );
+        // A later message doesn't hide it.
+        app.info("Saved take 3");
+        let mut term = Terminal::new(TestBackend::new(100, 44)).unwrap();
+        term.draw(|f| draw(f, &app, &snap, &info, None)).unwrap();
+        let buf = term.backend().buffer();
+        let screen: String = (40..44).flat_map(|y| (0..100).map(move |x| buf[(x, y)].symbol().to_string())).collect();
+        assert!(screen.contains("! \"MOTU UltraLite mk3 Hybrid\" disconnected"), "{screen}");
+        assert!(screen.contains("settings ,"), "{screen}");
     }
 
     #[test]

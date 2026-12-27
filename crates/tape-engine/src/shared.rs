@@ -36,6 +36,12 @@ pub struct Shared {
     /// Audio files referenced by the session that could not be opened.
     pub missing_files: AtomicU32,
 
+    /// Audio callbacks so far (wraps, skipping 0): stands still when the
+    /// device stops running.
+    pub callbacks: AtomicU32,
+    /// The audio stopped by itself: the writer finishes the open takes.
+    pub close_takes: AtomicBool,
+
     pub quit: AtomicBool,
 }
 
@@ -57,6 +63,8 @@ impl Shared {
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
             missing_files: AtomicU32::new(0),
+            callbacks: AtomicU32::new(0),
+            close_takes: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         }
     }

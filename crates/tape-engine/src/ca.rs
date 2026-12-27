@@ -44,6 +44,7 @@ pub const kAudioDevicePropertyLatency: u32 = fourcc(b"ltnc");
 pub const kAudioDevicePropertySafetyOffset: u32 = fourcc(b"saft");
 pub const kAudioDevicePropertyStreams: u32 = fourcc(b"stm#");
 pub const kAudioStreamPropertyLatency: u32 = fourcc(b"ltnc");
+pub const kAudioDevicePropertyDeviceIsAlive: u32 = fourcc(b"livn");
 pub const kAudioDevicePropertyTransportType: u32 = fourcc(b"tran");
 pub const kAudioDevicePropertyVolumeDecibels: u32 = fourcc(b"vold");
 pub const kAudioDevicePropertyVolumeRangeDecibels: u32 = fourcc(b"vdb#");
@@ -371,6 +372,17 @@ pub fn default_input() -> Result<AudioObjectID, CaError> {
 
 pub fn default_output() -> Result<AudioObjectID, CaError> {
     get(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+}
+
+/// Whether a device is still there. Errors other than "no such device" don't
+/// count as gone.
+pub fn is_alive(id: AudioObjectID) -> bool {
+    const BAD_OBJECT: u32 = fourcc(b"!obj");
+    const BAD_DEVICE: u32 = fourcc(b"!dev");
+    match get::<u32>(id, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal) {
+        Ok(alive) => alive != 0,
+        Err(e) => !matches!(e.status as u32, BAD_OBJECT | BAD_DEVICE),
+    }
 }
 
 pub fn sample_rate(id: AudioObjectID) -> Result<f64, CaError> {
@@ -806,6 +818,17 @@ impl HalUnit {
         check(unsafe { AudioOutputUnitStart(self.unit) }, "starting audio")?;
         self.started = true;
         Ok(())
+    }
+
+    /// Stop or start the device, leaving everything else as it is.
+    pub fn pause(&self, paused: bool) {
+        unsafe {
+            if paused {
+                AudioOutputUnitStop(self.unit);
+            } else {
+                AudioOutputUnitStart(self.unit);
+            }
+        }
     }
 
     pub fn stop(&mut self) {
