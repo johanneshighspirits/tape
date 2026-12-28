@@ -20,16 +20,20 @@ fn wait(engine: &mut Engine, secs: f32) {
 
 fn main() {
     let dir = std::env::args().nth(1).expect("song folder");
-    let mut e = Engine::open(EngineOptions {
-        project_dir: dir.into(),
-        input: DeviceChoice::Default,
-        output: DeviceChoice::Default,
-        buffer_frames: 128,
-        new_sample_rate: 48_000,
-        latency_adjust_ms: 0.0,
-        computer_audio: std::env::args().any(|a| a == "--computer"),
-    })
-    .unwrap_or_else(|err| panic!("open failed: {err}"));
+    let open = |start_at| {
+        Engine::open(EngineOptions {
+            project_dir: dir.clone().into(),
+            input: DeviceChoice::Default,
+            output: DeviceChoice::Default,
+            buffer_frames: 128,
+            new_sample_rate: 48_000,
+            latency_adjust_ms: 0.0,
+            computer_audio: std::env::args().any(|a| a == "--computer"),
+            start_at,
+        })
+        .unwrap_or_else(|err| panic!("open failed: {err}"))
+    };
+    let mut e = open(0);
     let i = e.info().clone();
     println!(
         "opened: {} Hz, buf {}, in {} ch, latency {} frames ({:.1} ms)",
@@ -77,4 +81,15 @@ fn main() {
     wait(&mut e, 1.2);
     drop(e);
     println!("closed ok");
+
+    // Opened again further on: there at once, without winding.
+    let at = 48_000 * 10;
+    let mut e = open(at);
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        let s = e.snapshot();
+        assert_eq!((s.transport, s.position), (TransportState::Stopped, at));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("reopened at {:.1}s, standing still", at as f64 / 48_000.0);
 }

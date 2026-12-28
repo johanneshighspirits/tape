@@ -25,6 +25,7 @@ fn main() {
         new_sample_rate: 48_000,
         latency_adjust_ms: 0.0,
         computer_audio: false,
+        start_at: 0,
     })
     .unwrap_or_else(|err| panic!("open failed: {err}"));
     e.send(Command::SetMasterVolume(-60.0));

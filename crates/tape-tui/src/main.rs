@@ -369,6 +369,7 @@ fn session(
             new_sample_rate: rate,
             latency_adjust_ms: cfg.latency_adjust_ms,
             computer_audio: cfg.computer_audio,
+            start_at: start.locate.unwrap_or(0),
         });
         let engine = match opened {
             Ok(engine) => engine,
@@ -523,7 +524,7 @@ struct Start {
     locate: Option<u64>,
     selected: Option<usize>,
     notice: Option<String>,
-    /// Open with the settings page on this row (after changing it there).
+    /// Open with the settings page on this row (it was open, or changed the audio).
     settings: Option<app::SettingsRow>,
     /// An untitled song has a new take: ask its name.
     recorded: bool,
@@ -604,9 +605,6 @@ fn ui_loop(
     let mut sharing_mix: Option<String> = None;
     for track in &start.arm {
         engine.send(Command::SetArm { track: *track as u8, armed: true });
-    }
-    if let Some(pos) = start.locate {
-        engine.send(Command::Locate(pos));
     }
     // An armed track opens selected in the mixer, ready to record on.
     if let Some(&track) = start.arm.first() {
@@ -823,7 +821,7 @@ fn ui_loop(
             locate: Some(snap.position),
             selected: Some(app.selected),
             notice: reconnect.then(|| "Opened the audio again after it stopped. `space` plays".into()),
-            settings: None,
+            settings: app.settings.map(|row| app::SettingsRow::ALL[row]),
             recorded: recorded && !asked_name,
         };
         drop(engine);

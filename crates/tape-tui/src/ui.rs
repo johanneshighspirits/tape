@@ -437,8 +437,6 @@ fn secret(password: &str, visible: bool) -> String {
 /// password to send to the band. `song` is its name when it is shared from
 /// the song list.
 pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song: Option<&str>) {
-    // The keys that share.
-    let again = if song.is_some() { "s" } else { "e s" };
     let say = |t: String| keyed_line(&format!("  {t}"), Style::new());
     let note = |t: String| keyed_line(&format!("  {t}"), dim());
     let mut lines = vec![Line::default()];
@@ -479,8 +477,8 @@ pub fn draw_share(f: &mut Frame, share: &ShareView, progress: Option<f32>, song:
             vec![esc],
         ],
         ShareView::ConfirmDelete => vec![vec![("y", "delete share")], vec![("any other key", "keep it")]],
-        ShareView::Deleted => vec![vec![(again, "share again")], vec![esc]],
-        ShareView::Failed(_) | ShareView::DeleteFailed(_) => vec![vec![(again, "try again")], vec![esc]],
+        ShareView::Deleted => vec![vec![("s", "share again")], vec![esc]],
+        ShareView::Failed(_) | ShareView::DeleteFailed(_) => vec![vec![("s", "try again")], vec![esc]],
         ShareView::Mixing | ShareView::Uploading | ShareView::Deleting => vec![vec![esc]],
     };
     match share {
@@ -2768,7 +2766,6 @@ mod tests {
     #[test]
     fn track_info_shows_where_there_is_audio() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        use tape_core::Command;
         let info = EngineInfo {
             project_name: "s".into(),
             project_dir: "s".into(),
@@ -2816,8 +2813,8 @@ mod tests {
         assert!(s.iter().any(|l| l.contains("00:10:000 – 00:20:000")));
         assert!(s.iter().any(|l| l.contains("audio. Recording here replaces it")), "{}", s.join("\n"));
 
-        // Other keys work with it open; esc closes it.
-        assert_eq!(press(&mut app, KeyCode::Char(' ')), [Command::Play]);
+        // Other keys do nothing with it open; esc closes it.
+        assert!(press(&mut app, KeyCode::Char(' ')).is_empty());
         assert!(app.track_info);
         press(&mut app, KeyCode::Esc);
         assert!(!app.track_info);
@@ -3052,6 +3049,12 @@ mod tests {
         );
         app.share = done;
 
+        // After a failure s tries again.
+        let shared = app.share.replace(ShareView::Failed("no net".into()));
+        assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+        assert!(matches!(app.share, Some(ShareView::Password { .. })));
+        app.share = shared;
+
         // d asks before deleting it from the share server; any other key keeps it.
         let done = app.share.clone();
         press(&mut app, KeyCode::Char('d'));
@@ -3135,10 +3138,55 @@ mod tests {
         app.phone.on = true;
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.phone_request.take(), Some(false));
-        // Transport keys still work under it; w closes it.
-        assert_eq!(press(&mut app, KeyCode::Char(' ')).len(), 1);
+        // w closes it.
         press(&mut app, KeyCode::Char('w'));
         assert!(!app.phone_panel);
+    }
+
+    #[test]
+    fn the_song_gets_no_keys_while_a_panel_is_open() {
+        use crate::app::{Focus, SettingsRow};
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let info = EngineInfo {
+            project_name: "s".into(),
+            project_dir: "s".into(),
+            sample_rate: 48_000,
+            buffer_frames: 128,
+            input_name: "x".into(),
+            output_name: "x".into(),
+            input_channels: 2,
+            latency_frames: 0,
+            computer_input: None,
+        };
+        let mut deck = Deck::new(48_000);
+        deck.position = 48_000 * 15;
+        let snap = deck.snapshot(false, [false; NUM_TRACKS]);
+        type Open = fn(&mut App);
+        let panels: [(&str, Open); 8] = [
+            ("settings", |a| a.settings = SettingsRow::ALL.iter().position(|r| *r == SettingsRow::Input)),
+            ("track info", |a| a.track_info = true),
+            ("phone", |a| a.phone_panel = true),
+            ("mixing", |a| a.share = Some(ShareView::Mixing)),
+            ("failed", |a| a.share = Some(ShareView::Failed("no net".into()))),
+            ("keys", |a| a.help = true),
+            ("track name", |a| a.naming = Some(String::new())),
+            ("song name", |a| a.song_name = Some(Default::default())),
+        ];
+        let mut keys: Vec<KeyCode> = " .*0+-<>[]?,123456789".chars().map(KeyCode::Char).collect();
+        keys.extend(('a'..='z').chain('A'..='Z').map(KeyCode::Char));
+        keys.extend([KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down, KeyCode::Home]);
+        for (name, open) in panels {
+            for &code in &keys {
+                for mods in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+                    let mut app = App::new();
+                    app.focus = Focus::Counter;
+                    open(&mut app);
+                    let cmds = app.handle_key(KeyEvent::new(code, mods), &snap, &info);
+                    assert!(cmds.is_empty(), "{name}, {code:?}: {cmds:?}");
+                    assert!(!app.quit && app.focus == Focus::Counter, "{name}, {code:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -3185,8 +3233,6 @@ mod tests {
         press(&mut app, KeyCode::Up);
         assert_eq!(press(&mut app, KeyCode::Right), [Command::SetTape(TapeMode::Hot)]);
         assert_eq!(press(&mut app, KeyCode::Left), [Command::SetTape(TapeMode::Off)]);
-        // Other keys still work with it open; esc closes it.
-        assert_eq!(press(&mut app, KeyCode::Char(' ')), [Command::Play]);
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.settings, None);
         let _ = Pref::Wind;
@@ -3546,7 +3592,7 @@ mod tests {
                 ],
             ),
             ("confirm", share(ShareView::ConfirmDelete), &["y delete share", "any other key keep it"]),
-            ("failed", share(ShareView::Failed("no net".into())), &["e s try again", "esc close"]),
+            ("failed", share(ShareView::Failed("no net".into())), &["s try again", "esc close"]),
             ("settings", Box::new(|a| a.settings = Some(0)), &["↑ ↓ choose", "← → change", "esc close"]),
             ("track info", Box::new(|a| a.track_info = true), &["↑ ↓ choose track", "esc close"]),
             ("phone", Box::new(|a| a.phone_panel = true), &["s turn on", "n make Wi-Fi network", "w close"]),

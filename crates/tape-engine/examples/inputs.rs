@@ -17,6 +17,7 @@ fn main() {
         new_sample_rate: args[3].parse().expect("rate"),
         latency_adjust_ms: 0.0,
         computer_audio: args.iter().any(|a| a == "--computer"),
+        start_at: 0,
     })
     .unwrap_or_else(|err| panic!("open failed: {err}"));
     let i = e.info().clone();

@@ -68,6 +68,9 @@ pub struct EngineOptions {
     /// Also record what the computer plays (music apps, the browser): a
     /// stereo input after the device's own (see [`EngineInfo::computer_input`]).
     pub computer_audio: bool,
+    /// Where the tape stands (frames): a song opened again goes on where it
+    /// was, without winding there.
+    pub start_at: u64,
 }
 
 /// An input's volume on the audio device, in dB (see `Engine::input_volume`).
@@ -236,7 +239,7 @@ impl Engine {
         let (input, input_is_default) = resolve_or_default(&devices, &opts.input, true, default(true), &mut fallbacks)?;
         let (output, _) = resolve_or_default(&devices, &opts.output, false, default(false), &mut fallbacks)?;
 
-        let (project, recovered) = Project::open_or_create(&opts.project_dir, opts.new_sample_rate)
+        let (mut project, recovered) = Project::open_or_create(&opts.project_dir, opts.new_sample_rate)
             .map_err(|e| format!("opening {}: {e}", opts.project_dir.display()))?;
         let rate = project.session.sample_rate;
 
@@ -383,8 +386,13 @@ impl Engine {
         let (rec_tx, rec_rx) = rtrb::RingBuffer::<RecMsg>::new(disk::REC_QUEUE);
         let (take_tx, take_rx) = mpsc::channel();
 
+        // A new song: input 1 on track 1, 2 on 2… Only the input device's own,
+        // which come first: not the output device's or the computer's sound.
+        project.session.spread_inputs(input.inputs.min(in_channels) as u16);
+
         // The deck starts with the song's saved settings.
         let mut deck = Deck::of_session(&project.session);
+        deck.position = opts.start_at;
         for t in deck.tracks.iter_mut() {
             if in_channels > 0 && t.input as u32 >= in_channels {
                 t.input %= in_channels as u16;

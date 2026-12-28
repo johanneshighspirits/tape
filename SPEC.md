@@ -23,10 +23,13 @@ Status: draft. Open decisions are listed at the end.
   tape has audio: one lane per track over the whole song (█ audio, · free) with
   L, R, the locate points and the counter marked, then the selected track's regions (merged takes)
   and whether the counter is on audio ("recording here replaces it") or free
-  tape (and until when). ↑ ↓ change track, Enter / Esc close; every other key
-  works with it open.
-- **Settings page (`,`).** ↑ ↓ choose a row, ← → change it, Esc closes; other
-  keys keep working, so you can play while changing the tape. Preferences are
+  tape (and until when). ↑ ↓ change track, Enter / Esc close.
+- **Panels take every key.** While one is open (settings, track info, share,
+  phone remote, keys, a name), no key reaches the song underneath. Playback
+  goes on, and remotes keep working.
+- **Settings page (`,`).** ↑ ↓ choose a row, ← → change it, Esc closes.
+  A new audio device or buffer size reopens the song with the tape where it
+  stood, and the page still open. Preferences are
   for all songs and saved in the config (`~/Library/Application
   Support/Tejp/config.json`): highlight color and counter color (one of the
   theme's ANSI colors or its text color), wind sound and scrub sound volume
@@ -74,7 +77,11 @@ Status: draft. Open decisions are listed at the end.
   buttons). Every armed track records at once, each from its own input, while
   the others play back. Takes recorded in one go form a **pass**; undo removes
   the whole pass. `A` disarms every track.
-- **Input routing:** choose which interface input feeds each track.
+- **Input routing:** choose which interface input feeds each track. A new song
+  gets them in order: input 1 on track 1, 2 on 2 and so on, starting over when
+  there are fewer inputs than tracks. Only the input device's own count, not the
+  computer's sound. Until its first take a song follows a change of device,
+  unless inputs were chosen by hand.
 - **Computer sound** (settings, per Mac, off by default; macOS 14.2+): a Core
   Audio process tap of everything the computer plays except Tejp, added to
   Tejp's private aggregate device as two more inputs (always the last two), so

@@ -725,7 +725,7 @@ impl App {
         if snap.transport == TransportState::Stopped {
             self.audio_change = Some(change);
         } else {
-            self.info("Stop first: the audio restarts with the change");
+            self.info("Close settings and stop first: the audio restarts with the change");
         }
     }
 
@@ -750,6 +750,11 @@ impl App {
     pub fn ask_song_name(&mut self, info: &EngineInfo) {
         let input = self.album(info).map(|a| format!("{a}/")).unwrap_or_default();
         self.song_name = Some(NameSong { input, ..Default::default() });
+    }
+
+    fn open_share(&mut self, info: &EngineInfo) {
+        let server = self.share_server.as_deref().unwrap_or_default();
+        self.share = Some(ShareView::open(&info.project_dir, server, &self.share_password));
     }
 
     /// The input `[` `]` turn: the selected track's, or with the master
@@ -849,18 +854,16 @@ impl App {
             return cmds;
         }
         // The settings page: ↑ ↓ choose a row, ← → change it, esc / , / q /
-        // enter close it. Every other key works as usual underneath (play to
-        // hear a change).
+        // enter close it. Like every panel, it keeps all other keys from the
+        // song underneath.
         if let Some(row) = self.settings {
             match key.code {
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char(',' | 'q') => {
                     self.settings = None;
-                    return cmds;
                 }
                 KeyCode::Up | KeyCode::Down => {
                     let n = SettingsRow::ALL.len();
                     self.settings = Some(if key.code == KeyCode::Up { (row + n - 1) % n } else { (row + 1) % n });
-                    return cmds;
                 }
                 KeyCode::Left | KeyCode::Right => {
                     let up = key.code == KeyCode::Right;
@@ -904,14 +907,23 @@ impl App {
                             cmds.push(Command::SetMonitor(if up { snap.monitor.next() } else { snap.monitor.prev() }))
                         }
                     }
-                    return cmds;
                 }
                 _ => {}
             }
+            return cmds;
         }
-        // The share panel; keys it has no use for work as usual.
+        // The share panel.
         match ShareView::key(&mut self.share, key) {
-            ShareKey::Ignored => {}
+            ShareKey::Ignored if self.share.is_none() => {}
+            // Failed or deleted: s shares again.
+            ShareKey::Ignored => {
+                let over =
+                    matches!(self.share, Some(ShareView::Failed(_) | ShareView::DeleteFailed(_) | ShareView::Deleted));
+                if over && key.code == KeyCode::Char('s') {
+                    self.open_share(info);
+                }
+                return cmds;
+            }
             ShareKey::Unshare => {
                 self.unshare_request = true;
                 return cmds;
@@ -929,35 +941,29 @@ impl App {
         }
         // The phone remote panel: s turns the remote on or off; n makes or
         // stops the Mac's own Wi-Fi network (and turns the remote on);
-        // w / enter / esc / q close it. Other keys work as usual.
+        // w / enter / esc / q close it.
         if self.phone_panel {
             match key.code {
                 KeyCode::Char('w' | 'q') | KeyCode::Enter | KeyCode::Esc => {
                     self.phone_panel = false;
-                    return cmds;
                 }
-                KeyCode::Char('s') => {
-                    self.phone_request = Some(!self.phone.on);
-                    return cmds;
-                }
+                KeyCode::Char('s') => self.phone_request = Some(!self.phone.on),
                 KeyCode::Char('n') => {
                     let make = self.phone.own_network.is_none();
                     if make && !self.phone.on {
                         self.phone_request = Some(true);
                     }
                     self.own_network_request = Some(make);
-                    return cmds;
                 }
                 _ => {}
             }
+            return cmds;
         }
         // The track info panel: ↑ ↓ choose the track, enter / esc / q close it.
-        // Every other key works as usual underneath.
         if self.track_info {
             match key.code {
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {
                     self.track_info = false;
-                    return cmds;
                 }
                 KeyCode::Up | KeyCode::Down if !shift => {
                     let last = NUM_TRACKS - 1;
@@ -967,10 +973,10 @@ impl App {
                         (_, t) if t >= last => 0,
                         (_, t) => t + 1,
                     };
-                    return cmds;
                 }
                 _ => {}
             }
+            return cmds;
         }
         if let Some(prefix) = self.prefix.take() {
             if prefix == Prefix::Export {
@@ -985,14 +991,7 @@ impl App {
                         return cmds;
                     }
                     KeyCode::Char('s') => {
-                        self.track_info = false;
-                        self.settings = None;
-                        self.phone_panel = false;
-                        self.share = Some(ShareView::open(
-                            &info.project_dir,
-                            self.share_server.as_deref().unwrap_or_default(),
-                            &self.share_password,
-                        ));
+                        self.open_share(info);
                         return cmds;
                     }
                     _ => return cmds,
@@ -1238,16 +1237,8 @@ impl App {
                 }
             }
             KeyCode::Char('o') => cmds.push(Command::SetMonitor(snap.monitor.next())),
-            KeyCode::Char(',') => {
-                self.track_info = false;
-                self.phone_panel = false;
-                self.settings = Some(0);
-            }
-            KeyCode::Char('w') => {
-                self.track_info = false;
-                self.settings = None;
-                self.phone_panel = true;
-            }
+            KeyCode::Char(',') => self.settings = Some(0),
+            KeyCode::Char('w') => self.phone_panel = true,
             KeyCode::Char('u') => cmds.push(Command::UndoLastTake),
             KeyCode::Char('U') => cmds.push(Command::RedoTake),
             KeyCode::Char('e') => self.prefix = Some(Prefix::Export),

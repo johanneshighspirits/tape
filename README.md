@@ -119,7 +119,7 @@ whatever section has focus, so you can set L while recording.
 | N | rename the song (when stopped): its folder gets the new name too; `album/song` puts it in an album |
 | Enter | track info: where every track has audio, and whether the counter is on free tape (↑ ↓ change track, Esc closes) |
 | + / - | fine level ±0.1 dB, as ⇧⌥↑ ⇧⌥↓; z / x pan ±10 (Z / X ±1); m mute; s solo |
-| i | input channel for the track (with computer sound on in settings, the last two are what the computer plays: `computer` on a stereo track) |
+| i | input channel for the track. A new song has input 1 on track 1, input 2 on track 2 and so on (with computer sound on in settings, the last two are what the computer plays: `computer` on a stereo track) |
 | k | stereo: the track and its neighbour (1–2, 3–4, 5–6, 7–8) become one stereo track with one fader, pan, mute, solo and arm, recording two inputs side by side; k again makes them two mono tracks |
 | o | monitor on / off: hear armed tracks' inputs through Tejp. Off by default (use your interface's direct monitoring, without the delay). A track that is recording never plays what was on it |
 | , | [settings](#settings) |

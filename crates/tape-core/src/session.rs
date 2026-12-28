@@ -144,6 +144,38 @@ impl Session {
         self.next_take = self.next_take.max(max_take + 1);
     }
 
+    /// Inputs 1, 2, 3… on tracks 1, 2, 3…, starting over when there are fewer
+    /// than tracks (`count` of them). A stereo pair gets two side by side.
+    fn inputs_in_order(&self, count: u16) -> Vec<u16> {
+        let count = count.max(1);
+        let mut inputs: Vec<u16> = (0..self.tracks.len() as u16).map(|i| i % count).collect();
+        for first in (0..self.tracks.len().saturating_sub(1)).step_by(2) {
+            if self.tracks[first].linked {
+                if inputs[first] + 1 >= count {
+                    inputs[first] = 0;
+                }
+                inputs[first + 1] = inputs[first] + 1;
+            }
+        }
+        inputs
+    }
+
+    /// Spread the device's `count` inputs over the tracks of a new song. One
+    /// where nothing was ever recorded still counts as new, so it follows when
+    /// an interface is plugged in, unless its inputs were chosen by hand.
+    pub fn spread_inputs(&mut self, count: u16) {
+        if count == 0 || self.next_take > 1 {
+            return;
+        }
+        let now: Vec<u16> = self.tracks.iter().map(|t| t.input).collect();
+        if (1..=NUM_TRACKS as u16).any(|n| self.inputs_in_order(n) == now) {
+            let inputs = self.inputs_in_order(count);
+            for (t, input) in self.tracks.iter_mut().zip(inputs) {
+                t.input = input;
+            }
+        }
+    }
+
     /// Put a new take on `track`. What was undone can no longer be redone:
     /// it would land on top of this take.
     pub fn add_segment(&mut self, track: usize, segment: Segment) {
@@ -327,6 +359,34 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_new_song_gets_the_inputs_in_order() {
+        let inputs = |s: &Session| s.tracks.iter().map(|t| t.input).collect::<Vec<_>>();
+        let mut s = Session::new(48_000);
+        s.spread_inputs(1);
+        assert_eq!(inputs(&s), [0; 8], "the Mac's mic");
+        s.spread_inputs(18);
+        assert_eq!(inputs(&s), [0, 1, 2, 3, 4, 5, 6, 7], "an interface plugged in before the first take");
+        s.spread_inputs(2);
+        assert_eq!(inputs(&s), [0, 1, 0, 1, 0, 1, 0, 1]);
+
+        // A stereo pair keeps two inputs side by side, and the rest follow.
+        s.tracks[2].linked = true;
+        s.spread_inputs(3);
+        assert_eq!(inputs(&s), [0, 1, 0, 1, 1, 2, 0, 1]);
+        s.spread_inputs(8);
+        assert_eq!(inputs(&s), [0, 1, 2, 3, 4, 5, 6, 7]);
+
+        s.tracks[0].input = 5;
+        s.spread_inputs(4);
+        assert_eq!(inputs(&s), [5, 1, 2, 3, 4, 5, 6, 7], "chosen by hand: left alone");
+
+        let mut recorded = Session::new(48_000);
+        recorded.next_take = 2;
+        recorded.spread_inputs(2);
+        assert_eq!(inputs(&recorded), [0, 1, 2, 3, 4, 5, 6, 7], "not a new song");
+    }
 
     #[test]
     fn stereo_pairs_are_saved_and_restored() {
