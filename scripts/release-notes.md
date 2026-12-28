@@ -1,3 +1,10 @@
+## What's new in 0.28.0
+
+- **A new song has your interface's inputs ready.** Input 1 is on track 1, input 2 on track 2 and so on: arm the tracks and record. With fewer inputs than tracks they start over, and the computer's sound is left out. A song with nothing recorded yet follows when you plug in an interface, unless you chose its inputs yourself.
+- **Keys stay in the open panel.** With settings, track info, sharing or the phone remote open, no key reaches the song underneath. A song that plays keeps playing, but `space` no longer starts or stops it from there: close the panel first.
+- **Fixed: the tape wound when you changed the audio device.** The song now opens again right where it was. Settings also stay open when the audio reconnects.
+- After a failed share, `s` tries again (it was `e s`).
+
 ## What's new in 0.27.1
 
 - **Fixed: silent takes in 44.1 kHz songs.** With Computer sound on, no input worked in a song that isn't at 48 kHz. Now it opens without the computer's inputs, says so, and your interface records as usual.
