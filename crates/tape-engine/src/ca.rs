@@ -55,6 +55,7 @@ pub const kAudioDeviceTransportTypeVirtual: u32 = fourcc(b"virt");
 pub const kAudioDeviceTransportTypeAggregate: u32 = fourcc(b"grup");
 pub const kAudioHardwarePropertyTranslatePIDToProcessObject: u32 = fourcc(b"id2p");
 pub const kAudioTapPropertyUID: u32 = fourcc(b"tuid");
+const kAudioTapPropertyFormat: u32 = fourcc(b"tfmt");
 
 // Audio units.
 pub const kAudioUnitType_Output: u32 = fourcc(b"auou");
@@ -576,6 +577,15 @@ impl SystemTap {
             };
             Ok(SystemTap { id, uid })
         }
+    }
+
+    /// The rate the tap runs at: 48 kHz as seen on macOS 26, whatever the
+    /// Mac's output runs at. It can't be changed, and an aggregate doesn't
+    /// convert it: with a tap at another rate, reading any of the aggregate's
+    /// inputs fails.
+    pub fn sample_rate(&self) -> Result<f64, CaError> {
+        get::<AudioStreamBasicDescription>(self.id, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal)
+            .map(|f| f.mSampleRate)
     }
 
     fn destroy(&self) {

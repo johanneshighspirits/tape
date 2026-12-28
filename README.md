@@ -167,6 +167,8 @@ computer's audio, or the take is silent (Tejp warns when it can't). Terminals
 that can ask do so the first time; others, such as iTerm2, never ask: add the
 terminal by hand with `+` under System Settings › Privacy & Security › Screen &
 System Audio Recording › System Audio Recording Only, then reopen the song.
+macOS gives the computer's sound at 48 kHz: a song at another rate (an import
+at 44.1 kHz) opens without the computer's inputs, and Tejp says so.
 
 ## Phone remote
 

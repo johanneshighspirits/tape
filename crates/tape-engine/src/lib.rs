@@ -161,6 +161,19 @@ pub struct Engine {
     underruns_seen: u32,
     overruns_seen: u32,
     missing_seen: u32,
+    /// Since when reading the inputs fails, and whether the user knows.
+    input_failing: Option<(Instant, bool)>,
+}
+
+/// Reading the inputs fails for this long: more than a hiccup at the start.
+const INPUT_FAILING: Duration = Duration::from_millis(500);
+
+/// Why a song opens without the computer's sound: it comes at another rate.
+fn tap_rate_notice(tap_rate: u32, rate: u32) -> String {
+    format!(
+        "Can't record the computer's sound in this song: macOS gives it at {tap_rate} Hz, and the song is at {rate} \
+         Hz. The other inputs work"
+    )
 }
 
 fn resolve(devices: &[DeviceInfo], choice: &DeviceChoice, input: bool) -> Result<DeviceInfo, String> {
@@ -295,8 +308,13 @@ impl Engine {
 
         // The computer's own sound, as two more inputs.
         let tap = if opts.computer_audio {
-            match ca::SystemTap::create() {
-                Ok(tap) => {
+            match ca::SystemTap::create().map(|tap| (tap.sample_rate().ok(), tap)) {
+                // Together they would silence the device's own inputs too.
+                Ok((Some(tap_rate), _)) if (tap_rate - rate as f64).abs() > 0.5 => {
+                    notices.push_back(Notice::Warn(tap_rate_notice(tap_rate as u32, rate)));
+                    None
+                }
+                Ok((_, tap)) => {
                     if ca::audio_capture_allowed() == Some(false) {
                         notices.push_back(Notice::Warn(
                             "macOS doesn't let your terminal record the computer's sound, so it records silence: \
@@ -443,6 +461,7 @@ impl Engine {
             underruns_seen: 0,
             overruns_seen: 0,
             missing_seen: 0,
+            input_failing: None,
         };
         // On failure, dropping `engine` cleans up threads and the aggregate device.
         engine.start_audio(device_id, in_channels, device.outputs, out_offset)?;
@@ -668,6 +687,22 @@ impl Engine {
         if over != self.overruns_seen {
             self.overruns_seen = over;
             self.notices.push_back(Notice::Warn("Recording overrun: some input was lost".into()));
+        }
+
+        // The takes would be silent, with nothing else to show for it.
+        match self.shared.input_error.load(Ordering::Relaxed) {
+            0 => self.input_failing = None,
+            status => {
+                let (since, told) = self.input_failing.get_or_insert((Instant::now(), false));
+                if !*told && since.elapsed() >= INPUT_FAILING {
+                    *told = true;
+                    self.notices.push_back(Notice::Warn(format!(
+                        "No sound comes in from \"{}\" (Core Audio error {status}): takes would be silent. Reopen \
+                         the song, or check the device in settings `,`",
+                        self.info.input_name
+                    )));
+                }
+            }
         }
 
         let missing = self.shared.missing_files.load(Ordering::Relaxed);

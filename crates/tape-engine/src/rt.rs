@@ -128,7 +128,9 @@ impl Rt {
                     mData: buf.as_mut_ptr() as *mut c_void,
                 };
             }
-            AudioUnitRender(self.unit, flags, ts, 1, frames, list) == 0
+            let status = AudioUnitRender(self.unit, flags, ts, 1, frames, list);
+            self.shared.input_error.store(status, Ordering::Relaxed);
+            status == 0
         }
     }
 

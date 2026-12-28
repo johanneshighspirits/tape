@@ -1,7 +1,7 @@
 //! State shared between the audio thread, the disk threads and the control side.
 //! Only atomics: nothing here ever blocks.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use tape_core::NUM_TRACKS;
 
@@ -33,6 +33,8 @@ pub struct Shared {
     /// Problems worth showing to the user.
     pub play_underruns: AtomicU32,
     pub rec_overruns: AtomicU32,
+    /// Core Audio's error when the inputs were last read (0: none).
+    pub input_error: AtomicI32,
     /// Audio files referenced by the session that could not be opened.
     pub missing_files: AtomicU32,
 
@@ -62,6 +64,7 @@ impl Shared {
             scrub_gain: AtomicU32::new(crate::disk::db_to_gain(crate::disk::WIND_DB).to_bits()),
             play_underruns: AtomicU32::new(0),
             rec_overruns: AtomicU32::new(0),
+            input_error: AtomicI32::new(0),
             missing_files: AtomicU32::new(0),
             callbacks: AtomicU32::new(0),
             close_takes: AtomicBool::new(false),

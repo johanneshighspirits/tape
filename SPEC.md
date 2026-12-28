@@ -81,7 +81,9 @@ Status: draft. Open decisions are listed at the end.
   a stereo track can record a song from a music app or a video to practise
   along with. These inputs are never monitored, whatever the monitor switch
   says: the sound is heard already, and playing it again would double it (and,
-  were Tejp not left out of the tap, feed back). The level check advises
+  were Tejp not left out of the tap, feed back). The tap runs at 48 kHz,
+  and Core Audio doesn't convert it: in a song at another rate it would fail
+  all inputs, so the song opens without it, with a warning. The level check advises
   turning the playing app up or down.
 - **Level check** (`g`): play for 5 seconds as hard as in a real take. Tejp keeps
   the loudest peak of each armed input and aims for peaks around −10 dBFS (good
