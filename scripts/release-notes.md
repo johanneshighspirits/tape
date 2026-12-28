@@ -1,3 +1,8 @@
+## What's new in 0.27.1
+
+- **Fixed: silent takes in 44.1 kHz songs.** With Computer sound on, no input worked in a song that isn't at 48 kHz. Now it opens without the computer's inputs, says so, and your interface records as usual.
+- **A warning when no sound can come in.** If Tejp can't read the inputs, it says so instead of recording silence.
+
 ## What's new in 0.27.0
 
 - **Tejp tells you when the audio device stops.** If the interface stops responding or disconnects, a red message at the bottom of the screen says so until the sound is back.
