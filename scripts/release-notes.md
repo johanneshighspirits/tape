@@ -206,6 +206,13 @@ curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/
 
 Then run `tejp`.
 
+**An old Mac without a good terminal?** Get `Tejp.app` instead, the same Tejp in
+a window of its own:
+
+```bash
+curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/Tejp-app.tar.gz | tar -xz -C /Applications
+```
+
 Downloaded in a browser instead? Unpack `tejp-macos.tar.gz` and follow
 `INSTALL.txt` inside. The binary is not notarized by Apple, so macOS may
 refuse to open it; clear that once with:
@@ -215,3 +222,5 @@ xattr -d com.apple.quarantine /usr/local/bin/tejp
 ```
 
 `tejp-macos.tar.gz.sha256` holds the checksum: `shasum -a 256 -c tejp-macos.tar.gz.sha256`.
+The same goes for `Tejp-app.tar.gz`; if macOS refuses to open the app, right-click
+it and choose Open.

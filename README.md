@@ -18,6 +18,13 @@ tejp
 
 Works on Apple Silicon and Intel Macs, from OS X 10.10 on.
 
+**An old Mac without a good terminal?** Get `Tejp.app` instead, the same Tejp in
+a window of its own:
+
+```bash
+curl -fsSL https://github.com/johanneshighspirits/tape/releases/latest/download/Tejp-app.tar.gz | tar -xz -C /Applications
+```
+
 ## Record something
 
 The first start opens a new song with track 1 armed.
@@ -288,20 +295,20 @@ install steps. Copy both to the other Mac. `make install` puts it in
 ### Tejp.app, for old Macs
 
 `make app` builds `dist/Tejp.app`: the same Tejp in a window of its own, for a
-Mac too old for a good terminal (OS X 10.10 and later). It is extra: `make`,
-`make release` and the terminal `tejp` have nothing of it. Copy
+Mac too old for a good terminal (OS X 10.10 and later). `make release` publishes
+it too, but the terminal `tejp` has nothing of it. Without a release: copy
 `dist/Tejp-app.tar.gz` to the other Mac, unpack it and put Tejp in Applications;
 the first time, right-click it and choose Open. It shares settings and songs
 with the terminal `tejp`, so don't have the same song open in both.
 ⌘+ and ⌘− change the text size, ⌃⌘F fills the screen, ⌘V pastes. To update it,
-copy a new one there.
+install it again (`tejp upgrade` is for the terminal one).
 
 It draws 20 times a second unless you choose otherwise. If the Mac's fan still
 starts, turn on performance mode in the settings (`,`).
 
 To publish a release: raise `version` in `Cargo.toml`, commit and push, then
-`make release`. It builds, packs `tejp-macos.tar.gz` with a checksum and
-creates the GitHub release `v<version>` with the notes in
+`make release`. It builds, packs `tejp-macos.tar.gz` and `Tejp-app.tar.gz` with
+checksums and creates the GitHub release `v<version>` with the notes in
 `scripts/release-notes.md`.
 
 ## License

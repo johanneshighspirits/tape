@@ -2,14 +2,15 @@
 # ad-hoc signed, in dist/ with install notes.
 #
 #   make            build dist/tejp and dist/INSTALL.txt
-#   make package    also pack dist/tejp-macos.tar.gz (+ .sha256) for download
+#   make package    also pack dist/tejp-macos.tar.gz and dist/Tejp-app.tar.gz
+#                   (+ .sha256) for download
 #   make release    publish that as a GitHub release, tagged v<version> from
 #                   Cargo.toml (needs gh, a clean tree and main pushed)
 #   make install    copy it to $(PREFIX)/bin on this Mac (and remove the old
 #                   `tape`, from before the app was renamed)
 #   make app        build dist/Tejp.app, Tejp in a window of its own for old Macs
 #                   without a good terminal, and dist/Tejp-app.tar.gz to copy
-#                   there. The other targets have nothing to do with it.
+#                   there
 #   make clean      remove dist/
 #
 # Needs Xcode (or the command line tools) and both Rust targets:
@@ -36,6 +37,8 @@ TAG     := v$(VERSION)
 ARCHIVE := tejp-macos.tar.gz
 
 APP       := $(DIST)/Tejp.app
+# Unversioned too, for .../releases/latest/download/Tejp-app.tar.gz.
+APP_ARCHIVE := Tejp-app.tar.gz
 # Its own build folder, so the two kinds of tejp never mix.
 APP_BUILD := target/window
 APP_CARGO := cargo build --release --locked -p tape-tui --features window
@@ -86,14 +89,15 @@ app:
 	vtool -set-version-min macos $(INTEL_MIN) $(SDK) -replace -output $(APP_BUILD)/tejp-intel $(APP_BUILD)/intel/$(INTEL)/release/$(BIN)
 	lipo -create -output $(APP)/Contents/MacOS/Tejp $(APP_BUILD)/tejp-intel $(APP_BUILD)/arm/$(ARM)/release/$(BIN)
 	codesign --force --sign - $(APP)
-	tar -czf $(DIST)/Tejp-app.tar.gz -C $(DIST) Tejp.app
-	@echo "Built $(APP) and $(DIST)/Tejp-app.tar.gz"
+	tar -czf $(DIST)/$(APP_ARCHIVE) -C $(DIST) Tejp.app
+	@echo "Built $(APP) and $(DIST)/$(APP_ARCHIVE)"
 
-package: $(DIST)/$(BIN) $(DIST)/INSTALL.txt
+package: $(DIST)/$(BIN) $(DIST)/INSTALL.txt app
 	cp LICENSE $(DIST)/LICENSE
 	tar -czf $(DIST)/$(ARCHIVE) -C $(DIST) $(BIN) INSTALL.txt LICENSE
 	cd $(DIST) && shasum -a 256 $(ARCHIVE) > $(ARCHIVE).sha256
-	@cat $(DIST)/$(ARCHIVE).sha256
+	cd $(DIST) && shasum -a 256 $(APP_ARCHIVE) > $(APP_ARCHIVE).sha256
+	@cat $(DIST)/$(ARCHIVE).sha256 $(DIST)/$(APP_ARCHIVE).sha256
 
 release:
 	@test -z "$$(git status --porcelain)" || { echo "error: commit your changes first"; exit 1; }
@@ -102,6 +106,7 @@ release:
 	@! git ls-remote --exit-code --tags origin $(TAG) >/dev/null || { echo "error: $(TAG) exists: raise the version in Cargo.toml"; exit 1; }
 	$(MAKE) package
 	gh release create $(TAG) $(DIST)/$(ARCHIVE) $(DIST)/$(ARCHIVE).sha256 \
+		$(DIST)/$(APP_ARCHIVE) $(DIST)/$(APP_ARCHIVE).sha256 \
 		--target "$$(git rev-parse HEAD)" --title "Tejp $(TAG)" --notes-file scripts/release-notes.md
 	git fetch -q --tags origin
 
