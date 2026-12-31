@@ -11,22 +11,52 @@
 //! iTerm2, kitty, WezTerm, Alacritty) paint the finished frame once, rather
 //! than as the bytes come in; the others ignore it.
 
-use std::io::{Stdout, Write, stdout};
+use std::io::Write;
 
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
 
-pub type Screen = Terminal<Quiet<CrosstermBackend<Stdout>>>;
+/// Where the frames go and the keys come from: the terminal.
+#[cfg(not(feature = "window"))]
+mod target {
+    use std::io::{Stdout, stdout};
 
-/// Raw mode and the alternate screen (as `ratatui::init`), on a quiet backend.
-/// Undo with `ratatui::restore`.
-pub fn init() -> Screen {
-    // ratatui::init also sets up a panic hook that restores the terminal.
-    drop(ratatui::init());
-    Terminal::new(Quiet::new(CrosstermBackend::new(stdout()))).expect("terminal")
+    use super::*;
+    pub use ratatui::crossterm::event::{poll, read};
+
+    pub type Screen = Terminal<Quiet<CrosstermBackend<Stdout>>>;
+
+    /// Raw mode and the alternate screen (as `ratatui::init`), on a quiet
+    /// backend. Undo with `restore`.
+    pub fn init() -> Screen {
+        // ratatui::init also sets up a panic hook that restores the terminal.
+        drop(ratatui::init());
+        Terminal::new(Quiet::new(CrosstermBackend::new(stdout()))).expect("terminal")
+    }
+
+    pub fn restore() {
+        ratatui::restore();
+    }
 }
+
+/// Where the frames go and the keys come from: Tejp's own window.
+#[cfg(feature = "window")]
+mod target {
+    use super::*;
+    pub use crate::window::{poll, read};
+
+    pub type Screen = Terminal<Quiet<crate::window::Window>>;
+
+    pub fn init() -> Screen {
+        Terminal::new(Quiet::new(crate::window::Window::new())).expect("window")
+    }
+
+    pub fn restore() {}
+}
+
+pub use target::*;
 
 /// A backend that can mark where a frame begins and ends.
 pub trait Frames: Backend {

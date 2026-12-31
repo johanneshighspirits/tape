@@ -18,12 +18,15 @@ mod shots;
 mod song_share;
 mod ui;
 mod upgrade;
+/// Tejp.app: a window instead of the terminal.
+#[cfg(feature = "window")]
+mod window;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{Event, KeyEventKind};
 use tape_core::{Command, ExportKind};
 use tape_engine::{DeviceChoice, Engine, EngineOptions, album};
 
@@ -31,6 +34,7 @@ use crate::app::App;
 use crate::config::Config;
 use crate::picker::Outcome;
 use crate::remotes::Remotes;
+use crate::screen as event;
 
 #[derive(Parser)]
 #[command(
@@ -212,14 +216,19 @@ fn read_secret() -> Result<String, String> {
     result
 }
 
-fn run() -> Result<(), String> {
+/// Runs Tejp; the exit code when all is well.
+fn run() -> Result<i32, String> {
     // `tejp upgrade` (a song called "upgrade" opens from the list, or as ./upgrade).
     if std::env::args_os().nth(1).is_some_and(|a| a == "upgrade") && std::env::args_os().len() == 2 {
-        return upgrade::run();
+        if cfg!(feature = "window") {
+            return Err("tejp upgrade is for the terminal tejp: get the new Tejp.app the way you got this one".into());
+        }
+        return upgrade::run().map(|()| 0);
     }
-    let cli = Cli::parse();
+    // (Finder on old systems can add an argument of its own, -psn_….)
+    let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     if cli.list_devices {
-        return list_devices();
+        return list_devices().map(|()| 0);
     }
 
     // Tape is now Tejp: its settings and songs move to the new names once.
@@ -230,7 +239,7 @@ fn run() -> Result<(), String> {
     // Device choices are remembered between runs; flags override and are saved.
     let mut cfg = Config::load();
     if let Some(url) = &cli.share_server {
-        return setup_share(&mut cfg, url);
+        return setup_share(&mut cfg, url).map(|()| 0);
     }
     if cli.input.is_some() {
         cfg.input = cli.input.filter(|n| n != "default");
@@ -258,7 +267,10 @@ fn run() -> Result<(), String> {
     let mut remotes = Remotes::start(cfg.prefs.midi_remote);
 
     // Is there a newer Tejp? Asked once a day, in the background.
-    upgrade::check_daily();
+    // (Not in Tejp.app: `tejp upgrade` doesn't update it.)
+    if !cfg!(feature = "window") {
+        upgrade::check_daily();
+    }
     let mut terminal = screen::init();
     let what: Vec<&str> = moved.iter().filter_map(|m| m.split(':').next()).collect();
     let notice =
@@ -266,15 +278,12 @@ fn run() -> Result<(), String> {
     let result = session(&mut terminal, &mut cfg, &mut remotes, cli.song.as_deref(), cli.rate, cli.dev_reload, notice);
     // Let go of the screen (its last frame ended) before leaving it.
     drop(terminal);
-    ratatui::restore();
-    match result {
-        Ok(true) => {
-            println!("tejp: rebuilt, restarting…");
-            std::process::exit(RELOAD_EXIT_CODE);
-        }
-        Ok(false) => Ok(()),
-        Err(e) => Err(e),
+    screen::restore();
+    if result? {
+        println!("tejp: rebuilt, restarting…");
+        return Ok(RELOAD_EXIT_CODE);
     }
+    Ok(0)
 }
 
 /// Everything that happens on screen: first-run setup, the song picker and the
@@ -842,11 +851,21 @@ fn ui_loop(
     })
 }
 
+#[cfg(not(feature = "window"))]
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("tejp: {e}");
-        std::process::exit(1);
+    match run() {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("tejp: {e}");
+            std::process::exit(1);
+        }
     }
+}
+
+#[cfg(feature = "window")]
+fn main() {
+    window::main(run)
 }
 
 #[cfg(test)]

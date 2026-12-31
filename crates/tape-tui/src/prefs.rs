@@ -75,6 +75,8 @@ const VOLUME_STEP_DB: f32 = 2.0;
 const SCRUB_SPEEDS: [f32; 6] = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
 /// Screen rates to choose from, frames per second while anything moves.
 pub const SCREEN_RATES: [u32; 4] = [60, 30, 20, 12];
+/// The rate until another is chosen. Tejp.app is for old Macs: calmer there.
+const SCREEN_RATE: u32 = if cfg!(feature = "window") { 20 } else { 30 };
 
 /// Performance mode: when the screen calms down to about one update a
 /// second (counter in whole seconds, mixer meters only show clipping, input
@@ -150,7 +152,7 @@ impl Default for Prefs {
             scrub_speed: tape_core::deck::SCRUB_SPEED,
             midi_remote: true,
             remote_record: true,
-            screen_rate: 30,
+            screen_rate: SCREEN_RATE,
             performance: Performance::Off,
         }
     }
@@ -298,7 +300,7 @@ mod tests {
     #[test]
     fn screen_rates_step_and_stop_at_the_ends() {
         let mut p = Prefs::default();
-        assert_eq!(p.screen_rate, 30);
+        p.screen_rate = 30;
         p.step(Pref::ScreenRate, true);
         assert_eq!(p.value_text(Pref::ScreenRate), "60 fps");
         p.step(Pref::ScreenRate, true);
@@ -315,7 +317,7 @@ mod tests {
         assert_eq!(p.highlight, ThemeColor::Magenta);
         assert_eq!(p.accent, ThemeColor::Cyan);
         assert_eq!(p.scrub_speed, 2.0);
-        assert_eq!(p.screen_rate, 30);
+        assert_eq!(p.screen_rate, if cfg!(feature = "window") { 20 } else { 30 });
         assert_eq!(p.performance, Performance::Off);
     }
 

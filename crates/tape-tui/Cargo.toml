@@ -8,6 +8,10 @@ license.workspace = true
 name = "tejp"
 path = "src/main.rs"
 
+[features]
+# Tejp.app (make app): draws in a window of its own instead of the terminal.
+window = []
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 qrcode = { version = "0.14", default-features = false }

@@ -7,6 +7,9 @@
 #                   Cargo.toml (needs gh, a clean tree and main pushed)
 #   make install    copy it to $(PREFIX)/bin on this Mac (and remove the old
 #                   `tape`, from before the app was renamed)
+#   make app        build dist/Tejp.app, Tejp in a window of its own for old Macs
+#                   without a good terminal, and dist/Tejp-app.tar.gz to copy
+#                   there. The other targets have nothing to do with it.
 #   make clean      remove dist/
 #
 # Needs Xcode (or the command line tools) and both Rust targets:
@@ -32,7 +35,12 @@ TAG     := v$(VERSION)
 # Unversioned, so .../releases/latest/download/tejp-macos.tar.gz always works.
 ARCHIVE := tejp-macos.tar.gz
 
-.PHONY: all intel arm package release install clean
+APP       := $(DIST)/Tejp.app
+# Its own build folder, so the two kinds of tejp never mix.
+APP_BUILD := target/window
+APP_CARGO := cargo build --release --locked -p tape-tui --features window
+
+.PHONY: all app app-intel app-arm intel arm package release install clean
 
 all: $(DIST)/$(BIN) $(DIST)/INSTALL.txt
 	@echo
@@ -59,6 +67,27 @@ $(DIST)/$(BIN): intel arm
 $(DIST)/INSTALL.txt: scripts/INSTALL.txt
 	@mkdir -p $(DIST)
 	cp $< $@
+
+# One folder each, so the two can build at the same time (make app does).
+app-intel:
+	MACOSX_DEPLOYMENT_TARGET=$(INTEL_MIN) $(APP_CARGO) --target $(INTEL) --target-dir $(APP_BUILD)/intel
+
+app-arm:
+	MACOSX_DEPLOYMENT_TARGET=$(ARM_MIN) $(APP_CARGO) --target $(ARM) --target-dir $(APP_BUILD)/arm
+
+app:
+	$(MAKE) -j2 app-intel app-arm
+	@if nm -u $(APP_BUILD)/intel/$(INTEL)/release/$(BIN) | grep -qx '_clock_gettime'; then \
+		echo "error: the Intel build imports clock_gettime (missing on 10.10): is compat.rs linked?"; exit 1; fi
+	rm -rf $(APP)
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	sed 's/VERSION/$(VERSION)/' assets/Info.plist > $(APP)/Contents/Info.plist
+	cp assets/tejp.icns $(APP)/Contents/Resources/
+	vtool -set-version-min macos $(INTEL_MIN) $(SDK) -replace -output $(APP_BUILD)/tejp-intel $(APP_BUILD)/intel/$(INTEL)/release/$(BIN)
+	lipo -create -output $(APP)/Contents/MacOS/Tejp $(APP_BUILD)/tejp-intel $(APP_BUILD)/arm/$(ARM)/release/$(BIN)
+	codesign --force --sign - $(APP)
+	tar -czf $(DIST)/Tejp-app.tar.gz -C $(DIST) Tejp.app
+	@echo "Built $(APP) and $(DIST)/Tejp-app.tar.gz"
 
 package: $(DIST)/$(BIN) $(DIST)/INSTALL.txt
 	cp LICENSE $(DIST)/LICENSE

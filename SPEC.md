@@ -403,6 +403,14 @@ the engine only through one **control protocol**: commands in, state and events 
                 draws state snapshots. Holds no audio logic.
 ```
 
+**Tejp.app** is tape-tui built with its `window` feature (`make app`), for the studio
+iMac, where no good terminal runs. The screens are the same ratatui cells;
+`window.rs` paints them in a plain AppKit view and turns key presses into the
+events a terminal gives. `screen.rs` chooses between the two when compiling, so the
+terminal build has none of it. It must never be what starts the fan: no timers, no
+GPU code, only changed cells are painted, nothing at all while the window can't be
+seen, and 20 frames a second by default.
+
 Later front ends reuse the same protocol:
 - **tape-app:** a native macOS .app with a graphical UI, embedding tape-engine.
 - **tape-web:** tape-core compiled to WebAssembly running in an AudioWorklet, driven
