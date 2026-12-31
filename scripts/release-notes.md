@@ -1,3 +1,9 @@
+## What's new in 0.29.0
+
+- **Tejp.app, for old Macs without a good terminal.** The same Tejp in a window of its own, from OS X 10.10 Yosemite on: no terminal needed. It shares songs and settings with the terminal `tejp`. ⌘+ and ⌘− change the text size, ⌃⌘F fills the screen. How to get it is under Install below. It is new and not yet tried on Yosemite itself.
+- **Made to keep the fan quiet.** The app only repaints what changes, 20 times a second, and nothing while its window is hidden. Performance mode in settings (`,`) calms it further.
+- The terminal `tejp` works as before.
+
 ## What's new in 0.28.0
 
 - **A new song has your interface's inputs ready.** Input 1 is on track 1, input 2 on track 2 and so on: arm the tracks and record. With fewer inputs than tracks they start over, and the computer's sound is left out. A song with nothing recorded yet follows when you plug in an interface, unless you chose its inputs yourself.
